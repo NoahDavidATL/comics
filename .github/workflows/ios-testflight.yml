@@ -36,7 +36,13 @@ jobs:
           exit $missing
 
       - name: Restore the app icon from its base64 copy
-        run: test -f ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png || base64 --decode ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png.b64 > ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+        run: |
+          ICON=ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          if [ ! -f "$ICON" ]; then
+            # macOS base64 rejects a filename argument; read the copy from stdin.
+            base64 --decode < "$ICON.b64" > "$ICON"
+          fi
+          test -s "$ICON"
 
       - name: Install XcodeGen
         run: brew install xcodegen
