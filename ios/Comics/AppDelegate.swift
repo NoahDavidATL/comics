@@ -2,7 +2,7 @@ import UIKit
 import BackgroundTasks
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    static let refreshTaskID = "com.noahkronemeyer.comics.refresh"
+    static let refreshTaskID = "com.kody.comics.refresh"
 
     func application(
         _ application: UIApplication,

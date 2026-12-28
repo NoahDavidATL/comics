@@ -11,7 +11,7 @@ import WebKit
 /// transfer at the same time (tandem downloads).
 final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     static let shared = BackgroundDownloadManager()
-    static let sessionID = "com.noahkronemeyer.comics.bgdownloads"
+    static let sessionID = "com.kody.comics.bgdownloads"
     static let origin = "https://comics--noah.kody.run"
     static let chunkSize: Int64 = 8 * 1024 * 1024
     static let maxConcurrent = 3
@@ -31,7 +31,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     var onEvent: (([String: Any]) -> Void)?
 
     private let store = OfflineComicStore.shared
-    private let state = DispatchQueue(label: "com.noahkronemeyer.comics.downloads")
+    private let state = DispatchQueue(label: "com.kody.comics.downloads")
     private var session: URLSession!
     private lazy var foreground: URLSession = {
         let c = URLSessionConfiguration.default

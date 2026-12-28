@@ -1,6 +1,6 @@
 name: Comics
 options:
-  bundleIdPrefix: com.noahkronemeyer
+  bundleIdPrefix: com.kody
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -61,7 +61,7 @@ targets:
         UIBackgroundModes:
           - fetch
         BGTaskSchedulerPermittedIdentifiers:
-          - com.noahkronemeyer.comics.refresh
+          - com.kody.comics.refresh
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
 schemes:

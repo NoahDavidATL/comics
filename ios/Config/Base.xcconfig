@@ -1,7 +1,7 @@
 // Bundle identifier. Override on the command line or in CI:
 //   xcodebuild ... COMICS_BUNDLE_ID=com.example.comics
 // or set the COMICS_BUNDLE_ID environment variable before running xcodegen/xcodebuild.
-COMICS_BUNDLE_ID = com.noahkronemeyer.comics
+COMICS_BUNDLE_ID = com.kody.comics
 
 // Apple Developer Team ID, filled in by CI from the APPLE_TEAM_ID secret.
 DEVELOPMENT_TEAM =

@@ -66,7 +66,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         monitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async { self?.isOnline = path.status == .satisfied }
         }
-        monitor.start(queue: DispatchQueue(label: "com.noahkronemeyer.comics.network"))
+        monitor.start(queue: DispatchQueue(label: "com.kody.comics.network"))
 
         BackgroundDownloadManager.shared.activate()
         load(ComicsSite.home)

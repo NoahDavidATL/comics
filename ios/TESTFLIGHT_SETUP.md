@@ -18,14 +18,14 @@ In the GitHub repository: **Settings → Secrets and variables → Actions → N
 | `APP_STORE_CONNECT_ISSUER_ID` | Issuer ID shown above the API keys list. |
 | `APP_STORE_CONNECT_PRIVATE_KEY_B64` | The downloaded `AuthKey_XXXX.p8` file, base64-encoded. |
 
-Optional repository variable `COMICS_BUNDLE_ID` overrides the default bundle ID `com.noahkronemeyer.comics`.
+Optional repository variable `COMICS_BUNDLE_ID` overrides the default bundle ID `com.kody.comics`.
 
 ## 4-step App Store Connect setup
 
 1. **Register the bundle ID.** developer.apple.com → Certificates, IDs & Profiles → Identifiers → **+** → App IDs → App.
-   Bundle ID: `com.noahkronemeyer.comics` (explicit). Enable **Background Modes** is not required for downloads; leave defaults.
+   Bundle ID: `com.kody.comics` (explicit). Enable **Background Modes** is not required for downloads; leave defaults.
 2. **Create the app.** App Store Connect → Apps → **+** → New App. Platform iOS, name **Comics**,
-   bundle ID `com.noahkronemeyer.comics`, SKU `comics-ios`.
+   bundle ID `com.kody.comics`, SKU `comics-ios`.
 3. **Create an API key.** App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys → **+**.
    Access: **App Manager**. Download the .p8 (it can only be downloaded once). Note the Key ID and Issuer ID.
 4. **Create a distribution certificate.** Without a Mac, use a cloud option, or ask for help generating one:
