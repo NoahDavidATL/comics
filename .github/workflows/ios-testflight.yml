@@ -76,11 +76,132 @@ jobs:
           mkdir -p "$RUNNER_TEMP/private_keys"
           echo "$APP_STORE_CONNECT_PRIVATE_KEY_B64" | base64 --decode > "$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
 
-      - name: Archive the app
-        working-directory: ios
+      - name: Install the App Store provisioning profile
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          # Automatic cloud signing failed on export with "Cloud signing permission error".
+          # Download the App Store profile with the API key and sign manually instead.
+          python3 - <<'PY'
+          import base64, json, os, subprocess, time, urllib.error, urllib.request
+
+          key_id = os.environ["APP_STORE_CONNECT_KEY_ID"]
+          issuer = os.environ["APP_STORE_CONNECT_ISSUER_ID"]
+          bundle_id = os.environ["COMICS_BUNDLE_ID"]
+          key_path = os.path.join(os.environ["RUNNER_TEMP"], "private_keys", f"AuthKey_{key_id}.p8")
+          profile_name = "Comics App Store"
+
+          def b64url(data: bytes) -> str:
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+          def der_to_raw(der: bytes) -> bytes:
+              i = 2
+              if der[1] & 0x80:
+                  i = 2 + (der[1] & 0x7F)
+              def read_int(i):
+                  ln = der[i + 1]
+                  val = der[i + 2:i + 2 + ln].lstrip(b"\x00").rjust(32, b"\x00")
+                  return val, i + 2 + ln
+              r, i = read_int(i)
+              s, i = read_int(i)
+              return r + s
+
+          header = b64url(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}, separators=(",", ":")).encode())
+          now = int(time.time())
+          payload = b64url(json.dumps({"iss": issuer, "iat": now, "exp": now + 1100, "aud": "appstoreconnect-v1"}, separators=(",", ":")).encode())
+          signing_input = f"{header}.{payload}".encode()
+          sig_path = os.path.join(os.environ["RUNNER_TEMP"], "asc-jwt.sig")
+          in_path = os.path.join(os.environ["RUNNER_TEMP"], "asc-jwt.in")
+          open(in_path, "wb").write(signing_input)
+          subprocess.check_call(["openssl", "dgst", "-sha256", "-sign", key_path, "-out", sig_path, in_path])
+          token = signing_input.decode() + "." + b64url(der_to_raw(open(sig_path, "rb").read()))
+          os.remove(in_path)
+          os.remove(sig_path)
+
+          def call(method, path, body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(
+                  "https://api.appstoreconnect.apple.com" + path,
+                  data=data,
+                  method=method,
+                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=40) as resp:
+                      return resp.status, json.loads(resp.read())
+              except urllib.error.HTTPError as e:
+                  raw = e.read().decode(errors="replace")
+                  try:
+                      parsed = json.loads(raw)
+                  except Exception:
+                      parsed = {"raw": raw[:500]}
+                  return e.code, parsed
+
+          status, bundles = call("GET", "/v1/bundleIds?limit=200")
+          if status != 200:
+              raise SystemExit(f"Could not list bundle IDs ({status}): {bundles.get('errors', bundles)}")
+          bundle = next((b for b in bundles["data"] if b["attributes"].get("identifier") == bundle_id), None)
+          if bundle is None:
+              raise SystemExit(f"Bundle ID {bundle_id} is not registered")
+
+          status, certs = call("GET", "/v1/certificates?limit=200")
+          if status != 200:
+              raise SystemExit(f"Could not list certificates ({status}): {certs.get('errors', certs)}")
+          dist = next((c for c in certs["data"] if c["attributes"].get("certificateType") == "DISTRIBUTION"), None)
+          if dist is None:
+              raise SystemExit("No Apple Distribution certificate found")
+
+          status, profiles = call("GET", "/v1/profiles?limit=200")
+          if status != 200:
+              raise SystemExit(f"Could not list profiles ({status}): {profiles.get('errors', profiles)}")
+          profile = next(
+              (
+                  p for p in profiles["data"]
+                  if p["attributes"].get("name") == profile_name
+                  and p["attributes"].get("profileType") == "IOS_APP_STORE"
+                  and p["attributes"].get("profileState") == "ACTIVE"
+              ),
+              None,
+          )
+          if profile is None:
+              status, created = call("POST", "/v1/profiles", {
+                  "data": {
+                      "type": "profiles",
+                      "attributes": {"name": profile_name, "profileType": "IOS_APP_STORE"},
+                      "relationships": {
+                          "bundleId": {"data": {"type": "bundleIds", "id": bundle["id"]}},
+                          "certificates": {"data": [{"type": "certificates", "id": dist["id"]}]},
+                      },
+                  }
+              })
+              if status not in (200, 201):
+                  raise SystemExit(f"Could not create App Store profile ({status}): {created.get('errors', created)}")
+              profile = created["data"]
+
+          content = profile["attributes"].get("profileContent")
+          if not content:
+              status, fetched = call("GET", f"/v1/profiles/{profile['id']}")
+              if status != 200:
+                  raise SystemExit(f"Could not download profile ({status})")
+              content = fetched["data"]["attributes"]["profileContent"]
+              profile = fetched["data"]
+
+          raw = base64.b64decode(content)
+          uuid = profile["attributes"]["uuid"]
+          destinations = [
+              os.path.expanduser("~/Library/MobileDevice/Provisioning Profiles"),
+              os.path.expanduser("~/Library/Developer/Xcode/UserData/Provisioning Profiles"),
+          ]
+          for folder in destinations:
+              os.makedirs(folder, exist_ok=True)
+              with open(os.path.join(folder, uuid + ".mobileprovision"), "wb") as fh:
+                  fh.write(raw)
+          print(f"Installed provisioning profile {profile_name} ({uuid})")
+          PY
+
+      - name: Archive the app
+        working-directory: ios
         run: |
           xcodebuild archive \
             -project Comics.xcodeproj \
@@ -88,14 +209,12 @@ jobs:
             -configuration Release \
             -destination "generic/platform=iOS" \
             -archivePath "$RUNNER_TEMP/Comics.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8" \
-            -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \
-            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             COMICS_BUNDLE_ID="$COMICS_BUNDLE_ID" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
-            CODE_SIGN_STYLE=Automatic
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="Comics App Store"
 
       - name: Upload to TestFlight
         env:
@@ -110,7 +229,12 @@ jobs:
             <key>method</key><string>app-store-connect</string>
             <key>destination</key><string>upload</string>
             <key>teamID</key><string>${APPLE_TEAM_ID}</string>
-            <key>signingStyle</key><string>automatic</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${COMICS_BUNDLE_ID}</key><string>Comics App Store</string>
+            </dict>
             <key>uploadSymbols</key><true/>
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict>
@@ -130,3 +254,4 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/comics-signing.keychain-db" || true
           rm -rf "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/distribution.p12"
+          rm -rf "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
