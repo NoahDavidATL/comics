@@ -24,7 +24,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     override init() {
         super.init()
         manager.onEvent = { [weak self] event in self?.send(event) }
+        PushNotificationManager.shared.onEvent = { [weak self] event in self?.send(event) }
     }
+
+    /// Runs JavaScript in the page (used to tell the web app about push changes).
+    func sendEvent(_ event: [String: Any]) { send(event) }
 
     static let userScriptSource = #"""
     (function () {
@@ -58,8 +62,12 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         readRange: function (path, begin, end) {
           return call('readRange', { path: path, begin: begin, end: end }).then(function (r) { return r && r.b64 ? b64ToBytes(r.b64) : null; });
         },
-        onEvent: function (fn) { if (typeof fn === 'function') listeners.push(fn); }
+        onEvent: function (fn) { if (typeof fn === 'function') listeners.push(fn); },
+        pushSupported: true,
+        getPushStatus: function () { return call('getPushStatus'); },
+        requestPushPermission: function () { return call('requestPushPermission'); }
       };
+      window.KodyNative = window.NoahComicsNative;
       window.__noahNativeEvent = function (evt) {
         for (var i = 0; i < listeners.length; i++) { try { listeners[i](evt); } catch (e) {} }
         try { window.dispatchEvent(new CustomEvent('noah-native', { detail: evt })); } catch (e) {}
@@ -129,6 +137,10 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                     else { replyHandler(NSNull(), nil) }
                 }
             }
+        case "getPushStatus":
+            PushNotificationManager.shared.statusPayload { payload in replyHandler(payload, nil) }
+        case "requestPushPermission":
+            PushNotificationManager.shared.requestPermission { payload in replyHandler(payload, nil) }
         default:
             replyHandler(nil, "unknown command")
         }

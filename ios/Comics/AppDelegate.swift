@@ -1,5 +1,6 @@
 import UIKit
 import BackgroundTasks
+import UserNotifications
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     static let refreshTaskID = "com.kody.comics.refresh"
@@ -10,11 +11,21 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         // Recreate the background session early so iOS can deliver finished downloads.
         BackgroundDownloadManager.shared.activate()
+        // CB-119: notification delegate + APNs re-registration when already allowed.
+        PushNotificationManager.shared.activate()
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTaskID, using: nil) { task in
             guard let refresh = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
             Self.handleRefresh(refresh)
         }
         return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushNotificationManager.shared.didRegister(deviceToken: deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        PushNotificationManager.shared.didFailToRegister(error: error)
     }
 
     /// iOS relaunched (or woke) the app because background downloads finished.

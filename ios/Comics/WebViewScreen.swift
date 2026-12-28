@@ -62,6 +62,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         #endif
         view.addSubview(webView)
         bridge.webView = webView
+        PushNotificationManager.shared.openURL = { [weak self] raw in self?.openPushURL(raw) }
 
         monitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async { self?.isOnline = path.status == .satisfied }
@@ -117,6 +118,25 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         showingOfflinePage = false
         BackgroundDownloadManager.shared.refreshCookies()
+        if let host = webView.url?.host?.lowercased(), host == ComicsSite.appHost {
+            PushNotificationManager.shared.markWebReady()
+        }
+    }
+
+    /// CB-119: a tapped notification carries a site-relative url (e.g. read?path=...).
+    /// Only pages on the Comics site open in the web view.
+    private func openPushURL(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let target: URL?
+        if let absolute = URL(string: trimmed), let scheme = absolute.scheme?.lowercased(), scheme == "https" || scheme == "http" {
+            target = absolute
+        } else {
+            target = URL(string: trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed, relativeTo: ComicsSite.home)?.absoluteURL
+        }
+        guard let target, target.host?.lowercased() == ComicsSite.appHost else { return }
+        showingOfflinePage = false
+        load(target)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
