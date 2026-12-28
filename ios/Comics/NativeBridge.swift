@@ -1,7 +1,9 @@
 import Foundation
+import UIKit
 import WebKit
+import Photos
 
-/// Bridge between the Comics web app and the native download layer.
+/// Bridge between the Comics web app and the native iOS layer.
 ///
 /// The injected script defines window.NoahComicsNative. Each call posts a
 /// message to the "noahComics" handler and gets a Promise reply
@@ -18,6 +20,10 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     static let maxRangeBytes: Int64 = 8 * 1024 * 1024
 
     weak var webView: WKWebView?
+    weak var presentingViewController: UIViewController?
+    var onWebAppReady: (() -> Void)?
+    var onOpenOfflineComic: ((String) -> Bool)?
+
     private let store = OfflineComicStore.shared
     private let manager = BackgroundDownloadManager.shared
 
@@ -27,7 +33,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         PushNotificationManager.shared.onEvent = { [weak self] event in self?.send(event) }
     }
 
-    /// Runs JavaScript in the page (used to tell the web app about push changes).
+    /// Runs JavaScript in the page (used to tell the web app about push/download/nav changes).
     func sendEvent(_ event: [String: Any]) { send(event) }
 
     static let userScriptSource = #"""
@@ -49,7 +55,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
       window.NoahComicsNative = {
         isNative: true,
         platform: 'ios',
-        version: 1,
+        version: 2,
         startDownload: function (opts) { return call('startDownload', { opts: opts || {} }); },
         cancelDownload: function (path) { return call('cancelDownload', { path: path }); },
         deleteDownload: function (path) { return call('deleteDownload', { path: path }); },
@@ -65,7 +71,14 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         onEvent: function (fn) { if (typeof fn === 'function') listeners.push(fn); },
         pushSupported: true,
         getPushStatus: function () { return call('getPushStatus'); },
-        requestPushPermission: function () { return call('requestPushPermission'); }
+        requestPushPermission: function () { return call('requestPushPermission'); },
+        openOfflineComic: function (path) { return call('openOfflineComic', { path: path }); },
+        webAppReady: function () { return call('webAppReady'); },
+        setKeepAwake: function (enabled) { return call('setKeepAwake', { enabled: !!enabled }); },
+        haptic: function (style) { return call('haptic', { style: style || 'light' }); },
+        share: function (opts) { return call('share', { opts: opts || {} }); },
+        saveToPhotos: function (opts) { return call('saveToPhotos', { opts: opts || {} }); },
+        indexSpotlight: function (items) { return call('indexSpotlight', { items: Array.isArray(items) ? items : [] }); }
       };
       window.KodyNative = window.NoahComicsNative;
       window.__noahNativeEvent = function (evt) {
@@ -141,8 +154,173 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             PushNotificationManager.shared.statusPayload { payload in replyHandler(payload, nil) }
         case "requestPushPermission":
             PushNotificationManager.shared.requestPermission { payload in replyHandler(payload, nil) }
+        case "openOfflineComic":
+            DispatchQueue.main.async {
+                let opened = self.onOpenOfflineComic?(path) ?? false
+                replyHandler(["ok": opened], nil)
+            }
+        case "webAppReady":
+            DispatchQueue.main.async {
+                self.onWebAppReady?()
+                replyHandler(["ok": true], nil)
+            }
+        case "setKeepAwake":
+            let enabled = body["enabled"] as? Bool ?? false
+            DispatchQueue.main.async {
+                UIApplication.shared.isIdleTimerDisabled = enabled
+                replyHandler(["ok": true, "enabled": enabled], nil)
+            }
+        case "haptic":
+            let style = (body["style"] as? String ?? "light").lowercased()
+            DispatchQueue.main.async {
+                Self.triggerHaptic(style)
+                replyHandler(["ok": true], nil)
+            }
+        case "share":
+            let opts = body["opts"] as? [String: Any] ?? [:]
+            handleShare(opts: opts, replyHandler: replyHandler)
+        case "saveToPhotos":
+            let opts = body["opts"] as? [String: Any] ?? [:]
+            handleSaveToPhotos(opts: opts, replyHandler: replyHandler)
+        case "indexSpotlight":
+            let items = body["items"] as? [[String: Any]] ?? []
+            store.indexSpotlightItems(items)
+            replyHandler(["ok": true, "count": items.count], nil)
         default:
             replyHandler(nil, "unknown command")
+        }
+    }
+
+    // MARK: Haptics
+
+    private static func triggerHaptic(_ style: String) {
+        switch style {
+        case "medium":
+            let g = UIImpactFeedbackGenerator(style: .medium)
+            g.prepare()
+            g.impactOccurred()
+        case "heavy":
+            let g = UIImpactFeedbackGenerator(style: .heavy)
+            g.prepare()
+            g.impactOccurred()
+        case "soft":
+            let g = UIImpactFeedbackGenerator(style: .soft)
+            g.prepare()
+            g.impactOccurred()
+        case "rigid":
+            let g = UIImpactFeedbackGenerator(style: .rigid)
+            g.prepare()
+            g.impactOccurred()
+        case "selection":
+            let g = UISelectionFeedbackGenerator()
+            g.prepare()
+            g.selectionChanged()
+        case "success":
+            let g = UINotificationFeedbackGenerator()
+            g.prepare()
+            g.notificationOccurred(.success)
+        case "warning":
+            let g = UINotificationFeedbackGenerator()
+            g.prepare()
+            g.notificationOccurred(.warning)
+        case "error":
+            let g = UINotificationFeedbackGenerator()
+            g.prepare()
+            g.notificationOccurred(.error)
+        default:
+            let g = UIImpactFeedbackGenerator(style: .light)
+            g.prepare()
+            g.impactOccurred()
+        }
+    }
+
+    // MARK: Native Share Sheet & Save to Photos
+
+    private func resolveImage(from opts: [String: Any], completion: @escaping (UIImage?) -> Void) {
+        if let rawB64 = opts["imageBase64"] as? String, !rawB64.isEmpty {
+            let cleaned: String
+            if let comma = rawB64.firstIndex(of: ","), rawB64.hasPrefix("data:") {
+                cleaned = String(rawB64[rawB64.index(after: comma)...])
+            } else {
+                cleaned = rawB64
+            }
+            if let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters),
+               let img = UIImage(data: data) {
+                completion(img)
+                return
+            }
+        }
+        if let urlStr = opts["imageUrl"] as? String, !urlStr.isEmpty {
+            let resolved: URL?
+            if let abs = URL(string: urlStr), abs.scheme?.lowercased() == "https" || abs.scheme?.lowercased() == "http" {
+                resolved = abs
+            } else {
+                resolved = URL(string: urlStr.hasPrefix("/") ? String(urlStr.dropFirst()) : urlStr, relativeTo: ComicsSite.home)?.absoluteURL
+            }
+            if let url = resolved {
+                URLSession.shared.dataTask(with: url) { data, _, _ in
+                    let img = data.flatMap { UIImage(data: $0) }
+                    DispatchQueue.main.async { completion(img) }
+                }.resume()
+                return
+            }
+        }
+        completion(nil)
+    }
+
+    private func handleShare(opts: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
+        resolveImage(from: opts) { [weak self] image in
+            DispatchQueue.main.async {
+                guard let self, let vc = self.presentingViewController else {
+                    replyHandler(["ok": false, "error": "No active screen"], nil)
+                    return
+                }
+                var items: [Any] = []
+                if let image { items.append(image) }
+                if let text = opts["text"] as? String, !text.isEmpty { items.append(text) }
+                if let urlStr = opts["url"] as? String, let u = URL(string: urlStr) { items.append(u) }
+                if items.isEmpty, let title = opts["title"] as? String, !title.isEmpty { items.append(title) }
+                guard !items.isEmpty else {
+                    replyHandler(["ok": false, "error": "Nothing to share"], nil)
+                    return
+                }
+                let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
+                if let pop = activity.popoverPresentationController {
+                    pop.sourceView = vc.view
+                    pop.sourceRect = CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY, width: 1, height: 1)
+                    pop.permittedArrowDirections = []
+                }
+                vc.present(activity, animated: true) {
+                    replyHandler(["ok": true], nil)
+                }
+            }
+        }
+    }
+
+    private func handleSaveToPhotos(opts: [String: Any], replyHandler: @escaping (Any?, String?) -> Void) {
+        resolveImage(from: opts) { image in
+            guard let image else {
+                DispatchQueue.main.async { replyHandler(["ok": false, "error": "Could not load image"], nil) }
+                return
+            }
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                guard status == .authorized || status == .limited else {
+                    DispatchQueue.main.async { replyHandler(["ok": false, "error": "Photos permission denied"], nil) }
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    PHAssetChangeRequest.creationRequestForAsset(from: image)
+                }) { success, error in
+                    DispatchQueue.main.async {
+                        if success {
+                            Self.triggerHaptic("success")
+                            replyHandler(["ok": true], nil)
+                        } else {
+                            replyHandler(["ok": false, "error": error?.localizedDescription ?? "Could not save image"], nil)
+                        }
+                    }
+                }
+            }
         }
     }
 

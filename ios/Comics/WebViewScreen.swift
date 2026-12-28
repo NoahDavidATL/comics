@@ -30,11 +30,15 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private var showingOfflinePage = false
     private var lastRequested: URL = ComicsSite.home
 
+    private var launchOverlay: UIView?
+    private var launchOverlayDismissed = false
+
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        let launchBg = UIColor(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 15.0 / 255.0, alpha: 1.0)
+        view.backgroundColor = launchBg
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default() // persistent cookies, localStorage and caches
@@ -49,9 +53,9 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.backgroundColor = .black
-        webView.underPageBackgroundColor = .black
+        webView.backgroundColor = launchBg
+        webView.scrollView.backgroundColor = launchBg
+        webView.underPageBackgroundColor = launchBg
         // Let the page's own viewport-fit=cover + env(safe-area-inset-*) handle the notch and home indicator.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = true
@@ -61,8 +65,16 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         if #available(iOS 16.4, *) { webView.isInspectable = true }
         #endif
         view.addSubview(webView)
+
         bridge.webView = webView
+        bridge.presentingViewController = self
+        bridge.onWebAppReady = { [weak self] in self?.dismissLaunchOverlay() }
+        bridge.onOpenOfflineComic = { [weak self] path in self?.openOfflineComic(path: path) ?? false }
+
+        setupLaunchOverlay(background: launchBg)
+
         PushNotificationManager.shared.openURL = { [weak self] raw in self?.openPushURL(raw) }
+        AppNavigationRouter.shared.onRoute = { [weak self] route in self?.handleRouterRoute(route) }
 
         monitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async { self?.isOnline = path.status == .satisfied }
@@ -76,6 +88,115 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         BackgroundDownloadManager.shared.refreshCookies()
+        AppNavigationRouter.shared.flushPending()
+    }
+
+    // MARK: Native Launch Loading Overlay
+
+    private func setupLaunchOverlay(background: UIColor) {
+        let overlay = UIView(frame: view.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.backgroundColor = background
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        if let iconImage = Self.loadBundledAppIcon() {
+            let iconView = UIImageView(image: iconImage)
+            iconView.contentMode = .scaleAspectFit
+            iconView.layer.cornerRadius = 20
+            iconView.clipsToBounds = true
+            iconView.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                iconView.widthAnchor.constraint(equalToConstant: 84),
+                iconView.heightAnchor.constraint(equalToConstant: 84),
+            ])
+            stack.addArrangedSubview(iconView)
+        }
+
+        let wordmark = UILabel()
+        wordmark.text = "Comics"
+        wordmark.textColor = .white
+        wordmark.font = .systemFont(ofSize: 28, weight: .bold)
+        stack.addArrangedSubview(wordmark)
+
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = UIColor.white.withAlphaComponent(0.75)
+        spinner.startAnimating()
+        stack.addArrangedSubview(spinner)
+
+        overlay.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+        ])
+
+        view.addSubview(overlay)
+        launchOverlay = overlay
+
+        // Safe fallback timeout so the overlay never gets stuck if the page stalls.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+            self?.dismissLaunchOverlay()
+        }
+    }
+
+    private static func loadBundledAppIcon() -> UIImage? {
+        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String],
+           let last = files.last,
+           let img = UIImage(named: last) {
+            return img
+        }
+        return UIImage(named: "AppIcon")
+    }
+
+    private func dismissLaunchOverlay() {
+        guard !launchOverlayDismissed, let overlay = launchOverlay else { return }
+        launchOverlayDismissed = true
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut]) {
+            overlay.alpha = 0
+        } completion: { _ in
+            overlay.removeFromSuperview()
+            self.launchOverlay = nil
+        }
+    }
+
+    // MARK: Offline Native Reader & App Routing
+
+    @discardableResult
+    private func openOfflineComic(path: String) -> Bool {
+        guard let entry = OfflineComicStore.shared.entry(for: path),
+              OfflineComicStore.shared.has(path) else {
+            return false
+        }
+        let reader = OfflineComicReaderViewController(
+            entry: entry,
+            fileURL: OfflineComicStore.shared.fileURL(path)
+        )
+        present(reader, animated: true)
+        return true
+    }
+
+    private func handleRouterRoute(_ route: AppNavigationRouter.PendingRoute) {
+        switch route {
+        case .relativeURL(let rel):
+            openAppURL(rel)
+        case .comicPath(let path):
+            if (!isOnline || showingOfflinePage) && OfflineComicStore.shared.has(path) {
+                openOfflineComic(path: path)
+                return
+            }
+            var comps = URLComponents(url: ComicsSite.home.appendingPathComponent("read"), resolvingAgainstBaseURL: false)
+            comps?.queryItems = [URLQueryItem(name: "path", value: path)]
+            if let url = comps?.url {
+                showingOfflinePage = false
+                load(url)
+            }
+        }
     }
 
     private func load(_ url: URL) {
@@ -118,14 +239,25 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         showingOfflinePage = false
         BackgroundDownloadManager.shared.refreshCookies()
-        if let host = webView.url?.host?.lowercased(), host == ComicsSite.appHost {
+        if let url = webView.url, url.host?.lowercased() == ComicsSite.appHost {
             PushNotificationManager.shared.markWebReady()
+            // Safety reset: if we navigated away from the reader, ensure screen sleep is re-enabled.
+            if !url.path.hasPrefix("/read") {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.dismissLaunchOverlay()
         }
     }
 
     /// CB-119: a tapped notification carries a site-relative url (e.g. read?path=...).
-    /// Only pages on the Comics site open in the web view.
     private func openPushURL(_ raw: String) {
+        openAppURL(raw)
+    }
+
+    /// Opens a site-relative or same-host URL (from push notifications or Home Screen Quick Actions).
+    private func openAppURL(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let target: URL?
@@ -148,29 +280,55 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     /// If the site can't be reached (no network, and nothing cached to show), show a dark offline page
-    /// that lists the comics saved on this device and offers Retry.
+    /// where every saved comic can be tapped to read immediately in the native offline Comic Reader.
     private func handleLoadFailure(_ error: Error) {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         if (ns.domain == "WebKitErrorDomain" && ns.code == 102) { return } // interrupted by another load
+        dismissLaunchOverlay()
         guard !showingOfflinePage else { return }
         showingOfflinePage = true
         let items = OfflineComicStore.shared.entries().sorted { $0.savedAt > $1.savedAt }
-        let rows = items.map { "<li>\(Self.escape($0.title.isEmpty ? ($0.path as NSString).lastPathComponent : $0.title))</li>" }.joined()
+        let rows = items.map { entry -> String in
+            let title = entry.title.isEmpty ? (entry.path as NSString).lastPathComponent : entry.title
+            let subtitle = entry.series.isEmpty ? "Saved on this device" : entry.series
+            let pathAttr = Self.escapeAttr(entry.path)
+            return """
+            <button type="button" class="comic-card" data-path="\(pathAttr)">
+              <span class="comic-title">\(Self.escape(title))</span>
+              <span class="comic-sub">\(Self.escape(subtitle))</span>
+            </button>
+            """
+        }.joined()
         let list = items.isEmpty
             ? "<p class=\"muted\">No comics are saved on this device yet.</p>"
-            : "<h2>Saved on this device</h2><ul>\(rows)</ul><p class=\"muted\">Connect to the internet and tap Retry to open them.</p>"
+            : "<h2>Saved on this device</h2><p class=\"muted\">Tap any saved comic below to read offline.</p><div class=\"cards\">\(rows)</div>"
         let html = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
         <style>
-        body{margin:0;background:#000;color:#eee;font:17px -apple-system,system-ui,sans-serif;padding:calc(40px + env(safe-area-inset-top)) 24px 40px}
-        h1{font-size:28px;margin:0 0 8px} h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:#aaa;margin-top:32px}
-        ul{padding-left:20px;line-height:1.6} .muted{color:#999}
-        button{margin-top:24px;font:600 17px -apple-system;color:#000;background:#fff;border:0;border-radius:999px;padding:12px 28px}
+        body{margin:0;background:#0b0b0f;color:#eee;font:17px -apple-system,system-ui,sans-serif;padding:calc(40px + env(safe-area-inset-top)) 20px calc(40px + env(safe-area-inset-bottom))}
+        h1{font-size:28px;margin:0 0 8px} h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#9a9aa6;margin:28px 0 8px}
+        .muted{color:#9a9aa6;margin:0 0 16px;font-size:15px;line-height:1.45}
+        .cards{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+        .comic-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;text-align:left;padding:14px 16px;background:#17171f;border:1px solid rgba(255,255,255,.08);border-radius:14px;color:#fff;font:inherit;-webkit-tap-highlight-color:transparent}
+        .comic-card:active{background:#22222e}
+        .comic-title{font-size:16px;font-weight:600;line-height:1.3}
+        .comic-sub{font-size:13px;color:#9a9aa6}
+        .retry{margin-top:24px;font:600 16px -apple-system;color:#000;background:#fff;border:0;border-radius:999px;padding:12px 26px}
         </style></head><body>
         <h1>Comics</h1><p class="muted">You're offline and the Comics library isn't available right now.</p>
         \(list)
-        <button onclick="location.href='\(lastRequested.absoluteString)'">Retry</button>
+        <button class="retry" onclick="location.href='\(lastRequested.absoluteString)'">Retry</button>
+        <script>
+        document.querySelectorAll('.comic-card').forEach(function(btn){
+          btn.addEventListener('click', function(){
+            var p = btn.getAttribute('data-path');
+            if (p && window.NoahComicsNative && window.NoahComicsNative.openOfflineComic) {
+              window.NoahComicsNative.openOfflineComic(p);
+            }
+          });
+        });
+        </script>
         </body></html>
         """
         webView.loadHTMLString(html, baseURL: ComicsSite.home)
@@ -180,6 +338,12 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         s.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static func escapeAttr(_ s: String) -> String {
+        escape(s)
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
     }
 
     // MARK: JS dialogs (so confirm/alert in the site still work)

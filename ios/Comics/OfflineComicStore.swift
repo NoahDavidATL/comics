@@ -1,5 +1,7 @@
 import Foundation
 import CryptoKit
+import CoreSpotlight
+import UniformTypeIdentifiers
 
 /// On-disk home for comics saved by the native downloader.
 ///
@@ -13,6 +15,7 @@ import CryptoKit
 /// The folder is excluded from iCloud backup.
 final class OfflineComicStore {
     static let shared = OfflineComicStore()
+    static let spotlightDomain = "com.kody.comics.issue"
 
     struct Entry: Codable {
         var path: String
@@ -67,6 +70,7 @@ final class OfflineComicStore {
     func partURL(_ path: String) -> URL { directory.appendingPathComponent(Self.key(for: path) + ".part") }
     func metaURL(_ path: String) -> URL { directory.appendingPathComponent(Self.key(for: path) + ".meta.json") }
     func skeletonURL(_ path: String) -> URL { directory.appendingPathComponent(Self.key(for: path) + ".skel") }
+    func thumbURL(_ path: String) -> URL { directory.appendingPathComponent(Self.key(for: path) + ".thumb.jpg") }
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
     private var jobsURL: URL { directory.appendingPathComponent("jobs.json") }
 
@@ -86,20 +90,24 @@ final class OfflineComicStore {
     }
 
     func save(_ entry: Entry) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         var all = readIndex().filter { $0.path != entry.path }
         all.append(entry)
         writeIndex(all)
+        lock.unlock()
+        indexInSpotlight(entry)
     }
 
     @discardableResult
     func delete(_ path: String) -> Bool {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         let fm = FileManager.default
-        for url in [fileURL(path), partURL(path), metaURL(path), skeletonURL(path)] {
+        for url in [fileURL(path), partURL(path), metaURL(path), skeletonURL(path), thumbURL(path)] {
             try? fm.removeItem(at: url)
         }
         writeIndex(readIndex().filter { $0.path != path })
+        lock.unlock()
+        CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: [path], completionHandler: nil)
         return true
     }
 
@@ -118,12 +126,101 @@ final class OfflineComicStore {
         }
     }
 
-    // MARK: jobs
+    // MARK: CoreSpotlight
+
+    func reindexAllInSpotlight() {
+        for entry in entries() {
+            indexInSpotlight(entry)
+        }
+    }
+
+    func indexInSpotlight(_ entry: Entry) {
+        let title = entry.title.isEmpty ? (entry.path as NSString).lastPathComponent : entry.title
+        indexSpotlightRecord(
+            path: entry.path,
+            title: title,
+            series: entry.series,
+            issueNum: entry.issueNum,
+            coverUrl: entry.coverUrl,
+            subtitle: entry.series.isEmpty ? "Downloaded comic" : "\(entry.series) · Downloaded comic"
+        )
+    }
+
+    func indexSpotlightItems(_ items: [[String: Any]]) {
+        for item in items.prefix(50) {
+            guard let path = item["path"] as? String, !path.isEmpty else { continue }
+            let title = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = (title?.isEmpty == false) ? title! : (path as NSString).lastPathComponent
+            let series = item["series"] as? String ?? ""
+            let issueNum = item["issueNum"] as? String ?? ""
+            let coverUrl = item["coverUrl"] as? String ?? ""
+            let subtitle = series.isEmpty ? "Comics Library" : "\(series) · Comics Library"
+            indexSpotlightRecord(
+                path: path,
+                title: displayTitle,
+                series: series,
+                issueNum: issueNum,
+                coverUrl: coverUrl,
+                subtitle: subtitle
+            )
+        }
+    }
+
+    private func indexSpotlightRecord(
+        path: String,
+        title: String,
+        series: String,
+        issueNum: String,
+        coverUrl: String,
+        subtitle: String
+    ) {
+        guard CSSearchableIndex.isIndexingAvailable() else { return }
+        let thumbFile = thumbURL(path)
+        let publish: (Data?) -> Void = { thumbData in
+            let attrs = CSSearchableItemAttributeSet(contentType: .content)
+            attrs.title = title
+            attrs.contentDescription = subtitle
+            attrs.keywords = [title, series, issueNum, "Comics"].filter { !$0.isEmpty }
+            if let thumbData {
+                attrs.thumbnailData = thumbData
+            }
+            let searchable = CSSearchableItem(
+                uniqueIdentifier: path,
+                domainIdentifier: Self.spotlightDomain,
+                attributeSet: attrs
+            )
+            searchable.expirationDate = Date.distantFuture
+            CSSearchableIndex.default().indexSearchableItems([searchable], completionHandler: nil)
+        }
+
+        if let cached = try? Data(contentsOf: thumbFile), !cached.isEmpty {
+            publish(cached)
+            return
+        }
+
+        // Index immediately with metadata, then enrich with cover thumbnail if available.
+        publish(nil)
+
+        guard !coverUrl.isEmpty else { return }
+        let resolved: URL?
+        if let abs = URL(string: coverUrl), abs.scheme?.lowercased() == "https" || abs.scheme?.lowercased() == "http" {
+            resolved = abs
+        } else {
+            resolved = URL(string: coverUrl.hasPrefix("/") ? String(coverUrl.dropFirst()) : coverUrl, relativeTo: ComicsSite.home)?.absoluteURL
+        }
+        guard let url = resolved else { return }
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            guard let data, !data.isEmpty, data.count <= 2 * 1024 * 1024 else { return }
+            try? data.write(to: thumbFile, options: .atomic)
+            publish(data)
+        }.resume()
+    }
+
+    // MARK: active jobs (resume across launches)
 
     func jobs() -> [Job] {
         lock.lock(); defer { lock.unlock() }
-        guard let data = try? Data(contentsOf: jobsURL) else { return [] }
-        return (try? JSONDecoder().decode([Job].self, from: data)) ?? []
+        return readJobs()
     }
 
     func saveJob(_ job: Job) {

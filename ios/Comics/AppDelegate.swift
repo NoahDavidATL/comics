@@ -13,11 +13,49 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         BackgroundDownloadManager.shared.activate()
         // CB-119: notification delegate + APNs re-registration when already allowed.
         PushNotificationManager.shared.activate()
+        // Index any already-saved offline comics in CoreSpotlight.
+        OfflineComicStore.shared.reindexAllInSpotlight()
+        // Handle cold-launch Home Screen Quick Action, if present.
+        if let shortcut = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem {
+            _ = AppNavigationRouter.shared.handleShortcut(shortcut)
+        }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTaskID, using: nil) { task in
             guard let refresh = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
             Self.handleRefresh(refresh)
         }
         return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        if let shortcut = options.shortcutItem {
+            _ = AppNavigationRouter.shared.handleShortcut(shortcut)
+        }
+        for activity in options.userActivities {
+            _ = AppNavigationRouter.shared.handleUserActivity(activity)
+        }
+        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        config.delegateClass = ComicsSceneDelegate.self
+        return config
+    }
+
+    func application(
+        _ application: UIApplication,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(AppNavigationRouter.shared.handleShortcut(shortcutItem))
+    }
+
+    func application(
+        _ application: UIApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
+    ) -> Bool {
+        AppNavigationRouter.shared.handleUserActivity(userActivity)
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {

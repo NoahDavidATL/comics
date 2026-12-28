@@ -61,6 +61,17 @@ targets:
         UIUserInterfaceStyle: Dark
         UIRequiresFullScreen: false
         ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryAddUsageDescription: Comics saves comic covers and pages to your Photos library when you tap Save to Photos.
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: com.kody.comics.continue
+            UIApplicationShortcutItemTitle: Continue Reading
+            UIApplicationShortcutItemIconSymbolName: book.fill
+          - UIApplicationShortcutItemType: com.kody.comics.downloads
+            UIApplicationShortcutItemTitle: Downloads
+            UIApplicationShortcutItemIconSymbolName: arrow.down.circle.fill
+          - UIApplicationShortcutItemType: com.kody.comics.search
+            UIApplicationShortcutItemTitle: Search
+            UIApplicationShortcutItemIconSymbolName: magnifyingglass
         UIBackgroundModes:
           - fetch
         BGTaskSchedulerPermittedIdentifiers:

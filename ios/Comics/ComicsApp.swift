@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreSpotlight
 
 @main
 struct ComicsApp: App {
@@ -8,8 +9,11 @@ struct ComicsApp: App {
         WindowGroup {
             ComicsWebView()
                 .ignoresSafeArea()
-                .background(Color.black)
+                .background(Color(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 15.0 / 255.0))
                 .preferredColorScheme(.dark)
+                .onContinueUserActivity(CSSearchableItemActionType) { userActivity in
+                    _ = AppNavigationRouter.shared.handleUserActivity(userActivity)
+                }
         }
     }
 }
