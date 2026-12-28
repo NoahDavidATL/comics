@@ -33,6 +33,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private var launchOverlay: UIView?
     private var launchOverlayDismissed = false
 
+    /// CB-131: set while a Search Quick Action should bring up the keyboard once #kh-q exists.
+    private var searchKeyboardGeneration = 0
+    private var searchKeyboardDeadline: Date?
+
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
@@ -74,7 +78,6 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         setupLaunchOverlay(background: launchBg)
 
         PushNotificationManager.shared.openURL = { [weak self] raw in self?.openPushURL(raw) }
-        AppNavigationRouter.shared.onRoute = { [weak self] route in self?.handleRouterRoute(route) }
 
         monitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async { self?.isOnline = path.status == .satisfied }
@@ -82,7 +85,31 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         monitor.start(queue: DispatchQueue(label: "com.kody.comics.network"))
 
         BackgroundDownloadManager.shared.activate()
-        load(ComicsSite.home)
+        // CB-131: a Home Screen Quick Action that launched the app loads its own screen first,
+        // instead of loading / and navigating again once the homepage finishes.
+        // Take the launch route before attaching the handler, which would otherwise replay it.
+        let launchRoute = AppNavigationRouter.shared.takePendingRoute()
+        AppNavigationRouter.shared.onRoute = { [weak self] route in self?.handleRouterRoute(route) }
+        if let route = launchRoute, let url = initialURL(for: route) {
+            if case .relativeURL(let rel) = route, rel == AppNavigationRouter.ShortcutType.search.relativePath {
+                beginSearchKeyboardFocus()
+            }
+            load(url)
+        } else {
+            load(ComicsSite.home)
+        }
+    }
+
+    /// The site URL a launch route should open directly.
+    private func initialURL(for route: AppNavigationRouter.PendingRoute) -> URL? {
+        switch route {
+        case .relativeURL(let rel):
+            return siteURL(rel)
+        case .comicPath(let path):
+            var comps = URLComponents(url: ComicsSite.home.appendingPathComponent("read"), resolvingAgainstBaseURL: false)
+            comps?.queryItems = [URLQueryItem(name: "path", value: path)]
+            return comps?.url
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -184,6 +211,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private func handleRouterRoute(_ route: AppNavigationRouter.PendingRoute) {
         switch route {
         case .relativeURL(let rel):
+            if rel == AppNavigationRouter.ShortcutType.search.relativePath {
+                beginSearchKeyboardFocus()
+            } else {
+                cancelSearchKeyboardFocus()
+            }
             openAppURL(rel)
         case .comicPath(let path):
             if (!isOnline || showingOfflinePage) && OfflineComicStore.shared.has(path) {
@@ -246,6 +278,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 UIApplication.shared.isIdleTimerDisabled = false
             }
         }
+        attemptSearchKeyboardFocus()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             self?.dismissLaunchOverlay()
         }
@@ -257,18 +290,121 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     /// Opens a site-relative or same-host URL (from push notifications or Home Screen Quick Actions).
-    private func openAppURL(_ raw: String) {
+    private func siteURL(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return nil }
         let target: URL?
         if let absolute = URL(string: trimmed), let scheme = absolute.scheme?.lowercased(), scheme == "https" || scheme == "http" {
             target = absolute
         } else {
             target = URL(string: trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed, relativeTo: ComicsSite.home)?.absoluteURL
         }
-        guard let target, target.host?.lowercased() == ComicsSite.appHost else { return }
+        guard let target, target.host?.lowercased() == ComicsSite.appHost else { return nil }
+        return target
+    }
+
+    private func openAppURL(_ raw: String) {
+        guard let target = siteURL(raw) else { return }
         showingOfflinePage = false
+        // CB-131: warm launch onto the page already showing, changing only the Quick Action hash
+        // (/home -> /home#search). Setting the hash fires the site's hashchange handler, which opens
+        // Search, Continue Reading or Downloads, without reloading the page.
+        if let current = webView.url,
+           current.host?.lowercased() == ComicsSite.appHost,
+           !showingOfflinePage,
+           !webView.isLoading,
+           target.fragment != nil,
+           current.path == target.path,
+           current.query == target.query,
+           current.fragment != target.fragment,
+           let fragment = target.fragment,
+           let data = try? JSONSerialization.data(withJSONObject: [fragment]),
+           let literal = String(data: data, encoding: .utf8) {
+            lastRequested = target
+            webView.evaluateJavaScript("location.hash = " + literal + "[0];") { [weak self] _, _ in
+                self?.attemptSearchKeyboardFocus()
+            }
+            return
+        }
         load(target)
+    }
+
+    // MARK: CB-131 Search Quick Action keyboard
+
+    /// Apps built with the iOS 16.4 SDK or later show the keyboard for a programmatic focus() made
+    /// inside WKWebView.evaluateJavaScript (WebKit treats that evaluation as user-initiated).
+    /// The page's own focus() while it loads is not, so the native side focuses #kh-q itself.
+    /// No private API or runtime swizzling is used.
+    private func beginSearchKeyboardFocus() {
+        searchKeyboardGeneration += 1
+        searchKeyboardDeadline = Date().addingTimeInterval(8)
+        attemptSearchKeyboardFocus()
+    }
+
+    private func cancelSearchKeyboardFocus() {
+        searchKeyboardGeneration += 1
+        searchKeyboardDeadline = nil
+    }
+
+    private func attemptSearchKeyboardFocus() {
+        guard let deadline = searchKeyboardDeadline else { return }
+        let generation = searchKeyboardGeneration
+        if Date() > deadline {
+            searchKeyboardDeadline = nil
+            return
+        }
+        let script = """
+        (function () {
+          var q = document.getElementById('kh-q');
+          if (!q) return 'missing';
+          if (document.activeElement === q) return 'already';
+          try { q.focus({ preventScroll: true }); } catch (e) { q.focus(); }
+          return document.activeElement === q ? 'focused' : 'waiting';
+        })()
+        """
+        webView.evaluateJavaScript(script) { [weak self] result, _ in
+            guard let self, self.searchKeyboardGeneration == generation, self.searchKeyboardDeadline != nil else { return }
+            let state = result as? String
+            if state == "focused" {
+                self.searchKeyboardDeadline = nil
+                if !self.webView.isFirstResponder { _ = self.webView.becomeFirstResponder() }
+                return
+            }
+            if state == "already" {
+                // The page focused it itself, which does not raise the keyboard. Blur and focus again
+                // from this native evaluation so WebKit treats the focus as user-initiated.
+                if !self.webView.isFirstResponder { _ = self.webView.becomeFirstResponder() }
+                self.refocusSearchFieldFromNative(generation: generation)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self, self.searchKeyboardGeneration == generation else { return }
+                self.attemptSearchKeyboardFocus()
+            }
+        }
+    }
+
+    private func refocusSearchFieldFromNative(generation: Int) {
+        let script = """
+        (function () {
+          var q = document.getElementById('kh-q');
+          if (!q) return 'missing';
+          if (document.activeElement === q) { try { q.blur(); } catch (e) {} }
+          try { q.focus({ preventScroll: true }); } catch (e) { q.focus(); }
+          return document.activeElement === q ? 'focused' : 'waiting';
+        })()
+        """
+        webView.evaluateJavaScript(script) { [weak self] result, _ in
+            guard let self, self.searchKeyboardGeneration == generation else { return }
+            if (result as? String) == "focused" {
+                self.searchKeyboardDeadline = nil
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    guard let self, self.searchKeyboardGeneration == generation else { return }
+                    self.attemptSearchKeyboardFocus()
+                }
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

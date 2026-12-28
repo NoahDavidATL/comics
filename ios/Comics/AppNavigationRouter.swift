@@ -2,7 +2,7 @@ import UIKit
 import CoreSpotlight
 
 /// Routes Home Screen Quick Actions and CoreSpotlight taps into the web view
-/// (or native offline reader when offline), queuing routes received during cold launch.
+/// (or native offline reader when offline), queuing routes received during cold launch so the first web view load can open them directly.
 final class AppNavigationRouter {
     static let shared = AppNavigationRouter()
 
@@ -50,28 +50,57 @@ final class AppNavigationRouter {
         return true
     }
 
+    /// CB-131: deliver immediately when already on the main thread (Quick Actions always arrive there)
+    /// so a warm launch navigates without an extra run-loop delay.
     private func dispatch(_ route: PendingRoute) {
-        DispatchQueue.main.async {
-            if let handler = self.onRoute {
-                handler(route)
-            } else {
-                self.pending = route
-            }
+        if Thread.isMainThread {
+            deliver(route)
+        } else {
+            DispatchQueue.main.async { self.deliver(route) }
         }
     }
 
+    private func deliver(_ route: PendingRoute) {
+        if let handler = onRoute {
+            handler(route)
+        } else {
+            pending = route
+        }
+    }
+
+    /// CB-131: a Quick Action (or Spotlight tap) that launched the app, taken before the web view's
+    /// first load so the shortcut's own URL can be the initial WKWebView request.
+    func takePendingRoute() -> PendingRoute? {
+        let route = pending
+        pending = nil
+        return route
+    }
+
+    var hasPendingRoute: Bool { pending != nil }
+
     func flushPending() {
-        DispatchQueue.main.async {
+        let flush = {
             guard let route = self.pending, let handler = self.onRoute else { return }
             self.pending = nil
             handler(route)
         }
+        if Thread.isMainThread { flush() } else { DispatchQueue.main.async(execute: flush) }
     }
 }
 
 /// Scene delegate attached by AppDelegate so warm-launch Home Screen Quick Actions
 /// and CoreSpotlight continuations always reach AppNavigationRouter in a SwiftUI WindowGroup.
 final class ComicsSceneDelegate: NSObject, UIWindowSceneDelegate {
+    /// CB-131: record a cold-launch Quick Action synchronously, before the web view makes its first load.
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        if let shortcut = connectionOptions.shortcutItem {
+            _ = AppNavigationRouter.shared.handleShortcut(shortcut)
+        }
+        for activity in connectionOptions.userActivities {
+            _ = AppNavigationRouter.shared.handleUserActivity(activity)
+        }
+    }
+
     func windowScene(
         _ windowScene: UIWindowScene,
         performActionFor shortcutItem: UIApplicationShortcutItem,
