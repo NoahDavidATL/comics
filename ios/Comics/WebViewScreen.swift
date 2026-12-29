@@ -40,6 +40,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     var tab: AppTab = .home
     private var didAutoFocusSearch = false
 
+    /// A cold-launch Spotlight route whose comic is already downloaded: the native
+    /// offline reader is presented over the home page once this view has appeared.
+    private var pendingOfflineComicPath: String?
+
     private var launchOverlay: UIView?
     private var launchOverlayDismissed = false
 
@@ -105,7 +109,13 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         // this tab, it becomes this tab's first load. Warm routes (Quick Actions,
         // Spotlight, push) arrive through AppRouter registration below.
         let launchRoute = AppRouter.shared.takeInitialRoute(for: tab)
-        if let route = launchRoute, let url = initialURL(for: route) {
+        if let route = launchRoute, case .comicPath(let path) = route, OfflineComicStore.shared.has(path) {
+            // Spotlight only indexes downloaded comics: open the local file in the
+            // native reader (presented in viewDidAppear) over a home page base,
+            // instead of sending the web view to the /read page for a local file.
+            pendingOfflineComicPath = path
+            load(ComicsSite.home)
+        } else if let route = launchRoute, let url = initialURL(for: route) {
             if case .relativeURL(let rel) = route, rel == AppNavigationRouter.ShortcutType.search.relativePath {
                 beginSearchKeyboardFocus()
             }
@@ -162,6 +172,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         if tab == .search && !didAutoFocusSearch {
             didAutoFocusSearch = true
             beginSearchKeyboardFocus()
+        }
+        if let path = pendingOfflineComicPath {
+            pendingOfflineComicPath = nil
+            openOfflineComic(path: path)
         }
     }
 
@@ -265,7 +279,12 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             }
             openAppURL(rel)
         case .comicPath(let path):
-            if (!isOnline || showingOfflinePage) && OfflineComicStore.shared.has(path) {
+            // Spotlight only indexes downloaded comics, so a Spotlight tap means the
+            // PDF is already on this device: open it in the native reader regardless
+            // of connectivity. The web /read page is only for comics not downloaded;
+            // loading it for a local file could stall on a blank page when the
+            // backend is slow, even though the file was on the phone all along.
+            if OfflineComicStore.shared.has(path) {
                 openOfflineComic(path: path)
                 return
             }
