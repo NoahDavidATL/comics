@@ -18,7 +18,13 @@ enum ComicsSite {
 }
 
 struct ComicsWebView: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> ComicsWebViewController { ComicsWebViewController() }
+    var tab: AppTab = .home
+
+    func makeUIViewController(context: Context) -> ComicsWebViewController {
+        let controller = ComicsWebViewController()
+        controller.tab = tab
+        return controller
+    }
     func updateUIViewController(_ controller: ComicsWebViewController, context: Context) {}
 }
 
@@ -29,6 +35,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private var isOnline = true
     private var showingOfflinePage = false
     private var lastRequested: URL = ComicsSite.home
+
+    /// Which tab of the native shell this web view belongs to; set before the view loads.
+    var tab: AppTab = .home
+    private var didAutoFocusSearch = false
 
     private var launchOverlay: UIView?
     private var launchOverlayDismissed = false
@@ -75,9 +85,13 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         bridge.onWebAppReady = { [weak self] in self?.dismissLaunchOverlay() }
         bridge.onOpenOfflineComic = { [weak self] path in self?.openOfflineComic(path: path) ?? false }
 
-        setupLaunchOverlay(background: launchBg)
+        // Only the tab the app launched into shows the native launch overlay.
+        if tab == AppRouter.shared.launchTab {
+            setupLaunchOverlay(background: launchBg)
+        }
 
-        PushNotificationManager.shared.openURL = { [weak self] raw in self?.openPushURL(raw) }
+        // PushNotificationManager.openURL is owned by AppRouter, which selects the
+        // Home tab and delivers the tap to this controller as an AppTabRoute.push.
 
         monitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async { self?.isOnline = path.status == .satisfied }
@@ -86,17 +100,45 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
 
         BackgroundDownloadManager.shared.activate()
         // CB-131: a Home Screen Quick Action that launched the app loads its own screen first,
-        // instead of loading / and navigating again once the homepage finishes.
-        // Take the launch route before attaching the handler, which would otherwise replay it.
-        let launchRoute = AppNavigationRouter.shared.takePendingRoute()
-        AppNavigationRouter.shared.onRoute = { [weak self] route in self?.handleRouterRoute(route) }
+        // instead of loading the tab's start page and navigating again once it finishes.
+        // AppRouter took the launch route out of AppNavigationRouter; if it was aimed at
+        // this tab, it becomes this tab's first load. Warm routes (Quick Actions,
+        // Spotlight, push) arrive through AppRouter registration below.
+        let launchRoute = AppRouter.shared.takeInitialRoute(for: tab)
         if let route = launchRoute, let url = initialURL(for: route) {
             if case .relativeURL(let rel) = route, rel == AppNavigationRouter.ShortcutType.search.relativePath {
                 beginSearchKeyboardFocus()
             }
             load(url)
         } else {
-            load(ComicsSite.home)
+            load(startURL)
+        }
+        AppRouter.shared.register(tab: tab) { [weak self] route in
+            self?.applyTabRoute(route)
+        }
+    }
+
+    /// The page this tab opens at when no launch route overrides it.
+    private var startURL: URL {
+        switch tab {
+        case .home:
+            return ComicsSite.home
+        case .library:
+            return siteURL("library") ?? ComicsSite.home
+        case .search:
+            return siteURL(AppNavigationRouter.ShortcutType.search.relativePath) ?? ComicsSite.home
+        case .downloads:
+            return siteURL(AppNavigationRouter.ShortcutType.downloads.relativePath) ?? ComicsSite.home
+        }
+    }
+
+    /// Routes delivered by AppRouter for this tab.
+    func applyTabRoute(_ route: AppTabRoute) {
+        switch route {
+        case .navigation(let route):
+            handleRouterRoute(route)
+        case .push(let raw):
+            openPushURL(raw)
         }
     }
 
@@ -116,6 +158,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         super.viewDidAppear(animated)
         BackgroundDownloadManager.shared.refreshCookies()
         AppNavigationRouter.shared.flushPending()
+        // The Search tab brings up the search field (and keyboard) the first time it appears.
+        if tab == .search && !didAutoFocusSearch {
+            didAutoFocusSearch = true
+            beginSearchKeyboardFocus()
+        }
     }
 
     // MARK: Native Launch Loading Overlay

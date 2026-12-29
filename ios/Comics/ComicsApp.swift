@@ -7,8 +7,7 @@ struct ComicsApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ComicsWebView()
-                .ignoresSafeArea()
+            ComicsTabShell()
                 .background(Color(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 15.0 / 255.0))
                 .preferredColorScheme(.dark)
                 .onContinueUserActivity(CSSearchableItemActionType) { userActivity in
