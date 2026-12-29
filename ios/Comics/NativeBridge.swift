@@ -27,10 +27,33 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let store = OfflineComicStore.shared
     private let manager = BackgroundDownloadManager.shared
 
+    /// Weak box so the event broadcast below can reach every live bridge.
+    private struct WeakBridge {
+        weak var value: NativeBridge?
+    }
+
+    /// One bridge now exists per tab web view. Download and push events used to
+    /// be delivered to the app's single bridge; they are broadcast to every live
+    /// bridge instead, so whichever tab the user is looking at hears about them.
+    private static var liveBridges: [WeakBridge] = []
+    private static var eventBroadcastInstalled = false
+
     override init() {
         super.init()
-        manager.onEvent = { [weak self] event in self?.send(event) }
-        PushNotificationManager.shared.onEvent = { [weak self] event in self?.send(event) }
+        Self.liveBridges = Self.liveBridges.filter { $0.value != nil }
+        Self.liveBridges.append(WeakBridge(value: self))
+        guard !Self.eventBroadcastInstalled else { return }
+        Self.eventBroadcastInstalled = true
+        manager.onEvent = { event in
+            for bridge in Self.liveBridges {
+                bridge.value?.send(event)
+            }
+        }
+        PushNotificationManager.shared.onEvent = { event in
+            for bridge in Self.liveBridges {
+                bridge.value?.send(event)
+            }
+        }
     }
 
     /// Runs JavaScript in the page (used to tell the web app about push/download/nav changes).
