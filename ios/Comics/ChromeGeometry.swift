@@ -220,8 +220,16 @@ enum SystemBarGeometry {
               windowSize.width > 0, windowSize.height > 0 else {
             return Reading(form: .bottomBar, occupiedStrip: 0, isCompactPill: false)
         }
+        // A side presentation is portrait-shaped — taller than it
+        // is wide — and narrow relative to the window. (Build 22's
+        // first CI test run caught an earlier height-vs-window
+        // threshold: the Duo's compact pill is only ~261pt tall in
+        // a 915pt window, so a "≥55% of window height" test misread
+        // it as a bottom bar. Aspect + relative width is the
+        // discriminating shape: every bottom bar, floating or
+        // full-width, is wider than it is tall.)
         let isSide = frame.width <= windowSize.width * 0.5
-            && frame.height >= windowSize.height * 0.55
+            && frame.height > frame.width
         if isSide {
             let leading = frame.minX < windowSize.width / 2
             let strip = leading ? frame.maxX : windowSize.width - frame.minX
