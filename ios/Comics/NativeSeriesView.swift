@@ -78,7 +78,7 @@ struct NativeSeriesView: View {
     }
 
     private var lite: KHSeriesLite? {
-        series.map { khLiteOf($0, store: store) }
+        series.map { khLiteOfRow($0, covers: store.covers) }
     }
     /// The canonical book order (sortSeriesBooks +
     /// placeCollectedBooks), before the display reversal.
@@ -216,7 +216,7 @@ struct NativeSeriesView: View {
                                     name: series.p,
                                     series: khPublisherRows(
                                         store.series.filter { !$0.dup }
-                                            .map { khLiteOf($0, store: store) },
+                                            .map { khLiteOfRow($0, covers: store.covers) },
                                         format: .comics)
                                         .first { $0.name == series.p }?.series ?? []))
                             } label: {

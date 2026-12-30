@@ -334,3 +334,12 @@ func khBookIssueNumber(_ t: String) -> Int? {
     guard let m = khRegexFirst(#"#\s*0*(\d+)\b"#, in: t), let v = Int(m) else { return nil }
     return v
 }
+
+/// KHSeriesRow -> KHSeriesLite (hasCover from the covers map,
+/// the same derivation buildSnapshot's lite() makes).
+func khLiteOfRow(_ row: KHSeriesRow, covers: [String: String]) -> KHSeriesLite {
+    KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
+                 lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni, nb: row.nb,
+                 dup: row.dup, deep: row.deep,
+                 hasCover: covers[row.k] != nil || (row.v != nil && row.v != "0"))
+}

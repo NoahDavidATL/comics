@@ -33,10 +33,7 @@ struct LibraryTabRootView: View {
 }
 
 private func khLiteOf(_ row: KHSeriesRow, store: NativeSearchStore) -> KHSeriesLite {
-    KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
-                 lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni, nb: row.nb,
-                 dup: row.dup, deep: row.deep,
-                 hasCover: store.covers[row.k] != nil || (row.v != nil && row.v != "0"))
+    khLiteOfRow(row, covers: store.covers)
 }
 
 enum KHLibraryTab: String, CaseIterable {
@@ -498,7 +495,7 @@ private struct LibraryPublishersView: View {
     }
 }
 
-private struct PublisherSeriesView: View, KHLibraryModeHost {
+struct PublisherSeriesView: View, KHLibraryModeHost {
     let group: KHPublisherGroup
     @AppStorage(KHLibraryViewMode.defaultsKey) var modeRaw: String = KHLibraryViewMode.cover.rawValue
 
