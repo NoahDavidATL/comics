@@ -31,10 +31,10 @@ final class SystemBarHarnessTests: XCTestCase {
             let bar = controller.tabBar
             let frame = bar.convert(bar.bounds, to: window)
             let modeName = mode == .tabSidebar ? "tabSidebar" : "tabBar"
-            NSLog("SYSTEMBAR_MEASURE mode=%@ window=%.0fx%.0f tabBarFrame=%@ hidden=%@ items=%d horizontalSizeClass=%ld",
+            NSLog("SYSTEMBAR_MEASURE mode=%@ window=%.0fx%.0f tabBarFrame=%.0f,%.0f %.0fx%.0f hidden=%@ items=%d horizontalSizeClass=%ld",
                   modeName,
                   windowSize.width, windowSize.height,
-                  NSStringFromCGRect(frame),
+                  frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
                   bar.isHidden ? "true" : "false",
                   bar.items?.count ?? -1,
                   controller.traitCollection.horizontalSizeClass.rawValue)
