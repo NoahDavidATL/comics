@@ -550,14 +550,16 @@ final class OfflineComicReaderViewController: UIViewController {
         }
         let title = entry.title
         let path = entry.path
-        detector.detect(image: cg, title: title, path: path) { [weak self] steps in
-            DispatchQueue.main.async {
+        let bookId = entry.id
+        let bookRev = entry.rev
+        detector.detect(image: cg, title: title, path: path) { steps in
+            DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let resolved = steps
                     ?? KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil)
-                if steps != nil, !entry.id.isEmpty, !entry.rev.isEmpty {
+                if steps != nil, !bookId.isEmpty, !bookRev.isEmpty {
                     NativeSearchStore.shared.queuePanelSave(
-                        id: entry.id, rev: entry.rev, path: path,
+                        id: bookId, rev: bookRev, path: path,
                         detector: KHPanelDetector.shared.detectKey(title: title, path: path),
                         page: page, steps: resolved)
                 }
