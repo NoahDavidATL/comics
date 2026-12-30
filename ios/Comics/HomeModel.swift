@@ -2784,6 +2784,22 @@ func khCurLabel(_ c: KHSeriesCur) -> String {
     c.again ? "Read Again" : khReadLabel(started: c.started, path: c.p)
 }
 
+/// Build 101, Item 20 (Noah, Dec 30 2026): the showcase
+/// hero's not-started button reads exactly "Start
+/// Reading" — no issue number ("For the showcase can
+/// it say 'Start Reading' instead of Start #1.").
+/// Owner-directed divergence from web's hero label
+/// (heroCta's readLabel carries the number). Applied
+/// ONLY to the showcase heroes' labels (khHeroCta and
+/// the edition hero's cta) — the character and series
+/// pages keep khReadLabel's numbered labels (build
+/// 100, Item 9). Part-read heroes keep "Continue
+/// Reading #N" and finished heroes keep "Read Again":
+/// only the Start label is rewritten.
+func khHeroLabel(_ label: String) -> String {
+    label.hasPrefix("Start Reading") ? "Start Reading" : label
+}
+
 /// home.js heroCta(p): the hero's read target + label. Event
 /// heroes walk their parts (first part-read, else first
 /// not-done, else the first again); series heroes use
@@ -2794,21 +2810,21 @@ func khHeroCta(pitch: KHPitch, evParts: [String], books: [String]?,
     if pitch.ev {
         if !evParts.isEmpty {
             for p in evParts where khPartRead(reads[p]) {
-                return (p, khReadLabel(started: true, path: p))
+                return (p, khHeroLabel(khReadLabel(started: true, path: p)))
             }
             for p in evParts where reads[p]?.done != true {
-                return (p, khReadLabel(started: false, path: p))
+                return (p, khHeroLabel(khReadLabel(started: false, path: p)))
             }
             return (evParts[0], "Read Again")
         }
         let st = reads[pitch.path]
-        return (pitch.path, khReadLabel(started: khPartRead(st), path: pitch.path))
+        return (pitch.path, khHeroLabel(khReadLabel(started: khPartRead(st), path: pitch.path)))
     }
     if let cur = khSeriesCur(dir: pitch.dir, books: books, recent: recent,
                              reads: reads, pagesOf: pagesOf) {
-        return (cur.p, khCurLabel(cur))
+        return (cur.p, khHeroLabel(khCurLabel(cur)))
     }
-    return (pitch.path, khReadLabel(started: false, path: pitch.path))
+    return (pitch.path, khHeroLabel(khReadLabel(started: false, path: pitch.path)))
 }
 
 /// home.js issueNumOf: the # number in a file name as a float.

@@ -103,7 +103,9 @@ final class HeroCtaTests: XCTestCase {
                         books: nil, recent: [],
                         reads: [p(1): st(20, done: true)], pagesOf: { _ in 0 })
         XCTAssertEqual(cta.path, p(2))
-        XCTAssertEqual(cta.label, "Start Reading #2")
+        // Build 101, Item 20: the hero's not-started
+        // label is exactly "Start Reading" — no number.
+        XCTAssertEqual(cta.label, "Start Reading")
         cta = khHeroCta(pitch: pitch(ev: true, path: p(1)), evParts: parts,
                         books: nil, recent: [],
                         reads: [p(1): st(20, done: true), p(2): st(20, done: true),
@@ -123,7 +125,21 @@ final class HeroCtaTests: XCTestCase {
         cta = khHeroCta(pitch: pitch(ev: false, path: p(1)), evParts: [],
                         books: nil, recent: [], reads: [:], pagesOf: { _ in 0 })
         XCTAssertEqual(cta.path, p(1))
-        XCTAssertEqual(cta.label, "Start Reading #1")
+        // Build 101, Item 20: exactly "Start Reading".
+        XCTAssertEqual(cta.label, "Start Reading")
+    }
+
+    // Build 101, Item 20: khHeroLabel rewrites ONLY the
+    // not-started label; Continue and Read Again pass
+    // through, and khReadLabel itself is untouched (the
+    // character/series pages keep their numbered labels).
+    func testHeroLabelRewritesOnlyStart() {
+        XCTAssertEqual(khHeroLabel("Start Reading #1"), "Start Reading")
+        XCTAssertEqual(khHeroLabel("Start Reading"), "Start Reading")
+        XCTAssertEqual(khHeroLabel("Continue Reading #2"), "Continue Reading #2")
+        XCTAssertEqual(khHeroLabel("Read Again"), "Read Again")
+        XCTAssertEqual(khReadLabel(started: false, path: "/x/S #1.pdf"),
+                       "Start Reading #1")
     }
 
     // MARK: sortSeriesBooks / quickBooks

@@ -2271,7 +2271,14 @@ struct EditionHeroView: View {
                                 router.openFromNativeHome(["kind": "series", "dir": pitch.dir]) { _ in }
                             }
                         } label: {
-                            Text(pitch.cta.isEmpty ? "Start Reading" : pitch.cta)
+                            // Build 101, Item 20: the
+                            // showcase's not-started label
+                            // is exactly "Start Reading"
+                            // (khHeroLabel strips the issue
+                            // number from the edition's cta;
+                            // Continue/Read Again pass
+                            // through unchanged).
+                            Text(pitch.cta.isEmpty ? "Start Reading" : khHeroLabel(pitch.cta))
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
