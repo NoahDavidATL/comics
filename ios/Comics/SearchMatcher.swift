@@ -1667,7 +1667,7 @@ extension KHSearchEngine {
             if cseen.contains(khCrNameKey(c.name)) { continue }
             if !matcher.qHit(c.name, terms) { continue }
             let ss = store.kdPitches.filter { c.ids.contains($0.id) }
-                .compactMap { store.byDir[$0.dir] }
+                .compactMap { $0.dir.flatMap { store.byDir[$0] } }
             if ss.isEmpty { continue }
             cseen.insert(khCrNameKey(c.name))
             let fanS = ss.filter { store.covers[$0.k] != nil || ($0.v != nil && $0.v != "0") }
