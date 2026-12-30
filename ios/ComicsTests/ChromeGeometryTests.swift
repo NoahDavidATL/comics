@@ -1,166 +1,133 @@
 import XCTest
+import CoreGraphics
 
-// The test target compiles ONLY Comics/ChromeGeometry.swift (see
-// ios/project.yml) — the pure routing/layout logic — so these tests
-// pin the invariants without WebKit or SwiftUI. A second group at
-// the bottom checks the shell's source wiring directly (the shell
-// itself needs the full app to build, which the workflow's archive
-// step covers).
-
+/// Pins for the shell's pure decision cores: the section routing
+/// that keeps the system bar's selection matched to the content on
+/// screen, the derivation of the web layer's chrome form from the
+/// real system tab bar's rendered frame, and (build 27) the tab
+/// layout and the native search's filter selection. These run in CI
+/// BEFORE the archive step; a failure blocks the TestFlight upload.
+/// A second group at the bottom checks the shell's source wiring
+/// directly (the shell itself needs the full app to build, which
+/// the archive step covers).
 final class ChromeGeometryTests: XCTestCase {
 
-    // MARK: Measured-bar reserve (build 24)
+    // MARK: Section routing — which section a URL belongs to
 
-    /// The bottom reserve comes from the system's own bar frame,
-    /// measured on device — never from a hand-tuned constant.
-    func testBottomBarHeightsComeFromTheRealBar() {
+    func testSectionForPath() {
+        XCTAssertEqual(SectionRouting.section(forPath: "/"), .home)
+        XCTAssertEqual(SectionRouting.section(forPath: ""), .home)
+        XCTAssertEqual(SectionRouting.section(forPath: "/home"), .home)
+        XCTAssertEqual(SectionRouting.section(forPath: "/home/"), .home)
+        XCTAssertEqual(SectionRouting.section(forPath: "/library"), .library)
+        XCTAssertEqual(SectionRouting.section(forPath: "/library/"), .library)
+        XCTAssertEqual(SectionRouting.section(forPath: "/explore"), .explore)
+    }
+
+    func testSectionNeutralPaths() {
+        // The reader overlays whichever section launched it; auth and
+        // unknown paths must never move the selection either.
+        XCTAssertNil(SectionRouting.section(forPath: "/read"))
+        XCTAssertNil(SectionRouting.section(forPath: "/-/auth/login"))
+        XCTAssertNil(SectionRouting.section(forPath: "/settings"))
+        XCTAssertNil(SectionRouting.section(forPath: "/libraryx"))
+    }
+
+    func testFamilies() {
+        XCTAssertEqual(SectionRouting.family(of: .home), .home)
+        XCTAssertEqual(SectionRouting.family(of: .explore), .explore)
+        XCTAssertEqual(SectionRouting.family(of: .library), .library)
+        // Search is exempt: its web layer's base page is Home by design.
+        XCTAssertNil(SectionRouting.family(of: .search))
+    }
+
+    // MARK: The rerouting decision (the build 21 selection bug)
+
+    func testCrossSectionOpensReroute() {
+        // The screenshot bug itself: the Library page opened inside
+        // the Home tab's web view must route to the Library tab.
         XCTAssertEqual(
-            ChromeGeometry.measuredBottomReserve(
-                tabBarMinY: 700, rootHeight: 844, safeAreaBottom: 34),
-            144, accuracy: 0.5)
+            SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .home),
+            .library)
         XCTAssertEqual(
-            ChromeGeometry.measuredBottomReserve(
-                tabBarMinY: 1080, rootHeight: 1180, safeAreaBottom: 20),
-            100, accuracy: 0.5)
-        XCTAssertNil(ChromeGeometry.measuredBottomReserve(
-            tabBarMinY: .infinity, rootHeight: 844, safeAreaBottom: 34))
-        XCTAssertNil(ChromeGeometry.measuredBottomReserve(
-            tabBarMinY: 900, rootHeight: 844, safeAreaBottom: 34))
-    }
-
-    /// A web view always extends under the bars; the reserve lives
-    /// in the page, not in the web view's frame.
-    func testWebViewTopInsetIsZero() {
-        XCTAssertEqual(ChromeGeometry.webViewTopInset, 0)
-    }
-
-    // MARK: Rail cluster layout (build 22, geometry retained)
-
-    /// Portrait Duo, rail visible: the cluster is the system bar's
-    /// frame lifted clear of it.
-    func testRailClusterLayout() {
-        let cluster = ChromeGeometry.railCluster(
-            tabBarFrame: CGRect(x: 0, y: 700, width: 72, height: 320),
-            containerSize: CGSize(width: 540, height: 800))
-        XCTAssertEqual(cluster, CGRect(x: 0, y: 372, width: 72, height: 320))
-    }
-
-    /// No visible rail yet (bottom bar form / unlaid-out): no
-    /// cluster.
-    func testRailClusterIgnoresUnmeasuredFrames() {
-        XCTAssertNil(ChromeGeometry.railCluster(
-            tabBarFrame: .null, containerSize: CGSize(width: 390, height: 844)))
-        XCTAssertNil(ChromeGeometry.railCluster(
-            tabBarFrame: CGRect(x: 0, y: 700, width: 390, height: 49),
-            containerSize: CGSize(width: 390, height: 844)))
-        XCTAssertNil(ChromeGeometry.railCluster(
-            tabBarFrame: CGRect(x: 0, y: 700, width: 72, height: 320),
-            containerSize: .zero))
-    }
-
-    // MARK: Back visibility
-
-    func testRailBackVisibility() {
-        XCTAssertFalse(ChromeGeometry.railBackVisible(
-            canGoBack: false, launchOverlayVisible: false))
-        XCTAssertTrue(ChromeGeometry.railBackVisible(
-            canGoBack: true, launchOverlayVisible: false))
-        XCTAssertFalse(ChromeGeometry.railBackVisible(
-            canGoBack: true, launchOverlayVisible: true))
-    }
-
-    // MARK: Bottom reserve source
-
-    func testBottomReservePrefersTheMeasuredBar() {
+            SectionRouting.resolveTarget(path: "/", fragment: nil, current: .library),
+            .home)
         XCTAssertEqual(
-            ChromeGeometry.bottomReserve(measuredBarHeight: 144, launchOverlayVisible: false),
-            144, accuracy: 0.5)
-    }
-
-    func testBottomReserveKeepsTheLastMeasuredHeight() {
+            SectionRouting.resolveTarget(path: "/home", fragment: nil, current: .explore),
+            .home)
         XCTAssertEqual(
-            ChromeGeometry.bottomReserve(measuredBarHeight: nil, launchOverlayVisible: false),
-            ChromeGeometry.bottomReserveFallback, accuracy: 0.5)
+            SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .home),
+            .explore)
         XCTAssertEqual(
-            ChromeGeometry.bottomReserve(measuredBarHeight: nil, launchOverlayVisible: true),
-            ChromeGeometry.bottomReserveFallback, accuracy: 0.5)
+            SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .library),
+            .explore)
     }
 
-    // MARK: Section routing (builds 22/26, simplified build 27)
-
-    func testFamiliesKeepTheirOwnSections() {
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/home", fragment: nil), .home)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/", fragment: nil), .home)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/series/x", fragment: nil), .home)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/search", fragment: nil), .search)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/search", fragment: "x"), .search)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/explore", fragment: nil), .explore)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/event/secret-wars", fragment: nil), .explore)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/library", fragment: nil), .library)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/library", fragment: "pr"), .library)
-        // The Library page's sub-views are the Library family's own —
-        // they are not destinations (build 27).
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/library", fragment: "downloads"), .library)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/library", fragment: "following"), .library)
-        XCTAssertEqual(SectionRouting.sectionFamily(forPath: "/library", fragment: "saved"), .library)
+    /// Build 27: Library sub-view links from another section land
+    /// on the ONE Library tab — there are no sidebar destinations
+    /// for them anymore. The fragment rides along in the delivered
+    /// route and the Library page shows its own sub-view.
+    func testCrossSectionLibraryLinksLandOnTheLibraryTab() {
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .home),
+            .library)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "downloads", current: .explore),
+            .library)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "saved", current: .home),
+            .library)
+        // A non-sub-view fragment lands on the Library tab too.
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "classic", current: .home),
+            .library)
     }
 
-    /// Same-section opens return nil: the web view navigates in
-    /// place and nothing reloads or reroutes.
     func testSameSectionOpensStayInPlace() {
-        XCTAssertNil(SectionRouting.resolveTarget(path: "/series/x", fragment: nil, current: .home))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/", fragment: nil, current: .home))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/home", fragment: "search", current: .home))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/home", fragment: "continue", current: .home))
         XCTAssertNil(SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .explore))
         XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .library))
+        // Section-neutral pages never reroute from anywhere.
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/read", fragment: nil, current: .home))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/read", fragment: nil, current: .library))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/settings", fragment: nil, current: .home))
+    }
+
+    /// Build 27: inside the Library tab, sub-view links stay in
+    /// place — the page's own sub-tab switching handles them; no
+    /// other destination exists for them to route to.
+    func testLibrarySubViewLinksStayInPlaceWithinLibrary() {
         XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: "downloads", current: .library))
         XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .library))
         XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: "saved", current: .library))
     }
 
-    func testCrossSectionOpensReroute() {
-        XCTAssertEqual(SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .home), .explore)
-        XCTAssertEqual(SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .home), .library)
-        XCTAssertEqual(SectionRouting.resolveTarget(path: "/home", fragment: nil, current: .library), .home)
-        XCTAssertEqual(SectionRouting.resolveTarget(path: "/series/x", fragment: nil, current: .library), .home)
-        XCTAssertEqual(SectionRouting.resolveTarget(path: "/event/x", fragment: nil, current: .home), .explore)
-    }
-
-    /// Library sub-view links from another section land on the one
-    /// Library tab; the fragment rides along in the delivered route
-    /// and the Library page shows its own sub-view.
-    func testCrossSectionLibraryLinksLandOnTheLibraryTab() {
-        XCTAssertEqual(SectionRouting.resolveTarget(path: "/library", fragment: "downloads", current: .home), .library)
-        XCTAssertEqual(SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .explore), .library)
-        XCTAssertEqual(SectionRouting.resolveTarget(path: "/library", fragment: "saved", current: .home), .library)
-    }
-
-    /// The search scene's result layer never reroutes: its base page
-    /// is another section's by design, and /search URLs stay put.
-    func testSearchURLsNeverReroute() {
-        XCTAssertNil(SectionRouting.resolveTarget(path: "/search", fragment: nil, current: .home))
-        XCTAssertNil(SectionRouting.resolveTarget(path: "/search", fragment: nil, current: .explore))
-        XCTAssertNil(SectionRouting.resolveTarget(path: "/search", fragment: nil, current: .library))
-        XCTAssertNil(SectionRouting.resolveTarget(path: "/home", fragment: nil, current: .search))
-    }
-
-    func testNonAppPathsDoNotReroute() {
-        XCTAssertNil(SectionRouting.resolveTarget(path: "/about", fragment: nil, current: .home))
-        XCTAssertNil(SectionRouting.resolveTarget(path: "/read/abc", fragment: nil, current: .home))
+    func testSearchLayerIsExempt() {
+        // The search scene's web view loads the Home page as its
+        // base and opens results in place; none of that may move
+        // the tab selection.
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/", fragment: nil, current: .search))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .search))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .search))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .search))
     }
 
     /// The no-reload invariant, at the routing layer: a reroute
-    /// target is NEVER the tab already showing. A self-target would
-    /// make the shell re-deliver a route to the visible tab — the
-    /// shape of build 26's reload-on-return bug.
+    /// target is NEVER the destination already showing. A
+    /// self-target would make the shell re-deliver a route to the
+    /// visible tab — the shape of build 26's reload-on-return bug.
     func testResolveTargetNeverReturnsCurrent() {
-        let paths = ["/", "/home", "/series/x", "/explore", "/event/x", "/library", "/search", "/about"]
-        let fragments: [String?] = [nil, "downloads", "following", "saved", "pr"]
+        let paths = ["", "/", "/home", "/explore", "/library", "/read", "/settings"]
+        let fragments: [String?] = [nil, "downloads", "following", "saved", "classic"]
         for current in TabLayout.allDestinations {
             for path in paths {
                 for fragment in fragments {
                     let target = SectionRouting.resolveTarget(
                         path: path, fragment: fragment, current: current)
                     XCTAssertNotEqual(target, current,
-                        "resolveTarget returned the current tab (\(current)) for \(path)#\(fragment ?? "")")
+                        "resolveTarget returned the current destination (\(current)) for \(path)#\(fragment ?? "")")
                 }
             }
         }
@@ -210,24 +177,56 @@ final class ChromeGeometryTests: XCTestCase {
         XCTAssertFalse(SearchFilterSelection(publisher: "Marvel").isDefault)
     }
 
-    // MARK: Tab selection reporting
+    // MARK: System bar form — derived from the real bar's frame
 
-    func testSelectionBindingReportsUserTaps() {
-        let controller = TabSelectionController(initial: .home)
-        var reported: [TabDestination] = []
-        controller.onUserSelect = { reported.append($0) }
-        controller.binding.wrappedValue = .explore
-        XCTAssertEqual(controller.selection, .explore)
-        XCTAssertEqual(reported, [.explore])
+    func testDuoSidePillReadsAsSidebar() {
+        // The Duo's vertical presentation: a compact pill on the
+        // trailing edge of the 412×915 outer-display window.
+        let reading = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 322, y: 327, width: 78, height: 261),
+            windowSize: CGSize(width: 412, height: 915))
+        XCTAssertEqual(reading.form, .sidebar)
+        XCTAssertEqual(reading.occupiedStrip, 90, accuracy: 0.001) // 412 − 322
+        XCTAssertTrue(reading.isCompactPill)
     }
 
-    func testProgrammaticSelectionDoesNotReportATap() {
-        let controller = TabSelectionController(initial: .home)
-        var reported: [TabDestination] = []
-        controller.onUserSelect = { reported.append($0) }
-        controller.selectProgrammatically(.library)
-        XCTAssertEqual(controller.selection, .library)
-        XCTAssertTrue(reported.isEmpty)
+    func testFullHeightSidebarReadsAsSidebar() {
+        // The iPad-style sidebar: a full-height strip on the leading edge.
+        let reading = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 0, y: 0, width: 302, height: 1112),
+            windowSize: CGSize(width: 834, height: 1112))
+        XCTAssertEqual(reading.form, .sidebar)
+        XCTAssertEqual(reading.occupiedStrip, 302, accuracy: 0.001)
+        XCTAssertFalse(reading.isCompactPill)
+    }
+
+    func testBottomBarsReadAsBottomForm() {
+        // Floating bottom bar (iOS 26 pill) on the Duo's inner
+        // display in portrait.
+        let floating = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 14, y: 823, width: 384, height: 68),
+            windowSize: CGSize(width: 412, height: 915))
+        XCTAssertEqual(floating.form, .bottomBar)
+        XCTAssertEqual(floating.occupiedStrip, 92, accuracy: 0.001) // 915 − 823
+        XCTAssertFalse(floating.isCompactPill)
+
+        // Full-width iPhone bar.
+        let iphone = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 0, y: 769, width: 393, height: 83),
+            windowSize: CGSize(width: 393, height: 852))
+        XCTAssertEqual(iphone.form, .bottomBar)
+        XCTAssertEqual(iphone.occupiedStrip, 83, accuracy: 0.001)
+    }
+
+    func testUnreadBarIsConservative() {
+        // Before the bar has laid out there is nothing to report:
+        // bottom form, no strip — never a phantom sidebar.
+        let reading = SystemBarGeometry.reading(
+            tabBarFrame: .zero,
+            windowSize: CGSize(width: 412, height: 915))
+        XCTAssertEqual(reading.form, .bottomBar)
+        XCTAssertEqual(reading.occupiedStrip, 0, accuracy: 0.001)
+        XCTAssertFalse(reading.isCompactPill)
     }
 
     // MARK: Shell wiring (source checks)
