@@ -1465,9 +1465,7 @@ struct NativeCreatorView: View {
                         }
                     }
                 }
-                Text("\(effectiveVaMode == "variants" ? "Variant Covers"
-                      : effectiveVaMode == "cover" ? "Cover Art" : "All Covers")"
-                     + " · \(khCXIssuesWord(filtered.count))")
+                Text(vaHeading(filtered.count))
                     .font(.headline)
                     .foregroundStyle(.white)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
@@ -1489,6 +1487,12 @@ struct NativeCreatorView: View {
             }
             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 12, trailing: 16))
         }
+    }
+
+    private func vaHeading(_ count: Int) -> String {
+        let label = effectiveVaMode == "variants" ? "Variant Covers"
+            : effectiveVaMode == "cover" ? "Cover Art" : "All Covers"
+        return label + " · " + khCXIssuesWord(count)
     }
 
     private func vaStripCard(_ item: KHVariantOwnedIssue) -> some View {
