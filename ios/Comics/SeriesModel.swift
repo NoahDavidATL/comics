@@ -1,0 +1,93 @@
+import Foundation
+
+// MARK: - Series / issue page model (Phase 2, Dec 30 2026)
+//
+// Pure logic for the native series and issue pages, kept
+// Foundation-only so the test bundle can compile it directly (the
+// ChromeGeometry / HomeModel pattern). The read-state transforms
+// mirror the web's own setReads (home.js) exactly, so a mark made
+// natively lands in the same shape the web writes:
+//   mark read   -> [page = pages || page || 1, pages, finished]
+//   mark unread -> the entry is deleted.
+
+struct KHBookRow: Equatable {
+    var path: String
+    var t: String          // display title (/api/discover/books)
+    var k: String          // cover hash key
+    var v: String?         // cover version
+}
+
+/// The local reads transform for a mark (home.js setReads).
+func khApplyReads(_ reads: [String: KHReadState], paths: [String], read: Bool) -> [String: KHReadState] {
+    var next = reads
+    for p in paths {
+        if read {
+            let o = next[p]
+            let pages = o?.pages ?? 0
+            let page = pages != 0 ? pages : ((o?.page ?? 0) != 0 ? o!.page : 1)
+            next[p] = KHReadState(page: page, pages: pages, done: true)
+        } else {
+            next[p] = nil
+        }
+    }
+    return next
+}
+
+/// Read progress over one series' book list.
+struct KHSeriesProgress: Equatable {
+    var total: Int
+    var finished: Int
+    /// First book (in list order) not marked finished — the
+    /// Continue / Start target. Nil when everything is finished
+    /// (or the list is empty).
+    var nextUnreadPath: String?
+    var allDone: Bool { total > 0 && finished == total }
+}
+
+func khSeriesProgress(books: [KHBookRow], reads: [String: KHReadState]) -> KHSeriesProgress {
+    var finished = 0
+    var next: String? = nil
+    for b in books {
+        if reads[b.path]?.done == true {
+            finished += 1
+        } else if next == nil {
+            next = b.path
+        }
+    }
+    return KHSeriesProgress(total: books.count, finished: finished, nextUnreadPath: next)
+}
+
+/// My List toggle (home.js toggleSave over kh:saved): newest
+/// first, capped at 200 entries. Returns the new list and whether
+/// the dir is saved after the toggle.
+func khToggleSaved(_ saved: [String], dir: String) -> (list: [String], isSaved: Bool) {
+    var s = saved
+    if let i = s.firstIndex(of: dir) {
+        s.remove(at: i)
+        return (s, false)
+    }
+    s.insert(dir, at: 0)
+    return (Array(s.prefix(200)), true)
+}
+
+/// The issue label for a book row: the part of the display title
+/// after the series name when it carries one ("Series (2015) #4"
+/// -> "#4"), else the whole title.
+func khIssueLabel(title: String, seriesName: String) -> String {
+    var t = title
+    if !seriesName.isEmpty, t.hasPrefix(seriesName) {
+        t = String(t.dropFirst(seriesName.count)).trimmingCharacters(in: .whitespaces)
+    }
+    return t.isEmpty ? title : t
+}
+
+/// A short progress caption for one book's read state, in the
+/// web's terms: "Finished", "Page 12 of 48", or "" when untouched.
+func khBookStateText(_ state: KHReadState?) -> String {
+    guard let state else { return "" }
+    if state.done { return "Finished" }
+    if state.page > 0 {
+        return state.pages > 0 ? "Page \(state.page) of \(state.pages)" : "Page \(state.page)"
+    }
+    return ""
+}

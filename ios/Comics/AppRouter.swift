@@ -590,4 +590,50 @@ final class AppRouter: ObservableObject {
     func presentNativeIssue(_ path: String) -> Bool {
         nativeIssuePresenter?(path) ?? false
     }
+
+    // MARK: Modal native surfaces (Phase 2+)
+    //
+    // Series pages (and later native surfaces) present as a
+    // full-screen modal hosting their own NavigationStack — the
+    // standard pattern for a self-contained drill-in flow reached
+    // from several different hosts (Home, Search, Library,
+    // Explore). Inside the stack, issue pages are ordinary pushes
+    // (Noah's pending pinned-vs-separate question: the Apple
+    // default — a separate pushed issue view — is what ships).
+
+    /// The topmost presented view controller in the key window.
+    func khTopViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        let key = windows.first { $0.isKeyWindow } ?? windows.first
+        var top = key?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
+    }
+
+    private var presentersInstalled = false
+
+    /// Register the modal presenters for the surfaces that exist.
+    /// Idempotent; called by the shell when it appears.
+    func installNativePresenters() {
+        guard !presentersInstalled else { return }
+        presentersInstalled = true
+        registerNativeSeriesPresenter { [weak self] dir in
+            self?.presentSeriesModal(dir) ?? false
+        }
+    }
+
+    /// Present the native series page for a directory. Returns
+    /// false only when there is no window to present from.
+    @discardableResult
+    func presentSeriesModal(_ dir: String) -> Bool {
+        guard let top = khTopViewController() else { return false }
+        var host: UIHostingController<NativeSeriesRootView>!
+        host = UIHostingController(rootView: NativeSeriesRootView(dir: dir) {
+            host.dismiss(animated: true)
+        })
+        host.modalPresentationStyle = .fullScreen
+        top.present(host, animated: true)
+        return true
+    }
 }

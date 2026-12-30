@@ -68,6 +68,7 @@ struct ComicsTabShell: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .onAppear { router.installNativePresenters() }
         .fullScreenCover(isPresented: $router.searchPresented) {
             SearchSceneView()
         }

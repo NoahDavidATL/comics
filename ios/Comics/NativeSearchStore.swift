@@ -157,6 +157,11 @@ final class NativeSearchStore: ObservableObject {
     private(set) var lastItems: [KHContinueItem] = []
     private(set) var lastSingle: KHContinueItem? = nil
     private(set) var ratingsRaw: [String: (value: Int, atMs: Double)] = [:]
+    /// My List (the web's kh:saved): device-local in both worlds —
+    /// the web keeps it in the web view's localStorage, native in
+    /// UserDefaults. Same semantics: newest first, capped at 200.
+    @Published private(set) var savedDirs: [String] =
+        UserDefaults.standard.stringArray(forKey: "kh.nativeSaved") ?? []
     /// The xl cover versions from /api/covers (hero art source).
     private(set) var coversXL: [String: String] = [:]
 
@@ -477,6 +482,78 @@ final class NativeSearchStore: ObservableObject {
         }
         ratingsRaw = out
         bump()
+    }
+
+    // MARK: Series page data + writes (Phase 2)
+
+    /// The books of one series folder, in the server's own order
+    /// (/api/discover/books?d= — the call home.js booksOf makes).
+    func loadBooks(dir: String) async -> [KHBookRow] {
+        let q = dir.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? dir
+        guard let data = await fetchData(khSiteOrigin + "/api/discover/books?d=" + q),
+              let obj = parseJSON(data) as? [String: Any] else { return [] }
+        return khJArr(obj["books"]).compactMap { raw in
+            let b = khJDict(raw)
+            guard let path = khJStr(b["path"]) else { return nil }
+            return KHBookRow(path: path, t: khJStr(b["t"]) ?? "",
+                             k: khJStr(b["k"]) ?? "", v: khJStr(b["v"]))
+        }
+    }
+
+    /// POST a JSON body with the store's cookies; true on 2xx.
+    private func postJSON(_ urlString: String, _ body: [String: Any]) async -> Bool {
+        guard var req = makeRequest(urlString),
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        do {
+            let (_, resp) = try await session.data(for: req)
+            return (resp as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        } catch {
+            return false
+        }
+    }
+
+    /// Mark books read or unread — the web's setReads: optimistic
+    /// local update in the web's exact shape, POST /api/reads/set,
+    /// revert on failure. The server keys the write to this
+    /// reader's identity from the session cookies (body.u omitted,
+    /// which the route accepts for the same reader).
+    @discardableResult
+    func setReads(paths: [String], read: Bool) async -> Bool {
+        guard !paths.isEmpty else { return true }
+        let before = readsBooks
+        readsBooks = khApplyReads(readsBooks, paths: paths, read: read)
+        readsDone = Set(readsBooks.filter { $0.value.done }.map { $0.key })
+        bump()
+        let ok = await postJSON(khSiteOrigin + "/api/reads/set",
+                                ["paths": paths, "read": read])
+        if !ok {
+            readsBooks = before
+            readsDone = Set(before.filter { $0.value.done }.map { $0.key })
+            bump()
+        }
+        return ok
+    }
+
+    /// Set or clear one rating (POST /api/rate {key, val}; val 0
+    /// clears), mirroring the local ratings document the affinity
+    /// engine reads.
+    func setRating(key: String, value: Int) async {
+        if value == 0 {
+            ratingsRaw[key] = nil
+        } else {
+            ratingsRaw[key] = (value: value, atMs: Date().timeIntervalSince1970 * 1000)
+        }
+        bump()
+        _ = await postJSON(khSiteOrigin + "/api/rate", ["key": key, "val": value])
+    }
+
+    /// Toggle one series dir in My List (kh:saved semantics).
+    func toggleSaved(dir: String) {
+        savedDirs = khToggleSaved(savedDirs, dir: dir).list
+        UserDefaults.standard.set(savedDirs, forKey: "kh.nativeSaved")
     }
 
     // MARK: Payload application
