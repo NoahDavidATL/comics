@@ -250,15 +250,19 @@ final class Dec30ExploreFixTests: XCTestCase {
         let input = kdOrder.map { (name: $0, count: byName[$0]!) }
         let order = khCharTileOrder(input, factor: { _ in 1 })
         XCTAssertEqual(Array(order.prefix(3)), ["X-Men", "Spider-Man", "Avengers"])
+        // Tail: Scrooge 4, Donald 4, Wonder Woman 3,
+        // Mickey 3, Hellboy 2, TMNT 1 (ties keep KD order).
         XCTAssertEqual(Array(order.suffix(4)),
-                       ["Donald Duck", "Mickey Mouse", "Hellboy & Dark Horse Horror",
+                       ["Wonder Woman", "Mickey Mouse", "Hellboy & Dark Horse Horror",
                         "Teenage Mutant Ninja Turtles"])
         // Batman (31) sits mid-list by count alone…
         XCTAssertEqual(order.firstIndex(of: "Batman"), 15)
-        // …and a strong ratings affinity (the web's charFactor)
-        // lifts him, exactly like the web: 31 × 2 > 66 × 0.9.
+        // And a strong ratings affinity (the web's charFactor)
+        // lifts him, exactly like the web: 31 x 2 = 62 passes
+        // Iron Man (60) and Captain Marvel (53) but not Thor
+        // (66) -- index 9.
         let lifted = khCharTileOrder(input, factor: { $0 == "Batman" ? 2.0 : 1.0 })
-        XCTAssertEqual(lifted.firstIndex(of: "Batman"), 3)
+        XCTAssertEqual(lifted.firstIndex(of: "Batman"), 9)
         // Zero-count characters drop out.
         XCTAssertEqual(khCharTileOrder([(name: "Nobody", count: 0)], factor: { _ in 1 }), [])
     }
