@@ -1085,7 +1085,7 @@ private struct LibraryDownloadsView: View {
         let st = store.readsBooks[item.path]
         return khNdReadingText(done: st?.done ?? false,
                                page: st?.page ?? 0,
-                               pages: st?.pages,
+                               pages: (st?.pages ?? 0) > 0 ? st?.pages : nil,
                                smart: item.smart)
     }
 
@@ -1272,7 +1272,6 @@ private struct DownloadSeriesDetailView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(khBG)
         .navigationTitle(series)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1380,12 +1379,12 @@ private struct DownloadSeriesDetailView: View {
                                 .foregroundStyle(.white.opacity(0.6))
                             Text(khNdReadingText(done: st?.done ?? false,
                                                   page: st?.page ?? 0,
-                                                  pages: st?.pages,
+                                                  pages: (st?.pages ?? 0) > 0 ? st?.pages : nil,
                                                   smart: item.smart))
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.6))
-                            if let st, !st.done, st.page > 1, let pages = st.pages, pages > 0 {
-                                ProgressView(value: Double(st.page) / Double(pages))
+                            if let st, !st.done, st.page > 1, st.pages > 0 {
+                                ProgressView(value: Double(st.page) / Double(st.pages))
                             }
                         } else {
                             Text(khNdStateText(state: item.state, pct: item.pct))
