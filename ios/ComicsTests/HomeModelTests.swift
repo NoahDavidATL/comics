@@ -499,20 +499,96 @@ final class HomeModelTests: XCTestCase {
     }
 
     func testDropsRowsAttachFollowRecords() {
-        func issue(_ id: Int, _ t: String, _ avail: String) -> KHDropIssue {
-            KHDropIssue(id: id, t: t, y: 2027, no: "#1", print: avail, avail: avail,
+        func issue(_ id: Int, _ t: String, _ avail: String, print: String? = nil) -> KHDropIssue {
+            KHDropIssue(id: id, t: t, y: 2027, no: "#1", print: print ?? avail, avail: avail,
                         img: "https://img/\(id).jpg", readable: nil, available: nil,
                         inLibrary: nil, hasPathKey: false, pathEmpty: true)
         }
         let c = composer(series: [series("/lib/xmen", "X-Men (2027)", c: 1)])
         let rows = c.dropsRows(
             latest: [KHDropWeek(fri: "2026-12-25", issues: [issue(1, "X-Men", "2026-12-25")])],
-            soon: [KHDropWeek(fri: "2027-01-08", issues: [issue(9, "x-men", "2027-01-08")])])
+            soon: [KHDropWeek(fri: "2027-01-08", issues: [issue(9, "New Mutants", "2027-01-08")])])
         XCTAssertEqual(rows.map { $0.title }, ["Latest Comics", "Coming Soon"])
         XCTAssertEqual(rows[0].cards.first?.subtitle, "In your library")
-        XCTAssertEqual(rows[1].cards.first?.title, "X-Men #1")
+        // Item 13: no subtext line under the Latest Comics heading.
+        XCTAssertEqual(rows[0].subtitle, "")
+        // The unowned Coming Soon card carries the follow record
+        // and the web's upcoming (dimmed) treatment.
         XCTAssertEqual(rows[1].cards.first?.follow?.id, "9")
         XCTAssertEqual(rows[1].cards.first?.follow?.fri, "2027-01-08")
+        XCTAssertEqual(rows[1].cards.first?.dropUpcoming, true)
+        XCTAssertEqual(rows[1].cards.first?.seriesDir, "")
+    }
+
+    func testDropsLatestCaptionIsReadDateNotPrintDate() {
+        // Item 14: an unowned Latest card's date caption is the
+        // day the issue became available to read (its avail
+        // day), never the print date.
+        let iss = KHDropIssue(id: 2, t: "Doom Quest", y: 2026, no: "#6",
+                              print: "2026-11-27", avail: "2026-12-27",
+                              img: "", readable: nil, available: nil,
+                              inLibrary: nil, hasPathKey: false, pathEmpty: true)
+        let c = composer(series: [])
+        let rows = c.dropsRows(latest: [KHDropWeek(fri: "2026-12-25", issues: [iss])],
+                               soon: [])
+        XCTAssertEqual(rows.first?.cards.first?.subtitle, "Dec 27")
+    }
+
+    func testDropsSoonOwnedShowsNormalCard() {
+        // Item 15: a Coming Soon issue already in the library
+        // renders as a normal card (no dim/upcoming treatment)
+        // that taps through to its series.
+        let iss = KHDropIssue(id: 3, t: "X-Men", y: 2027, no: "#2",
+                              print: "2027-01-06", avail: "2027-01-08",
+                              img: "", readable: nil, available: nil,
+                              inLibrary: nil, hasPathKey: false, pathEmpty: true)
+        let c = composer(series: [series("/lib/xmen", "X-Men (2027)", c: 1)])
+        let rows = c.dropsRows(latest: [],
+                               soon: [KHDropWeek(fri: "2027-01-08", issues: [iss])])
+        let card = rows.first?.cards.first
+        XCTAssertEqual(card?.dropUpcoming, false)
+        XCTAssertEqual(card?.seriesDir, "/lib/xmen")
+        XCTAssertEqual(card?.subtitle, "In your library")
+        XCTAssertNil(card?.follow)
+    }
+
+    func testShowcasePillNamesTheFranchise() {
+        // Item 20: "The FF That Gamma Built" (Fantastic Four:
+        // Incursions, a one-shot) must read "Fantastic Four
+        // Series" — the web's showcasePill — not the raw
+        // kicker ("SERIES · Marvel · One-Shot · New Series").
+        let p = KHPitch(id: "fantastic-four-incursions-2026", pub: "Marvel",
+                        ev: false, name: "Fantastic Four: Incursions",
+                        kicker: "Marvel \u{00B7} One-Shot \u{00B7} New Series",
+                        head: "The FF That Gamma Built", hook: "", cr: "",
+                        cta: "", path: "/Documents/Fun & Games/Comics/Marvel/Fantastic Four: Incursions (2026)/Fantastic Four: Incursions (2026) #1.pdf",
+                        dir: "/Documents/Fun & Games/Comics/Marvel/Fantastic Four: Incursions (2026)",
+                        n: 1, years: "2026", k: "", tag: nil, evid: nil,
+                        evparts: [], oneShot: true, sheetOnly: false, new: "2026-12-29")
+        XCTAssertEqual(khShowcasePill(p, seriesName: "Fantastic Four: Incursions (2026)",
+                                      seriesCount: 1,
+                                      seriesFile: "Fantastic Four: Incursions (2026) #1.pdf",
+                                      eventNames: []),
+                       "Fantastic Four Series")
+        // A plain multi-issue series whose name already says
+        // it gets the bare kind.
+        let asm = KHPitch(id: "p6-amazing-spider-man-2022", pub: "Marvel",
+                          ev: false, name: "The Amazing Spider-Man",
+                          kicker: "Marvel", head: "", hook: "", cr: "",
+                          cta: "", path: "", dir: "/Documents/Fun & Games/Comics/Marvel/The Amazing Spider-Man (2022)",
+                          n: 40, years: "2022", k: "", tag: nil, evid: nil,
+                          evparts: [], oneShot: false, sheetOnly: false, new: nil)
+        XCTAssertEqual(khShowcasePill(asm, seriesName: "The Amazing Spider-Man (2022)",
+                                      seriesCount: 40, seriesFile: nil,
+                                      eventNames: []),
+                       "Spider-Man Series")
+    }
+
+    func testPartsLabelHidesOne() {
+        // Item 19: never "1 parts".
+        XCTAssertNil(khPartsLabel(1))
+        XCTAssertNil(khPartsLabel(0))
+        XCTAssertEqual(khPartsLabel(7), "7 parts")
     }
 
     func testEisnerPickRequiresOwned() {

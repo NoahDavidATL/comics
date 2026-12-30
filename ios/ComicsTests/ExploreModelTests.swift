@@ -214,3 +214,60 @@ final class GsHelperTests: XCTestCase {
         XCTAssertEqual(fan, [paths[0], paths[2], paths[4]])
     }
 }
+
+// MARK: - Dec 30 fix batch
+
+final class Dec30ExploreFixTests: XCTestCase {
+    /// Item 6: the web's Characters order — matched-series
+    /// count × charFactor, KD order as tiebreak — pinned with
+    /// the real library counts measured from /api/discover on
+    /// 2026-12-30 (factor 1 = no ratings affinity yet).
+    func testCharTileOrderMatchesWebWithRealCounts() {
+        let counts: [(name: String, count: Int)] = [
+            ("Spider-Man", 406), ("Batman", 31), ("X-Men", 480),
+            ("Avengers", 190), ("Star Wars", 16), ("Superman", 19),
+            ("Wonder Woman", 3), ("Green Lantern", 14), ("Daredevil", 43),
+            ("Captain America", 74), ("Iron Man", 60), ("Thor", 66),
+            ("Hulk", 121), ("Fantastic Four", 89), ("Doctor Strange", 38),
+            ("Black Widow", 20), ("Deadpool", 68), ("Captain Marvel", 53),
+            ("Guardians of the Galaxy", 50), ("Black Panther", 35),
+            ("Moon Knight", 23), ("Star Trek", 8), ("Archie", 12),
+            ("Scrooge McDuck", 4), ("Donald Duck", 4), ("Mickey Mouse", 3),
+            ("James Bond", 133), ("Hellboy & Dark Horse Horror", 2),
+            ("Teenage Mutant Ninja Turtles", 1),
+        ]
+        // KD order is the input order (popularity order).
+        let kdOrder = ["Spider-Man", "Batman", "X-Men", "Avengers", "Star Wars",
+                       "Superman", "Wonder Woman", "Green Lantern", "Daredevil",
+                       "Captain America", "Iron Man", "Thor", "Hulk",
+                       "Fantastic Four", "Doctor Strange", "Black Widow",
+                       "Deadpool", "Captain Marvel", "Guardians of the Galaxy",
+                       "Black Panther", "Moon Knight", "Star Trek", "Archie",
+                       "Scrooge McDuck", "Donald Duck", "Mickey Mouse",
+                       "James Bond", "Hellboy & Dark Horse Horror",
+                       "Teenage Mutant Ninja Turtles"]
+        let byName = Dictionary(uniqueKeysWithValues: counts.map { ($0.name, $0.count) })
+        let input = kdOrder.map { (name: $0, count: byName[$0]!) }
+        let order = khCharTileOrder(input, factor: { _ in 1 })
+        XCTAssertEqual(Array(order.prefix(3)), ["X-Men", "Spider-Man", "Avengers"])
+        XCTAssertEqual(Array(order.suffix(4)),
+                       ["Donald Duck", "Mickey Mouse", "Hellboy & Dark Horse Horror",
+                        "Teenage Mutant Ninja Turtles"])
+        // Batman (31) sits mid-list by count alone…
+        XCTAssertEqual(order.firstIndex(of: "Batman"), 15)
+        // …and a strong ratings affinity (the web's charFactor)
+        // lifts him, exactly like the web: 31 × 2 > 66 × 0.9.
+        let lifted = khCharTileOrder(input, factor: { $0 == "Batman" ? 2.0 : 1.0 })
+        XCTAssertEqual(lifted.firstIndex(of: "Batman"), 3)
+        // Zero-count characters drop out.
+        XCTAssertEqual(khCharTileOrder([(name: "Nobody", count: 0)], factor: { _ in 1 }), [])
+    }
+
+    /// Item 23: years render as plain digits, never grouped.
+    func testYearTextNeverGroups() {
+        XCTAssertEqual(khYearText(1992), "1992")
+        XCTAssertEqual(khYearText(1964), "1964")
+        XCTAssertEqual(khDebutLabel(title: "Daredevil", year: 1964), "Daredevil (1964)")
+        XCTAssertEqual(khDebutLabel(title: "Daredevil", year: 0), "Daredevil")
+    }
+}

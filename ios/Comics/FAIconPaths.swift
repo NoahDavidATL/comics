@@ -1,0 +1,308 @@
+import Foundation
+
+// MARK: - Font Awesome icon paths (web parity, Dec 30 2026)
+//
+// Noah's global icon rule (item 18): every icon in the native
+// app is the Font Awesome icon the WEB app uses for that
+// control. The web's picks are inline SVGs in home.js (the
+// "fa-in" set: PLUSI / CHECKI / DLI / INFOI / BELLI / BOOKI /
+// TRASHI / XMARKI / ELLIPSI, plus the 24x24 stroke glyphs the
+// Coming Soon card bar and the gallery Save Image button use).
+// The path data below is transcribed verbatim from home.js;
+// KHFAIcon (FAIcons.swift) renders it natively. This file is
+// Foundation-only so the parser is unit-tested.
+
+struct KHFAIconDef {
+    var viewW: Double
+    var viewH: Double
+    var path: String
+    /// Stroke glyphs (24x24, fill none) instead of filled paths.
+    var stroke: Bool = false
+    var strokeWidth: Double = 1.8
+}
+
+enum KHFA {
+    /// fa-plus (home.js PLUSI).
+    static let plus = KHFAIconDef(viewW: 448, viewH: 512, path: "M256 80c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 144L48 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l144 0 0 144c0 17.7 14.3 32 32 32s32-14.3 32-32l0-144 144 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-144 0 0-144z")
+    /// fa-check (home.js CHECKI).
+    static let check = KHFAIconDef(viewW: 448, viewH: 512, path: "M438.6 105.4c12.5 12.5 12.5 32.8 0 45.3l-256 256c-12.5 12.5-32.8 12.5-45.3 0l-128-128c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0L160 338.7 393.4 105.4c12.5-12.5 32.8-12.5 45.3 0z")
+    /// fa-arrow-down (home.js DLI).
+    static let arrowDown = KHFAIconDef(viewW: 384, viewH: 512, path: "M169.4 470.6c12.5 12.5 32.8 12.5 45.3 0l160-160c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L224 370.8 224 64c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 306.7L54.6 265.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l160 160z")
+    /// fa-info (home.js INFOI).
+    static let info = KHFAIconDef(viewW: 192, viewH: 512, path: "M48 80a48 48 0 1 1 96 0A48 48 0 1 1 48 80zM0 224c0-17.7 14.3-32 32-32l64 0c17.7 0 32 14.3 32 32l0 224 32 0c17.7 0 32-14.3 32 32s-14.3 32-32 32L32 512c-17.7 0-32-14.3-32-32s14.3-32 32-32l32 0 0-192-32 0c-17.7 0-32-14.3-32-32z")
+    /// fa-bell (home.js BELLI).
+    static let bell = KHFAIconDef(viewW: 448, viewH: 512, path: "M224 0c-17.7 0-32 14.3-32 32l0 19.2C119 66 64 130.6 64 208l0 18.8c0 47-17.3 92.4-48.5 127.6l-7.4 8.3c-8.4 9.4-10.4 22.9-5.3 34.4S19.4 416 32 416l384 0c12.6 0 24-7.4 29.2-18.9s3.1-25-5.3-34.4l-7.4-8.3C401.3 319.2 384 273.9 384 226.8l0-18.8c0-77.4-55-142-128-156.8L256 32c0-17.7-14.3-32-32-32zm45.3 493.3c12-12 18.7-28.3 18.7-45.3l-64 0-64 0c0 17 6.7 33.3 18.7 45.3s28.3 18.7 45.3 18.7s33.3-6.7 45.3-18.7z")
+    /// fa-book (home.js BOOKI).
+    static let book = KHFAIconDef(viewW: 448, viewH: 512, path: "M96 0C43 0 0 43 0 96L0 416c0 53 43 96 96 96l288 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-16 0 0-64 16 0c17.7 0 32-14.3 32-32l0-320c0-17.7-14.3-32-32-32L96 0zM64 416c0-17.7 14.3-32 32-32l208 0 0 64L96 448c-17.7 0-32-14.3-32-32z")
+    /// fa-trash (home.js TRASHI).
+    static let trash = KHFAIconDef(viewW: 448, viewH: 512, path: "M135.2 17.7L128 32 32 32C14.3 32 0 46.3 0 64S14.3 96 32 96l384 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-96 0-7.2-14.3C307.4 6.8 296.3 0 284.2 0L163.8 0c-12.1 0-23.2 6.8-28.6 17.7zM416 128L32 128 53.2 467c1.6 25.3 22.6 45 47.9 45l245.8 0c25.3 0 46.3-19.7 47.9-45L416 128z")
+    /// fa-xmark (home.js XMARKI).
+    static let xmark = KHFAIconDef(viewW: 384, viewH: 512, path: "M342.6 150.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L192 210.7 86.6 105.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L146.7 256 41.4 361.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L192 301.3 297.4 406.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L237.3 256 342.6 150.6z")
+    /// fa-ellipsis-vertical (home.js ELLIPSI).
+    static let ellipsisVertical = KHFAIconDef(viewW: 128, viewH: 512, path: "M64 360a56 56 0 1 0 0 112 56 56 0 1 0 0-112zm0-160a56 56 0 1 0 0 112 56 56 0 1 0 0-112zM120 96A56 56 0 1 0 8 96a56 56 0 1 0 112 0z")
+    /// The Coming Soon card bar's bell (home.js BELL, stroke).
+    static let bellStroke = KHFAIconDef(viewW: 24, viewH: 24, path: "M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21a2 2 0 0 0 4 0", stroke: true, strokeWidth: 1.8)
+    /// The Coming Soon card bar's plus (home.js PLUS, stroke).
+    static let plusStroke = KHFAIconDef(viewW: 24, viewH: 24, path: "M12 5v14M5 12h14", stroke: true, strokeWidth: 1.8)
+    /// The gallery Save Image glyph (home.js saveBtn, stroke).
+    static let saveImage = KHFAIconDef(viewW: 24, viewH: 24, path: "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14", stroke: true, strokeWidth: 1.8)
+    /// The web's close glyph (home.js XI, stroke).
+    static let xStroke = KHFAIconDef(viewW: 24, viewH: 24, path: "M6 6l12 12M18 6L6 18", stroke: true, strokeWidth: 2)
+}
+
+/// One resolved (absolute) path command.
+enum KHPathCmd: Equatable {
+    case move(x: Double, y: Double)
+    case line(x: Double, y: Double)
+    case cubic(c1x: Double, c1y: Double, c2x: Double, c2y: Double, x: Double, y: Double)
+    case quad(cx: Double, cy: Double, x: Double, y: Double)
+    case arc(cx: Double, cy: Double, rx: Double, ry: Double,
+             startDeg: Double, deltaDeg: Double)
+    case close
+}
+
+/// A minimal SVG path parser covering the command set the
+/// Font Awesome paths use (M/L/H/V/C/S/Q/T/A/Z, absolute and
+/// relative, implicit repeats). Arcs are resolved to center
+/// parameterization at parse time.
+enum KHPathParser {
+    static func parse(_ d: String) -> [KHPathCmd] {
+        // Tokenize into command letters and numbers.
+        var tokens: [Token] = []
+        var i = d.startIndex
+        let letters = "MmLlHhVvCcSsQqTtAaZz"
+        while i < d.endIndex {
+            let ch = d[i]
+            if letters.contains(ch) {
+                tokens.append(.cmd(ch))
+                i = d.index(after: i)
+            } else if ch == "," || ch.isWhitespace {
+                i = d.index(after: i)
+            } else {
+                // A number: optional sign, digits, dot, exponent.
+                var j = i
+                var s = ""
+                if j < d.endIndex && (d[j] == "-" || d[j] == "+") { s.append(d[j]); j = d.index(after: j) }
+                var seenDot = false
+                while j < d.endIndex {
+                    let c = d[j]
+                    if c.isNumber { s.append(c); j = d.index(after: j) }
+                    else if c == "." && !seenDot { seenDot = true; s.append(c); j = d.index(after: j) }
+                    else if (c == "e" || c == "E") && !s.isEmpty {
+                        s.append(c); j = d.index(after: j)
+                        if j < d.endIndex && (d[j] == "-" || d[j] == "+") { s.append(d[j]); j = d.index(after: j) }
+                    } else { break }
+                }
+                if let v = Double(s) { tokens.append(.num(v)) }
+                i = j > i ? j : d.index(after: i)
+            }
+        }
+
+        var out: [KHPathCmd] = []
+        var pos = 0
+        var cur = (x: 0.0, y: 0.0)
+        var start = (x: 0.0, y: 0.0)
+        var prevCubicC2: (x: Double, y: Double)? = nil
+        var prevQuadC: (x: Double, y: Double)? = nil
+        var cmd: Character = "M"
+
+        func nums(_ n: Int) -> [Double]? {
+            var vals: [Double] = []
+            var p = pos
+            while vals.count < n, p < tokens.count, case .num(let v) = tokens[p] {
+                vals.append(v); p += 1
+            }
+            guard vals.count == n else { return nil }
+            pos = p
+            return vals
+        }
+        func hasNum() -> Bool {
+            pos < tokens.count && { if case .num = tokens[pos] { return true }; return false }()
+        }
+
+        while pos < tokens.count {
+            if case .cmd(let c) = tokens[pos] {
+                cmd = c
+                pos += 1
+                if cmd == "Z" || cmd == "z" {
+                    out.append(.close)
+                    cur = start
+                    prevCubicC2 = nil; prevQuadC = nil
+                    continue
+                }
+            }
+            let rel = cmd.isLowercase
+            let up = Character(cmd.uppercased())
+            var progressed = true
+            switch up {
+            case "M":
+                guard let v = nums(2) else { progressed = false; break }
+                var x = v[0], y = v[1]
+                if rel { x += cur.x; y += cur.y }
+                out.append(.move(x: x, y: y))
+                cur = (x, y); start = (x, y)
+                prevCubicC2 = nil; prevQuadC = nil
+                cmd = rel ? "l" : "L" // implicit lineto after moveto
+            case "L":
+                guard let v = nums(2) else { progressed = false; break }
+                var x = v[0], y = v[1]
+                if rel { x += cur.x; y += cur.y }
+                out.append(.line(x: x, y: y))
+                cur = (x, y)
+                prevCubicC2 = nil; prevQuadC = nil
+            case "H":
+                guard let v = nums(1) else { progressed = false; break }
+                let x = rel ? cur.x + v[0] : v[0]
+                out.append(.line(x: x, y: cur.y))
+                cur = (x, cur.y)
+                prevCubicC2 = nil; prevQuadC = nil
+            case "V":
+                guard let v = nums(1) else { progressed = false; break }
+                let y = rel ? cur.y + v[0] : v[0]
+                out.append(.line(x: cur.x, y: y))
+                cur = (cur.x, y)
+                prevCubicC2 = nil; prevQuadC = nil
+            case "C":
+                guard let v = nums(6) else { progressed = false; break }
+                var c1 = (v[0], v[1]), c2 = (v[2], v[3]), p = (v[4], v[5])
+                if rel {
+                    c1 = (c1.0 + cur.x, c1.1 + cur.y)
+                    c2 = (c2.0 + cur.x, c2.1 + cur.y)
+                    p = (p.0 + cur.x, p.1 + cur.y)
+                }
+                out.append(.cubic(c1x: c1.0, c1y: c1.1, c2x: c2.0, c2y: c2.1, x: p.0, y: p.1))
+                prevCubicC2 = c2; prevQuadC = nil
+                cur = p
+            case "S":
+                guard let v = nums(4) else { progressed = false; break }
+                var c2 = (v[0], v[1]), p = (v[2], v[3])
+                if rel {
+                    c2 = (c2.0 + cur.x, c2.1 + cur.y)
+                    p = (p.0 + cur.x, p.1 + cur.y)
+                }
+                let c1 = prevCubicC2.map { (2 * cur.x - $0.x, 2 * cur.y - $0.y) } ?? cur
+                out.append(.cubic(c1x: c1.0, c1y: c1.1, c2x: c2.0, c2y: c2.1, x: p.0, y: p.1))
+                prevCubicC2 = c2; prevQuadC = nil
+                cur = p
+            case "Q":
+                guard let v = nums(4) else { progressed = false; break }
+                var c = (v[0], v[1]), p = (v[2], v[3])
+                if rel {
+                    c = (c.0 + cur.x, c.1 + cur.y)
+                    p = (p.0 + cur.x, p.1 + cur.y)
+                }
+                out.append(.quad(cx: c.0, cy: c.1, x: p.0, y: p.1))
+                prevQuadC = c; prevCubicC2 = nil
+                cur = p
+            case "T":
+                guard let v = nums(2) else { progressed = false; break }
+                var p = (v[0], v[1])
+                if rel { p = (p.0 + cur.x, p.1 + cur.y) }
+                let c = prevQuadC.map { (x: 2 * cur.x - $0.x, y: 2 * cur.y - $0.y) } ?? cur
+                out.append(.quad(cx: c.x, cy: c.y, x: p.0, y: p.1))
+                prevQuadC = c; prevCubicC2 = nil
+                cur = p
+            case "A":
+                guard let v = nums(7) else { progressed = false; break }
+                let rx = abs(v[0]), ry = abs(v[1]), rot = v[2]
+                let large = v[3] != 0, sweep = v[4] != 0
+                var p = (v[5], v[6])
+                if rel { p = (p.0 + cur.x, p.1 + cur.y) }
+                if rx == 0 || ry == 0 {
+                    out.append(.line(x: p.0, y: p.1))
+                } else if let arc = khArcCenter(from: cur, to: p, rx: rx, ry: ry,
+                                              rotDeg: rot, large: large, sweep: sweep) {
+                    out.append(.arc(cx: arc.cx, cy: arc.cy, rx: arc.rx, ry: arc.ry,
+                                    startDeg: arc.startDeg, deltaDeg: arc.deltaDeg))
+                } else {
+                    out.append(.line(x: p.0, y: p.1))
+                }
+                prevCubicC2 = nil; prevQuadC = nil
+                cur = p
+            default:
+                progressed = false
+            }
+            if !progressed {
+                // Skip whatever this was and move on.
+                if hasNum() { _ = nums(1) } else if pos < tokens.count { pos += 1 }
+                if pos >= tokens.count { break }
+            }
+        }
+        return out
+    }
+
+    private enum Token {
+        case cmd(Character)
+        case num(Double)
+    }
+}
+
+/// SVG arc endpoint-to-center conversion (SVG 1.1 F.6.5),
+/// rotation supported.
+func khArcCenter(from: (x: Double, y: Double), to: (x: Double, y: Double),
+                 rx: Double, ry: Double, rotDeg: Double,
+                 large: Bool, sweep: Bool)
+    -> (cx: Double, cy: Double, rx: Double, ry: Double, startDeg: Double, deltaDeg: Double)? {
+    let phi = rotDeg * .pi / 180
+    let cosP = cos(phi), sinP = sin(phi)
+    let dx = (from.x - to.x) / 2, dy = (from.y - to.y) / 2
+    let x1p = cosP * dx + sinP * dy
+    let y1p = -sinP * dx + cosP * dy
+    var rx = rx, ry = ry
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+    if lambda > 1 {
+        let s = sqrt(lambda)
+        rx *= s; ry *= s
+    }
+    let num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p
+    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p
+    guard den != 0 else { return nil }
+    var co = sqrt(max(0, num / den))
+    if large == sweep { co = -co }
+    let cxp = co * rx * y1p / ry
+    let cyp = -co * ry * x1p / rx
+    let cx = cosP * cxp - sinP * cyp + (from.x + to.x) / 2
+    let cy = sinP * cxp + cosP * cyp + (from.y + to.y) / 2
+    func angle(_ ux: Double, _ uy: Double, _ vx: Double, _ vy: Double) -> Double {
+        let dot = ux * vx + uy * vy
+        let len = sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy))
+        var a = acos(min(1, max(-1, dot / len)))
+        if ux * vy - uy * vx < 0 { a = -a }
+        return a
+    }
+    let ux = (x1p - cxp) / rx, uy = (y1p - cyp) / ry
+    let vx = (-x1p - cxp) / rx, vy = (-y1p - cyp) / ry
+    let start = angle(1, 0, ux, uy)
+    var delta = angle(ux, uy, vx, vy)
+    if !sweep && delta > 0 { delta -= 2 * .pi }
+    if sweep && delta < 0 { delta += 2 * .pi }
+    return (cx, cy, rx, ry, start * 180 / .pi, delta * 180 / .pi)
+}
+
+/// The bounding box of a parsed path (control points and arc
+/// extremes included) — used by the tests to prove each icon's
+/// path data parses into the right shape.
+func khPathBBox(_ cmds: [KHPathCmd]) -> (minX: Double, minY: Double, maxX: Double, maxY: Double) {
+    var minX = Double.infinity, minY = Double.infinity
+    var maxX = -Double.infinity, maxY = -Double.infinity
+    func eat(_ x: Double, _ y: Double) {
+        minX = min(minX, x); minY = min(minY, y)
+        maxX = max(maxX, x); maxY = max(maxY, y)
+    }
+    for c in cmds {
+        switch c {
+        case .move(let x, let y), .line(let x, let y):
+            eat(x, y)
+        case .cubic(let a, let b, let cc, let d, let x, let y):
+            eat(a, b); eat(cc, d); eat(x, y)
+        case .quad(let a, let b, let x, let y):
+            eat(a, b); eat(x, y)
+        case .arc(let cx, let cy, let rx, let ry, let start, let delta):
+            eat(cx - rx, cy - ry); eat(cx + rx, cy + ry)
+            _ = start; _ = delta
+        case .close:
+            break
+        }
+    }
+    return (minX, minY, maxX, maxY)
+}

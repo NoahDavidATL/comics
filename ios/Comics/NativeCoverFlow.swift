@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Native Cover Flow (Dec 30 2026)
 //
@@ -37,6 +38,8 @@ struct KHCoverFlowView: View {
     @State private var index: Int
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+    @State private var shareItems: [Any]? = nil
 
     init(items: [KHCoverFlowItem], startIndex: Int = 0,
          onSelect: @escaping (KHCoverFlowItem) -> Void) {
@@ -47,6 +50,16 @@ struct KHCoverFlowView: View {
 
     private var current: KHCoverFlowItem? {
         items.indices.contains(index) ? items[index] : nil
+    }
+
+    /// Issue items (a real library path, not an event / order /
+    /// chapter jump) carry the same action row the creator
+    /// Cover Flow has (item 2): View Series, + My List,
+    /// Save Image.
+    private var currentIsIssue: Bool {
+        guard let c = current else { return false }
+        return !c.path.isEmpty && c.eventId == nil
+            && c.orderGroupIndex == nil && c.chapterId == nil
     }
 
     var body: some View {
@@ -90,8 +103,7 @@ struct KHCoverFlowView: View {
                     Button {
                         dismiss()
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.body.weight(.semibold))
+                        KHFAIcon(def: KHFA.xmark, height: 18)
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -101,7 +113,68 @@ struct KHCoverFlowView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 Spacer()
+                // Item 2: the action row for issue covers —
+                // the same three actions as the creator-page
+                // gallery (View Series / My List / Save Image).
+                if currentIsIssue, let item = current {
+                    HStack(spacing: 12) {
+                        Button {
+                            let dir = (item.path as NSString).deletingLastPathComponent
+                            dismiss()
+                            if !router.presentNativeSeries(dir) {
+                                router.openFromNativeExplore(["kind": "series", "dir": dir]) { _ in }
+                            }
+                        } label: {
+                            Text("View Series")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.white)
+                        .foregroundStyle(.black)
+
+                        Button {
+                            store.toggleSavedBook(path: item.path)
+                        } label: {
+                            HStack(spacing: 6) {
+                                KHFAIcon(def: khIsOnList(store.savedList, path: item.path)
+                                         ? KHFA.check : KHFA.plus, height: 13)
+                                Text(khIsOnList(store.savedList, path: item.path) ? "On My List" : "My List")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+
+                        Button {
+                            saveImage(item)
+                        } label: {
+                            Text("Save Image")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                    }
+                    .padding(.bottom, 14)
+                }
             }
+        }
+        .sheet(isPresented: Binding(get: { shareItems != nil },
+                                     set: { if !$0 { shareItems = nil } })) {
+            if let shareItems {
+                KHShareSheet(items: shareItems)
+            }
+        }
+    }
+
+    private func saveImage(_ item: KHCoverFlowItem) {
+        let urlString = item.imageURL
+            ?? (item.path.isEmpty ? nil
+                : store.coverCardURL(path: item.path) ?? store.coverURL(path: item.path))
+        guard let urlString, let req = store.imageRequest(urlString) else { return }
+        Task {
+            guard let (data, _) = try? await URLSession.shared.data(for: req),
+                  let img = UIImage(data: data) else { return }
+            await MainActor.run { shareItems = [img] }
         }
     }
 }

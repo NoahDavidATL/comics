@@ -63,6 +63,13 @@ final class NativeSearchStore: ObservableObject {
     @Published private(set) var generation = 0
     @Published private(set) var coreLoaded = false
     @Published private(set) var loadFailed = false
+    /// Set once every secondary dataset has landed (or failed
+    /// trying) AND the pitches retry has run — the point where
+    /// Home, showcase hero included, is complete. Home keeps
+    /// its loading screen up until this flips (item 21, Noah
+    /// Dec 30 2026: the hero must not pop in after the page
+    /// appears).
+    @Published private(set) var secondaryLoaded = false
     @Published private(set) var recents: [String] = []
 
     private(set) var series: [KHSeriesRow] = []
@@ -269,6 +276,7 @@ final class NativeSearchStore: ObservableObject {
             }
             await loadPitches()
         }
+        await MainActor.run { self.secondaryLoaded = true }
     }
 
     /// /api/marvel-drops: { today, latest: [{fri, issues: [...]}],

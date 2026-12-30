@@ -735,6 +735,13 @@ struct KHHomeCard: Equatable {
     /// and its week, exactly the shape the web's upCard writes
     /// into the shared follows doc.
     var follow: KHPrefFollow? = nil
+    /// Coming Soon cards for issues that are NOT in the library
+    /// yet (the web's .card.up): the cover renders dimmed with
+    /// the "In N days" label centered over it and the card does
+    /// not open anything. An upcoming issue that IS already in
+    /// the library renders as a normal card instead (Noah,
+    /// item 15, Dec 30 2026).
+    var dropUpcoming: Bool = false
     /// Cover Artist Spotlight cards open the cover flow over
     /// the row's covers (the web's fillCas gallery), not the
     /// issue directly.
@@ -2441,28 +2448,51 @@ extension KHHomeComposer {
             for w in split.latest {
                 for i in w.issues {
                     let own = khOwnedMarvel(series, t: i.t, y: i.y)
+                    // Item 14 (Noah, Dec 30): the date caption is
+                    // the day the issue became available to READ
+                    // (its avail day — the split bucket day), not
+                    // the print date. Owned issues keep the web's
+                    // "In your library".
                     cards.append(KHHomeCard(
                         seriesDir: own?.d ?? "", title: i.t + " " + i.no,
-                        subtitle: own != nil ? "In your library" : "Print " + khFmtFri(i.print, stripWeekday: true),
+                        subtitle: own != nil ? "In your library" : khFmtFri(w.fri, stripWeekday: true),
                         badge: khFmtFri(w.fri), coverKey: "", coverVersion: nil,
                         hasLargeCover: false, done: false, imageURL: i.img, dropId: i.id))
                 }
             }
-            let nl = split.latest.map { "\(khFmtFri($0.fri)) (\($0.issues.count))" }.joined(separator: " · ")
-            out.append(KHHomeRow(title: "Latest Comics", subtitle: "New This Week · " + nl, cards: cards))
+            // Item 13 (Noah, Dec 30): no subtext line under the
+            // Latest Comics heading — just the heading.
+            out.append(KHHomeRow(title: "Latest Comics", subtitle: "", cards: cards))
         }
         if !split.soon.isEmpty {
             var cards: [KHHomeCard] = []
             for w in split.soon {
                 for i in w.issues {
-                    cards.append(KHHomeCard(
-                        seriesDir: "", title: khFixCase(i.t) + " " + i.no,
-                        subtitle: "", badge: khInDays(fri: w.fri),
-                        coverKey: "", coverVersion: nil, hasLargeCover: false,
-                        done: false, imageURL: i.img, dropId: i.id,
-                        follow: KHPrefFollow(id: String(i.id), t: khFixCase(i.t),
-                                             y: i.y.map { String($0) } ?? "",
-                                             no: i.no, fri: w.fri, img: i.img)))
+                    // Item 15 (Noah, Dec 30): an upcoming issue
+                    // that is already in the library shows as a
+                    // normal card and taps through to its series;
+                    // only not-yet-owned issues get the web's
+                    // dimmed .up treatment.
+                    if let own = khOwnedMarvel(series, t: i.t, y: i.y) {
+                        cards.append(KHHomeCard(
+                            seriesDir: own.d, title: i.t + " " + i.no,
+                            subtitle: "In your library",
+                            badge: khFmtFri(w.fri), coverKey: "", coverVersion: nil,
+                            hasLargeCover: false, done: false, imageURL: i.img,
+                            dropId: i.id))
+                    } else {
+                        cards.append(KHHomeCard(
+                            seriesDir: "",
+                            title: khFixCase(i.t) + (i.y.map { " (\($0))" } ?? ""),
+                            subtitle: i.no + " · Available " + khFmtFri(w.fri, stripWeekday: true),
+                            badge: khInDays(fri: w.fri),
+                            coverKey: "", coverVersion: nil, hasLargeCover: false,
+                            done: false, imageURL: i.img, dropId: i.id,
+                            follow: KHPrefFollow(id: String(i.id), t: khFixCase(i.t),
+                                                 y: i.y.map { String($0) } ?? "",
+                                                 no: i.no, fri: w.fri, img: i.img),
+                            dropUpcoming: true))
+                    }
                 }
             }
             out.append(KHHomeRow(title: "Coming Soon", subtitle: "", cards: cards))
@@ -2962,4 +2992,309 @@ func khEnforceHome(units: [(id: Int, row: KHHomeRow)],
         keptUnits += 1
     }
     return out
+}
+
+// MARK: - Showcase pill (web heroHtml / showcasePill, item 20)
+//
+// The hero's badge text is the web's showcasePill(p): the
+// franchise/character label from showcaseLabel, plus the
+// tagOf kind word unless the label already ends with it.
+// Ported from home.js (cleanSeriesName, SHOWCASE_FRANCHISES,
+// SHOWCASE_BY_ID, SHOWCASE_CHARACTER,
+// SHOWCASE_CHARACTER_BY_SERIES, badgeCase, normShowcaseName,
+// showcaseTitles / showcaseSeries / showcaseCharacter /
+// showcaseLabel / showcasePill, tagOf) so the native hero
+// names the franchise exactly like the web — e.g. the
+// Fantastic Four one-shot "The FF That Gamma Built" reads
+// "Fantastic Four Series", not the raw kicker.
+
+func khShowcasePlain(_ n: String) -> String {
+    var s = n
+    s = s.replacingOccurrences(of: #"\s*\((?:19|20)\d\d[^)]*\)\s*$"#,
+                               with: "", options: .regularExpression)
+    s = s.replacingOccurrences(of: #"\s*\(Omnibus\)$"#,
+                               with: "", options: .regularExpression)
+    return s
+}
+
+func khCleanSeriesName(_ n: String) -> String {
+    var s = n.replacingOccurrences(of: "_", with: "/")
+    s = s.replacingOccurrences(of: #"\s*\((?:19|20)\d\d[^)]*\)\s*$"#,
+                               with: "", options: .regularExpression)
+    s = s.replacingOccurrences(of: #"\s*\([^)]*Omnibus[^)]*\)\s*$"#,
+                               with: "", options: [.regularExpression, .caseInsensitive])
+    s = s.replacingOccurrences(of: #"\s+(?:Alpha|Omega)\s*$"#,
+                               with: "", options: [.regularExpression, .caseInsensitive])
+    s = s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    return s.trimmingCharacters(in: .whitespaces)
+}
+
+private let khShowcaseFranchises: [(pattern: String, label: String)] = [
+    (#"\bstar trek\b"#, "Star Trek"),
+    (#"\bstar wars\b|\bdarth vader\b|\bpoe dameron\b|\bhigh republic\b|\bdoctor aphra\b|\bbounty hunters\b|\bbad batch\b"#, "Star Wars"),
+    (#"\bjames bond\b|\b007\b"#, "James Bond"),
+    (#"\bbatman\s*\/\s*superman\b"#, "Batman/Superman"),
+    (#"spider[- ]?man|spider-gwen|spider-women|spider-geddon|spider-verse|spider-island|miles morales"#, "Spider-Man"),
+    (#"\bx-men\b|\bx men\b|\bhouse of x\b|\bpowers of x\b|\bx of swords\b|\bage of x-man\b|\bhellfire gala\b|\bx-force\b|\bx-factor\b|\bnew mutants\b|\bmarauders\b|\bhellions\b|\bexcalibur\b|\bdnx\b|\bage of revelation\b|\bx-manhunt\b|\bsins of sinister\b|\bx lives\b|\bwolverine and the x-men\b|\binferno\b|\ba\.x\.e\b"#, "X-Men"),
+    (#"\bavengers\b"#, "Avengers"),
+    (#"\bgreen lantern\b|\bsinestro\b"#, "Green Lantern"),
+    (#"\bbatman\b"#, "Batman"),
+    (#"\bsuperman\b"#, "Superman"),
+    (#"\bwonder woman\b"#, "Wonder Woman"),
+    (#"\bdoctor strange\b"#, "Doctor Strange"),
+    (#"\bwalking dead\b"#, "The Walking Dead"),
+]
+
+private let khShowcaseById: [String: String] = [
+    "ev-road-to-armageddon": "Red Hulk",
+    "ev-ultimate-universe": "Ultimate Universe",
+]
+
+private let khShowcaseCharacter: [String: String] = [
+    "p6-journey-into-mystery-2011": "Loki", "hulk": "Hulk",
+    "p6-immortal-thor-2023": "Thor", "booksofdoom": "Doctor Doom",
+    "housem": "X-Men", "blackestnight": "Green Lantern",
+    "p6-phoenix-2024": "X-Men", "p6-ff-2011": "Fantastic Four",
+    "p6-age-of-ultron-2013": "Avengers", "p6-ultimate-wolverine-2025": "Wolverine",
+    "p6-ultimate-black-panther-2024": "Black Panther",
+    "ev-uncle-scrooge-disney-masters-collections": "Uncle Scrooge",
+    "ev-smallville-season-11-guardian-to-olympus": "Superman",
+    "p6-smallville-season-11": "Superman", "p6-detective-comics-2016": "Batman",
+    "afterlife": "Archie", "jughead": "Archie",
+    "p6-betty-veronica-vixens": "Archie", "p6-vampironica": "Archie",
+    "sabrina": "Archie",
+    "ev-the-clone-conspiracy": "Spider-Man", "ev-secret-empire": "Captain America",
+    "ev-weapons-of-mutant-destruction": "X-Men",
+    "ev-phoenix-resurrection": "X-Men", "ev-venomized": "Venom",
+    "ev-extermination": "X-Men", "ev-venomverse": "Venom",
+    "ev-hunt-for-wolverine": "Wolverine", "ev-world-war-hulk": "Hulk",
+    "ev-secret-invasion": "Avengers", "ev-siege": "Avengers",
+    "ev-war-of-the-realms": "Thor", "ev-absolute-carnage": "Spider-Man",
+    "ev-iron-man-2020": "Iron Man", "ev-empyre": "Avengers",
+    "ev-king-in-black": "Venom", "ev-heroes-reborn": "Avengers",
+    "ev-extreme-carnage": "Spider-Man", "ev-sinister-war": "Spider-Man",
+    "ev-devils-reign": "Daredevil", "ev-dark-web": "Spider-Man",
+    "ev-venom-war": "Venom", "ev-infinity": "Avengers",
+    "ev-queen-in-black": "Venom", "ev-one-world-under-doom": "Doctor Doom",
+    "ev-doomquest": "Doctor Doom", "ev-challenges-of-doom": "Doctor Doom",
+    "ev-2099": "Spider-Man", "ev-dark-knights-of-steel": "Batman",
+    "x-orcists-2026": "X-Men", "marvel-spotlight-32-facsimile-2026": "Spider-Woman",
+    "uncle-scrooge-a-christmas-carol-2026": "Uncle Scrooge",
+]
+
+private let khShowcaseCharacterBySeries: [String: String] = [
+    "Detective Comics": "Batman", "Afterlife with Archie": "Archie",
+    "Jughead": "Archie", "Betty & Veronica": "Archie",
+    "Betty & Veronica Vixens": "Archie", "Vampironica": "Archie",
+    "Chilling Adventures of Sabrina": "Archie", "Blossoms": "Archie",
+    "Archie's Christmas Comics": "Archie",
+]
+
+private let khBadgeSmall: Set<String> = ["a", "an", "and", "as", "at", "but", "by",
+    "for", "from", "in", "of", "on", "or", "the", "to", "vs", "with"]
+
+/// badgeCase: title-case a showcase label the web's way
+/// (initials and leading roman numerals stay upper, small
+/// words after the first go lower).
+func khBadgeCase(_ s: String) -> String {
+    s.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { i, w0 in
+        let w = String(w0)
+        if w.range(of: #"^(?:[A-Za-z]\.){2,}"#, options: .regularExpression) != nil {
+            return w.uppercased()
+        }
+        if w.range(of: #"^(?:I|II|III|IV|V|VI|VII|VIII|IX)$"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil
+            || (w == "X" && i == 0) {
+            return w.uppercased()
+        }
+        if i > 0 && khBadgeSmall.contains(w.lowercased()) {
+            return w.lowercased()
+        }
+        // Capitalize after start or one of / - ( separators.
+        var out = ""
+        var capNext = true
+        for ch in w {
+            if capNext && ch.isLetter {
+                out += ch.uppercased()
+                capNext = false
+            } else {
+                out.append(ch)
+                if ch == "/" || ch == "-" || ch == "(" { capNext = true }
+            }
+        }
+        return out
+    }.joined(separator: " ")
+}
+
+/// normShowcaseName: the comparison form of a name.
+func khNormShowcaseName(_ n: String) -> String {
+    var s = n.lowercased()
+    s = s.replacingOccurrences(of: "_", with: "/")
+    s = s.replacingOccurrences(of: "&", with: "and")
+    s = s.replacingOccurrences(of: #"\((?:19|20)\d\d[^)]*\)"#, with: " ",
+                               options: .regularExpression)
+    s = s.replacingOccurrences(of: #"\([^)]*omnibus[^)]*\)"#, with: " ",
+                               options: [.regularExpression, .caseInsensitive])
+    s = s.replacingOccurrences(of: #"[^a-z0-9.]+"#, with: " ", options: .regularExpression)
+    s = s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespaces)
+    if s.hasPrefix("the ") { s = String(s.dropFirst(4)) }
+    return s
+}
+
+private func khShowcaseDirName(_ dir: String) -> String {
+    khCleanSeriesName((dir as NSString).lastPathComponent)
+}
+
+/// showcaseSeries(p): the franchise/series the pill names.
+func khShowcaseSeries(_ p: KHPitch, seriesName: String?) -> String {
+    let dir = khShowcaseDirName(p.dir)
+    let title = khCleanSeriesName(p.name).isEmpty ? dir : khCleanSeriesName(p.name)
+    if dir.isEmpty && title.isEmpty { return "" }
+    let hay = title + " | " + dir
+    if let hit = khShowcaseById[p.id] { return hit }
+    for f in khShowcaseFranchises {
+        if f.label == "X-Men",
+           hay.range(of: #"\binferno\b"#, options: [.regularExpression, .caseInsensitive]) != nil,
+           !(p.dir + p.years).contains("2021") {
+            continue
+        }
+        if hay.range(of: f.pattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            return f.label
+        }
+    }
+    var src = p.ev ? (dir.isEmpty ? title : dir) : title
+    var cut = -1
+    for sep in [": ", " - ", " \u{2014} "] {
+        if let r = src.range(of: sep), r.lowerBound.utf16Offset(in: src) > 1 {
+            let k = r.lowerBound.utf16Offset(in: src)
+            if cut < 0 || k < cut { cut = k }
+        }
+    }
+    if cut > 1 {
+        src = String(src.prefix(cut))
+    }
+    src = src.replacingOccurrences(of: #"[:\-\u{2014}]\s*$"#, with: "",
+                                   options: .regularExpression)
+        .trimmingCharacters(in: .whitespaces)
+    if title.hasPrefix("The "), title.dropFirst(4).lowercased() == src.lowercased() {
+        src = title
+    }
+    _ = seriesName
+    return khBadgeCase(src)
+}
+
+/// showcaseCharacter(p).
+func khShowcaseCharacter(_ p: KHPitch) -> String {
+    if let hit = khShowcaseCharacter[p.id] { return hit }
+    let dir = khBadgeCase(khShowcaseDirName(p.dir))
+    return khShowcaseCharacterBySeries[dir] ?? ""
+}
+
+/// showcaseLabel(p): the pill's label, or "" when the series
+/// name already says it (the web then shows the bare kind).
+func khShowcaseLabel(_ p: KHPitch, seriesName: String?) -> String {
+    let sName = seriesName.map { khShowcasePlain($0) } ?? ""
+    let titles: [String] = p.ev && !p.name.isEmpty
+        ? [p.name].map(khNormShowcaseName)
+        : [p.name, khShowcaseDirName(p.dir), sName]
+            .filter { !$0.isEmpty }.map(khNormShowcaseName)
+    func repeats(_ l: String) -> Bool {
+        let n = khNormShowcaseName(l)
+        return n.isEmpty || titles.contains(n)
+    }
+    if let c = khShowcaseCharacter[p.id], !repeats(c) { return c }
+    var lab = khShowcaseSeries(p, seriesName: seriesName)
+        .trimmingCharacters(in: .whitespaces)
+    if let mapped = khShowcaseCharacterBySeries[lab] { lab = mapped }
+    if !lab.isEmpty && !repeats(lab) { return lab }
+    let ch = khShowcaseCharacter(p)
+    if !ch.isEmpty && !repeats(ch) { return ch }
+    return ""
+}
+
+/// tagOf(p): EVENT / SERIES / ISSUE / BOOK, the web's rule.
+func khTagOf(_ p: KHPitch, seriesName: String?, seriesCount: Int,
+             seriesFile: String?, eventNames: Set<String>) -> String {
+    let base = seriesName ?? ((p.dir as NSString).lastPathComponent)
+    var n = khShowcasePlain(base).lowercased()
+    n = n.replacingOccurrences(of: #"\s*\((?:19|20)\d\d[^)]*\)\s*$"#,
+                               with: "", options: .regularExpression)
+        .trimmingCharacters(in: .whitespaces)
+    if p.kicker.range(of: #"\bevent\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        || eventNames.contains(n) {
+        return "EVENT"
+    }
+    if p.oneShot { return "SERIES" }
+    if seriesCount > 1 { return "SERIES" }
+    let file = ((seriesFile ?? p.path) as NSString).lastPathComponent
+    return file.range(of: #"#\s*\d"#, options: .regularExpression) != nil ? "ISSUE" : "BOOK"
+}
+
+/// showcasePill(p): label + kind, unless the label already
+/// ends with the kind word.
+func khShowcasePill(_ p: KHPitch, seriesName: String?, seriesCount: Int,
+                    seriesFile: String?, eventNames: Set<String>) -> String {
+    let kind = khTagOf(p, seriesName: seriesName, seriesCount: seriesCount,
+                       seriesFile: seriesFile, eventNames: eventNames)
+    let lab = khShowcaseLabel(p, seriesName: seriesName)
+    if lab.isEmpty { return kind }
+    let tail = lab.split(separator: " ").last.map { $0.lowercased() } ?? ""
+    if tail == kind.lowercased() { return lab }
+    return lab + " " + kind
+}
+
+/// The hero tag line's meta text (heroHtml): the kicker with
+/// its first "·"-separated segment dropped (the pill carries
+/// it now); for non-events the series' issue/book counts
+/// replace or extend any count already in the kicker. For
+/// event pitches the web shows p.n as a parts count only in
+/// heroMore — the tag line itself carries no parts text, and
+/// a count of 1 is never shown anywhere (item 19).
+func khHeroMeta(_ p: KHPitch, series: KHSeriesLite?) -> String {
+    var meta: String
+    if !p.kicker.isEmpty {
+        meta = p.kicker
+    } else if let s = series {
+        meta = s.p + " · \(s.c)"
+    } else {
+        meta = ""
+    }
+    if let r = meta.range(of: "·") {
+        meta = String(meta[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+    }
+    if !p.ev, let s = series {
+        let cnt = khHeroCounts(s)
+        if !cnt.isEmpty {
+            if meta.range(of: #"\d+\s+(?:books?|issues?|omnibus(?:es)?)\b"#,
+                          options: [.regularExpression, .caseInsensitive]) != nil {
+                meta = meta.replacingOccurrences(
+                    of: #"\d+\s+(?:books?|issues?|omnibus(?:es)?)\b"#,
+                    with: cnt, options: [.regularExpression, .caseInsensitive])
+            } else {
+                meta = meta.isEmpty ? cnt : meta + " · " + cnt
+            }
+        }
+    }
+    return meta
+}
+
+/// heroCounts(s): "N Issues · M Books" with grouped counts.
+func khHeroCounts(_ s: KHSeriesLite) -> String {
+    if s.c == 0 { return "" }
+    let ni = s.m ? s.c : (s.ni ?? 0)
+    let nb = s.m ? 0 : (s.nb ?? max(0, s.c - ni))
+    func fmt(_ n: Int) -> String { n.formatted(.number.grouping(.automatic)) }
+    var out: [String] = []
+    if ni > 0 { out.append("\(fmt(ni)) " + (ni == 1 ? "Issue" : "Issues")) }
+    if nb > 0 { out.append("\(fmt(nb)) " + (nb == 1 ? "Book" : "Books")) }
+    return out.joined(separator: " · ")
+}
+
+/// A "N parts" label that hides a count of 1 (item 19): the
+/// web never renders "1 parts" — heroMore's Parts row exists
+/// only for multi-part events, and partText falls back to
+/// "N of M" phrasing rather than a bare count.
+func khPartsLabel(_ n: Int) -> String? {
+    n > 1 ? "\(n) parts" : nil
 }

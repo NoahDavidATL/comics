@@ -466,6 +466,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     private static func loadBundledAppIcon() -> UIImage? {
+        if let img = UIImage(named: "LaunchIcon") { return img }
         if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
            let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
            let files = primary["CFBundleIconFiles"] as? [String],

@@ -212,10 +212,10 @@ struct KHCXGalleryView: View {
             VStack(spacing: 12) {
                 HStack {
                     Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.body.weight(.semibold))
+                        KHFAIcon(def: KHFA.xmark, height: 16)
                             .foregroundStyle(.white)
                             .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Close")
                     Spacer()
@@ -226,7 +226,11 @@ struct KHCXGalleryView: View {
                     Text(entries.isEmpty ? "" : "\(index + 1) / \(entries.count)")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.7))
-                        .frame(width: 56, alignment: .trailing)
+                        // Item 1: the counter never wraps —
+                        // one line, sized to its content.
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 72, alignment: .trailing)
                 }
                 .padding(.horizontal, 12)
 
@@ -265,9 +269,12 @@ struct KHCXGalleryView: View {
                         Button {
                             store.toggleSavedBook(path: entry.path)
                         } label: {
-                            Label(khIsOnList(store.savedList, path: entry.path) ? "On My List" : "My List",
-                                  systemImage: khIsOnList(store.savedList, path: entry.path) ? "checkmark" : "plus")
-                                .font(.subheadline.weight(.semibold))
+                            HStack(spacing: 6) {
+                                KHFAIcon(def: khIsOnList(store.savedList, path: entry.path)
+                                         ? KHFA.check : KHFA.plus, height: 13)
+                                Text(khIsOnList(store.savedList, path: entry.path) ? "On My List" : "My List")
+                                    .font(.subheadline.weight(.semibold))
+                            }
                         }
                         .buttonStyle(.bordered)
                         .tint(.white)

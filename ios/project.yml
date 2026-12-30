@@ -94,6 +94,7 @@ targets:
       - path: Comics/CXSetsModel.swift
       - path: Comics/VariantArtistsModel.swift
       - path: Comics/SmartDownloadsModel.swift
+      - path: Comics/FAIconPaths.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kody.comics.tests

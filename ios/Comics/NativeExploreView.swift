@@ -55,13 +55,14 @@ struct NativeExploreView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // The web's per-tab search box (explore-tools):
-            // typing switches the tab to the Explore global
-            // search (§13).
+            // ONE search field for all of Explore (item 8):
+            // typing switches to the Explore global search
+            // (§13), exactly like the web's single explore
+            // search box. Placeholder per Noah's wording.
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.white.opacity(0.5))
-                TextField("Search Explore", text: $gsQuery)
+                TextField("Filter Events, Characters, etc\u{2026}", text: $gsQuery)
                     .foregroundStyle(.white)
                     .autocorrectionDisabled()
                 if gsActive {
@@ -80,14 +81,38 @@ struct NativeExploreView: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
 
-            Picker("Explore Section", selection: $tab) {
-                ForEach(khExploreTabs, id: \.self) { t in
-                    Text(t == "Reading Orders" ? "Orders" : t).tag(t)
+            // Item 9: the web's .seg chip row — taller,
+            // horizontally scrollable, full labels, never
+            // truncated (the segmented Picker squeezed them
+            // into "Chara…" / "Locati…").
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(khExploreTabs, id: \.self) { t in
+                        Button {
+                            tab = t
+                        } label: {
+                            Text(t)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 38)
+                                .background(tab == t ? Color.white : Color.clear,
+                                            in: Capsule())
+                                .overlay {
+                                    Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1)
+                                }
+                                .foregroundStyle(tab == t ? .black : .white)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(t)
+                        .accessibilityAddTraits(tab == t ? [.isSelected] : [])
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
 
             Group {
                 if gsActive {
@@ -418,7 +443,13 @@ private struct ExploreEventsView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @State private var progress: [String: KHEventProgress] = [:]
     @State private var leads: [String: [String]] = [:]
-    @State private var query = ""
+    // Item 34 (Noah, Dec 30): the events tab renders in
+    // pages — building a thousand-plus tiles (and resolving
+    // every event's parts) up front is what made tab
+    // switches lag. 60 events render initially; Show More
+    // extends the page, and part resolution runs chunked
+    // for the rendered range only.
+    @State private var evLimit = 60
     // §7 EVF state (home.js EVF): sort + character multi-select
     // + decade, applied live; the sheet edits the same state.
     @State private var evfSort: KHEventSort = .newest
@@ -430,21 +461,20 @@ private struct ExploreEventsView: View {
     private var evfActive: Bool { evfFiltered || evfSort != .newest }
 
     private var shown: [KHEvent] {
-        var list = khEvfFilter(store.events, chars: evfChars, dec: evfDec)
-        if !query.isEmpty {
-            let q = query.lowercased()
-            list = list.filter { $0.n.lowercased().contains(q) }
-        }
-        return khEvfSorted(list, sort: evfSort)
+        // Item 8: no second search field here — the root
+        // Explore search is the only one.
+        khEvfSorted(khEvfFilter(store.events, chars: evfChars, dec: evfDec),
+                    sort: evfSort)
     }
 
-    /// More Events topics that actually match series (evfOther).
-    private var moreMatched: [(name: String, rx: String, count: Int)] {
-        moreTopics.map { t in
-            (name: t.name, rx: t.rx,
-             count: KHNameMatch.matchAll(rx: t.rx, nameByRegex: nameByRegex, series: lites).count)
-        }.filter { $0.count > 0 }
+    private var pagedShown: [KHEvent] {
+        Array(shown.prefix(evLimit))
     }
+
+    /// More Events topics that actually match series
+    /// (evfOther) — computed ONCE per data generation in a
+    /// chunked task (item 34), never per body pass.
+    @State private var moreMatched: [(name: String, rx: String, count: Int, fans: [(k: String, v: String?)])] = []
 
     /// KD event topics with no r10 namesake — the web's
     /// "More Events" section.
@@ -505,8 +535,8 @@ private struct ExploreEventsView: View {
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
-                            ForEach(shown, id: \.id) { ev in
+                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 28) {
+                            ForEach(pagedShown, id: \.id) { ev in
                                 eventTile(ev)
                             }
                             if !evfFiltered {
@@ -519,13 +549,13 @@ private struct ExploreEventsView: View {
                     }
                 }
 
-                ForEach(evfSort == .az ? [] : khEvfGroups(shown), id: \.decade) { section in
+                ForEach(evfSort == .az ? [] : khEvfGroups(pagedShown), id: \.decade) { section in
                     VStack(alignment: .leading, spacing: 10) {
                         Text("\(section.decade) (\(section.events.count) \(section.events.count == 1 ? "Event" : "Events"))")
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 28) {
                             ForEach(section.events, id: \.id) { ev in
                                 NavigationLink {
                                     NativeEventView(id: ev.id)
@@ -546,26 +576,25 @@ private struct ExploreEventsView: View {
                     }
                 }
 
-                if !evfFiltered && evfSort != .az && !moreTopics.isEmpty {
+                if !evfFiltered && evfSort != .az && !moreMatched.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("More Events")
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
-                            ForEach(moreTopics, id: \.name) { topic in
-                                let m = KHNameMatch.matchAll(rx: topic.rx, nameByRegex: nameByRegex, series: lites)
+                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 28) {
+                            ForEach(moreMatched, id: \.name) { topic in
                                 NavigationLink {
                                     NativeTopicView(name: topic.name, rx: topic.rx)
                                 } label: {
                                     KHExploreTile(
                                         title: topic.name,
-                                        detail: "\(m.count) Series",
+                                        detail: "\(topic.count) Series",
                                         imageURL: nil,
-                                        fanURLs: m.prefix(3).map { s in
-                                            store.cardCoverURL(k: s.k, v: s.v) ?? ""
+                                        fanURLs: topic.fans.map { f in
+                                            store.cardCoverURL(k: f.k, v: f.v) ?? ""
                                         },
-                                        dimmed: m.isEmpty)
+                                        dimmed: false)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -596,28 +625,76 @@ private struct ExploreEventsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
                 }
+                if shown.count > evLimit {
+                    // Item 34: page the events in as the
+                    // user asks for more instead of building
+                    // the whole list up front.
+                    Button {
+                        evLimit += 60
+                    } label: {
+                        Text("Show More Events (\(shown.count - evLimit))")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .padding(.horizontal, 16)
+                }
             }
             .padding(.vertical, 8)
         }
-        .searchable(text: $query, prompt: "Search events")
         .sheet(isPresented: $showEvfSheet) {
             KHEventFilterSheet(events: store.events,
                                otherCount: moreMatched.count,
                                sort: $evfSort, chars: $evfChars, dec: $evfDec)
         }
-        .task {
-            if progress.isEmpty {
-                let engine = KHSearchEngine(store: store)
-                var p: [String: KHEventProgress] = [:]
-                var l: [String: [String]] = [:]
-                for event in store.events {
-                    let resolved = event.o.map { engine.evPartPath($0) }
-                    p[event.id] = khEventProgress(resolved: resolved, reads: store.readsBooks)
-                    l[event.id] = resolved.compactMap { $0 }
+        .task(id: evLimit) {
+            // Item 34: resolve parts ONLY for the rendered
+            // page of events, in small chunks with yields so
+            // the tab switch never blocks on it.
+            let want = pagedShown
+            if want.allSatisfy({ progress[$0.id] != nil }) { return }
+            let engine = KHSearchEngine(store: store)
+            var p = progress
+            var l = leads
+            var n = 0
+            for event in want where p[event.id] == nil {
+                let resolved = event.o.map { engine.evPartPath($0) }
+                p[event.id] = khEventProgress(resolved: resolved, reads: store.readsBooks)
+                l[event.id] = resolved.compactMap { $0 }
+                n += 1
+                if n % 8 == 0 {
+                    progress = p
+                    leads = l
+                    await Task.yield()
                 }
-                progress = p
-                leads = l
             }
+            progress = p
+            leads = l
+        }
+        .onChange(of: evfSort) { _, _ in evLimit = 60 }
+        .onChange(of: evfChars) { _, _ in evLimit = 60 }
+        .onChange(of: evfDec) { _, _ in evLimit = 60 }
+        .task(id: store.generation) {
+            // The More Events match counts: one matchAll per
+            // topic over the whole library — chunked with
+            // yields so it never blocks a tab switch.
+            if !moreMatched.isEmpty { return }
+            let topics = moreTopics
+            let nbr = nameByRegex
+            let ls = lites
+            var out: [(name: String, rx: String, count: Int, fans: [(k: String, v: String?)])] = []
+            var n = 0
+            for t in topics {
+                let m = KHNameMatch.matchAll(rx: t.rx, nameByRegex: nbr, series: ls)
+                if !m.isEmpty {
+                    out.append((name: t.name, rx: t.rx, count: m.count,
+                                fans: m.prefix(3).map { (k: $0.k, v: $0.v) }))
+                }
+                n += 1
+                if n % 10 == 0 { await Task.yield() }
+            }
+            moreMatched = out
         }
     }
 
@@ -689,19 +766,20 @@ private struct ExploreEventsView: View {
         .buttonStyle(.plain)
     }
 
-    private func moreTile(_ topic: (name: String, rx: String, count: Int)) -> some View {
-        let m = KHNameMatch.matchAll(rx: topic.rx, nameByRegex: nameByRegex, series: lites)
-        return NavigationLink {
+    private func moreTile(_ topic: (name: String, rx: String, count: Int, fans: [(k: String, v: String?)])) -> some View {
+        // Fans and count come from the cached moreMatched
+        // computation (item 34) — no matchAll in the body.
+        NavigationLink {
             NativeTopicView(name: topic.name, rx: topic.rx)
         } label: {
             KHExploreTile(
                 title: topic.name,
-                detail: "\(m.count) Series",
+                detail: "\(topic.count) Series",
                 imageURL: nil,
-                fanURLs: m.prefix(3).map { s in
-                    store.cardCoverURL(k: s.k, v: s.v) ?? ""
+                fanURLs: topic.fans.map { f in
+                    store.cardCoverURL(k: f.k, v: f.v) ?? ""
                 },
-                dimmed: m.isEmpty)
+                dimmed: false)
         }
         .buttonStyle(.plain)
     }
@@ -874,39 +952,12 @@ private struct KHEventFilterSheet: View {
 
 private struct ExploreCharactersView: View {
     @ObservedObject private var store = NativeSearchStore.shared
-
-    private var lites: [KHSeriesLite] {
-        store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
-    }
-    private var nameByRegex: [String: String] {
-        var nbr: [String: String] = [:]
-        for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
-        return nbr
-    }
-    private var engine: KHRatingsEngine {
-        let credits: [String: KHIssueCredits] = (store.iss ?? [:]).mapValues {
-            KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
-        }
-        return KHRatingsEngine(
-            ratings: store.ratingsRaw, series: lites,
-            chars: store.kdChars.map { (name: $0.name, rx: $0.rx) },
-            events: store.kdEvents.map { (name: $0.name, rx: $0.rx) },
-            issues: credits)
-    }
-
-    private var entries: [(name: String, rx: String, matches: [KHSeriesLite])] {
-        let nbr = nameByRegex
-        let ls = lites
-        let eng = engine
-        return store.kdChars
-            .map { c in (name: c.name, rx: c.rx,
-                         matches: KHNameMatch.matchAll(rx: c.rx, nameByRegex: nbr, series: ls)) }
-            .filter { !$0.matches.isEmpty }
-            .sorted { a, b in
-                Double(b.matches.count) * eng.charFactor(b.name)
-                    > Double(a.matches.count) * eng.charFactor(a.name)
-            }
-    }
+    /// The tiles, computed ONCE per data generation (item 34:
+    /// rebuilding the ratings engine + 29 matchAll passes over
+    /// the whole library on every body pass is what made the
+    /// Characters tab lag). Order is the web's exact rule via
+    /// khCharTileOrder (item 6).
+    @State private var entries: [(name: String, rx: String, matches: [KHSeriesLite])] = []
 
     var body: some View {
         ScrollView {
@@ -929,6 +980,27 @@ private struct ExploreCharactersView: View {
             }
             .padding(16)
         }
+        .task(id: store.generation) {
+            let ls = store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
+            var nbr: [String: String] = [:]
+            for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
+            let credits: [String: KHIssueCredits] = (store.iss ?? [:]).mapValues {
+                KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+            }
+            let eng = KHRatingsEngine(
+                ratings: store.ratingsRaw, series: ls,
+                chars: store.kdChars.map { (name: $0.name, rx: $0.rx) },
+                events: store.kdEvents.map { (name: $0.name, rx: $0.rx) },
+                issues: credits)
+            let matched = store.kdChars.map { c in
+                (name: c.name, rx: c.rx,
+                 matches: KHNameMatch.matchAll(rx: c.rx, nameByRegex: nbr, series: ls))
+            }
+            let order = khCharTileOrder(matched.map { (name: $0.name, count: $0.matches.count) },
+                                        factor: { eng.charFactor($0) })
+            let byName = Dictionary(matched.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+            entries = order.compactMap { byName[$0] }
+        }
     }
 }
 
@@ -936,21 +1008,15 @@ private struct ExploreCharactersView: View {
 
 private struct ExploreLocationsView: View {
     @ObservedObject private var store = NativeSearchStore.shared
-
-    private var lites: [KHSeriesLite] {
-        store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
-    }
-    private var nameByRegex: [String: String] {
-        var nbr: [String: String] = [:]
-        for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
-        return nbr
-    }
+    /// Cached per generation (item 34) — no matchAll in the
+    /// body.
+    @State private var matches: [String: [KHSeriesLite]] = [:]
 
     var body: some View {
         ScrollView {
             LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
                 ForEach(store.r9Locations, id: \.id) { loc in
-                    let m = KHNameMatch.matchAll(rx: loc.rx, nameByRegex: nameByRegex, series: lites)
+                    let m = matches[loc.id] ?? []
                     NavigationLink {
                         NativeLocView(loc: loc)
                     } label: {
@@ -967,6 +1033,16 @@ private struct ExploreLocationsView: View {
                 }
             }
             .padding(16)
+        }
+        .task(id: store.generation) {
+            let ls = store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
+            var nbr: [String: String] = [:]
+            for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
+            var out: [String: [KHSeriesLite]] = [:]
+            for loc in store.r9Locations {
+                out[loc.id] = KHNameMatch.matchAll(rx: loc.rx, nameByRegex: nbr, series: ls)
+            }
+            matches = out
         }
     }
 }
@@ -1204,6 +1280,9 @@ struct NativeCharView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
+                    if showPowers {
+                        powersBox
+                    }
                     if let cta {
                         Button { openBook(cta.path) } label: {
                             Text(cta.label)
@@ -1233,7 +1312,6 @@ struct NativeCharView: View {
         .background(khBG)
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showPowers) { powersSheet }
         .sheet(isPresented: $lightbox) {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -1246,8 +1324,13 @@ struct NativeCharView: View {
             KHCoverFlowView(items: req.items, startIndex: req.start) { item in
                 cf = nil
                 if let eid = item.eventId {
+                    // Item 29: the appearances Cover Flow's
+                    // onSelect, as on the web — switch to
+                    // Events mode and scroll to that event's
+                    // card (not off to a separate page).
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        _ = router.presentNativeEvent(eid)
+                        mode = "events"
+                        scrollTarget = eid
                     }
                 } else if let gi2 = item.orderGroupIndex {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -1280,17 +1363,31 @@ struct NativeCharView: View {
                 HStack(spacing: 8) {
                     Text(name).font(.title2.bold()).foregroundStyle(.white)
                     if let pw = fact?.pw, !pw.isEmpty {
-                        Button { showPowers = true } label: {
-                            Image(systemName: "bolt.fill")
-                                .foregroundStyle(.yellow)
+                        // Items 27 + 28: on the web this button
+                        // is the fa-info icon (the "pinfo"
+                        // button) and it toggles the Powers &
+                        // Abilities popover box under the
+                        // header. (It was a yellow SF lightning
+                        // bolt opening a sheet — neither the
+                        // web's icon nor its presentation.)
+                        Button {
+                            withAnimation { showPowers.toggle() }
+                        } label: {
+                            KHFAIcon(def: KHFA.info, height: 17)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Powers and Abilities")
                     }
                     Button {
                         store.toggleWatch(kind: "c", name: name)
                     } label: {
-                        Image(systemName: store.wfHas(kind: "c", name: name) ? "bell.fill" : "bell")
-                            .foregroundStyle(.white)
+                        KHFAIcon(def: KHFA.bell, height: 17)
+                            .foregroundStyle(store.wfHas(kind: "c", name: name)
+                                             ? Color.yellow : .white)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Follow")
                 }
@@ -1302,33 +1399,48 @@ struct NativeCharView: View {
         }
     }
 
-    private var powersSheet: some View {
-        NavigationStack {
-            List {
-                if let pw = fact?.pw, !pw.isEmpty {
-                    Section("Powers & Abilities") {
-                        ForEach(pw, id: \.self) { p in
+    /// The web's .pwpop box (item 28): an inline popover
+    /// under the header with the bold "Powers and Abilities"
+    /// heading, the powers list, the core-members groups and
+    /// the source line.
+    private var powersBox: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Powers and Abilities")
+                .font(.subheadline.bold())
+                .foregroundStyle(.white)
+            if let pw = fact?.pw, !pw.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(pw, id: \.self) { p in
+                        HStack(alignment: .top, spacing: 7) {
+                            Text("\u{2022}")
+                                .foregroundStyle(.white.opacity(0.6))
                             Text(p.prefix(1).uppercased() + p.dropFirst())
-                                .foregroundStyle(.white)
-                        }
-                    }
-                }
-                if let groups = store.r9Teams[name] {
-                    ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
-                        Section(g.0) {
-                            Text(g.1.joined(separator: ", "))
-                                .foregroundStyle(.white)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.9))
                         }
                     }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(khBG)
-            .navigationTitle("Powers & Abilities")
-            .navigationBarTitleDisplayMode(.inline)
+            if let groups = store.r9Teams[name] {
+                ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(g.0)
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                        Text(g.1.joined(separator: ", "))
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+            }
+            if let src = fact?.src, let url = URL(string: src) {
+                Link("Source", destination: url)
+                    .font(.caption.weight(.semibold))
+            }
         }
-        .presentationDetents([.medium, .large])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder private var facts: some View {
@@ -1354,71 +1466,101 @@ struct NativeCharView: View {
         }
     }
 
+    /// The appearances row — the web's .apps.cf-apps layout
+    /// exactly (items 24 + 29): First Appearance tile on the
+    /// left, the events COVER FLOW in the middle (flex), the
+    /// Latest Appearance tile on the right. Tiles are the
+    /// web's 72×108. (The old middle element was a single
+    /// static cover labeled "Events" — not the web's flow,
+    /// and it rendered as an empty dark box whenever the
+    /// first event had no lead cover.)
     @ViewBuilder private var appearances: some View {
         let tl = charTlData
         if !tl.isEmpty || debut != nil || latest != nil {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: 6) {
                 faTile
                 if !tl.isEmpty {
                     let apps = khCfEventsForApps(tl, debut: debut,
                                                  debutResolved: debutResolved,
                                                  latest: latest)
                     if !apps.isEmpty {
-                        Button {
-                            cf = KHCharCfRequest(items: apps.map {
-                                KHCoverFlowItem(path: $0.cover ?? "", title: $0.title,
-                                                eventId: $0.kid == nil ? $0.id : nil,
-                                                orderGroupIndex: $0.kid)
-                            })
-                        } label: {
-                            VStack(spacing: 4) {
-                                KHRemoteImage(urlString: apps[0].cover.flatMap {
-                                    store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
-                                })
-                                .frame(width: 86, height: 129)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                Text("Events").font(.caption.bold())
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                        .buttonStyle(.plain)
+                        charCfStrip(apps: apps)
                     }
                 }
+                Spacer(minLength: 0)
                 latestTile
             }
         }
     }
 
+    /// The middle of the appearances row: a compact cover
+    /// fan of the character's events (the web's cf-mid).
+    /// Tapping opens the full Cover Flow (item 29); picking
+    /// a cover there jumps to that event in Events mode,
+    /// like the web's onSelect.
+    private func charCfStrip(apps: [KHCharTlItem]) -> some View {
+        Button {
+            cf = KHCharCfRequest(items: apps.map {
+                KHCoverFlowItem(path: $0.cover ?? "", title: $0.title,
+                                eventId: $0.id)
+            }, start: apps.count > 1 ? Int.random(in: 0..<apps.count) : 0)
+        } label: {
+            VStack(spacing: 4) {
+                HStack(spacing: -18) {
+                    ForEach(Array(apps.prefix(3).enumerated()), id: \.offset) { i, a in
+                        KHRemoteImage(urlString: a.cover.flatMap {
+                            store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                        })
+                        .frame(width: 54, height: 81)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .rotationEffect(.degrees(Double(i - 1) * 7))
+                        .zIndex(i == 1 ? 2 : 1)
+                        .shadow(color: .black.opacity(0.45), radius: 4, x: 0, y: 2)
+                    }
+                }
+                .frame(height: 108)
+                Text("Events").font(.caption.bold())
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Events Cover Flow")
+    }
+
     @ViewBuilder private var faTile: some View {
         if let d = debut {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("First Appearance").font(.caption.bold())
-                    .foregroundStyle(.white.opacity(0.7))
+            VStack(alignment: .center, spacing: 4) {
+                Text("First Appearance").font(.caption2.bold())
+                    .foregroundStyle(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .frame(width: 76)
                 if let p = debutResolved {
                     Button { openBook(p) } label: {
                         VStack(spacing: 4) {
                             KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
-                                .frame(width: 86, height: 129)
+                                .frame(width: 72, height: 108)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
-                            Text("\(d.title) (\(d.year))")
-                                .font(.caption2).foregroundStyle(.white)
-                                .frame(width: 86).lineLimit(2)
+                            Text(khDebutLabel(title: d.title, year: d.year))
+                                .font(.caption2).foregroundStyle(.white.opacity(0.6))
+                                .frame(width: 72).lineLimit(2)
                         }
                     }
                     .buttonStyle(.plain)
                 } else if let art = store.debutArtURL(name: name) {
                     VStack(spacing: 4) {
                         KHRemoteImage(urlString: art)
-                            .frame(width: 86, height: 129)
+                            .frame(width: 72, height: 108)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
-                        Text("\(d.title) (\(d.year))")
-                            .font(.caption2).foregroundStyle(.white)
-                            .frame(width: 86).lineLimit(2)
+                        Text(khDebutLabel(title: d.title, year: d.year))
+                            .font(.caption2).foregroundStyle(.white.opacity(0.6))
+                            .frame(width: 72).lineLimit(2)
                     }
                 } else {
-                    Text("\(d.title) (\(d.year))")
+                    Text(khDebutLabel(title: d.title, year: d.year))
                         .font(.caption).foregroundStyle(.white)
-                        .frame(width: 86, alignment: .leading)
+                        .frame(width: 72, alignment: .leading)
                 }
             }
         }
@@ -1426,17 +1568,19 @@ struct NativeCharView: View {
 
     @ViewBuilder private var latestTile: some View {
         if let p = latest {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Latest Appearance").font(.caption.bold())
-                    .foregroundStyle(.white.opacity(0.7))
+            VStack(alignment: .center, spacing: 4) {
+                Text("Latest Appearance").font(.caption2.bold())
+                    .foregroundStyle(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .frame(width: 76)
                 Button { openBook(p) } label: {
                     VStack(spacing: 4) {
                         KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
-                            .frame(width: 86, height: 129)
+                            .frame(width: 72, height: 108)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                         Text(khBookName(p))
-                            .font(.caption2).foregroundStyle(.white)
-                            .frame(width: 86).lineLimit(2)
+                            .font(.caption2).foregroundStyle(.white.opacity(0.6))
+                            .frame(width: 72).lineLimit(2)
                     }
                 }
                 .buttonStyle(.plain)
@@ -1539,20 +1683,56 @@ struct NativeCharView: View {
         let res = coResult
         return VStack(alignment: .leading, spacing: 12) {
             if !res.chs.isEmpty {
-                Button {
-                    cf = KHCharCfRequest(items: res.chs.map {
-                        KHCoverFlowItem(path: $0.cover ?? "", title: $0.t,
-                                        chapterId: $0.id)
-                    })
-                } label: {
+                // Item 30: the web mounts the chapters as a
+                // Cover Flow strip ON the page (mountCoCoverFlow)
+                // — a horizontally swipeable strip of chapter
+                // covers; tapping one scrolls to that chapter
+                // in the list below. (There was only a
+                // "Chapters" heading here before.)
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Chapters").font(.title3.bold()).foregroundStyle(.white)
                         Spacer()
-                        Image(systemName: "rectangle.stack")
-                            .foregroundStyle(.white.opacity(0.7))
+                        Button {
+                            cf = KHCharCfRequest(items: res.chs.map {
+                                KHCoverFlowItem(path: $0.cover ?? "", title: $0.t,
+                                                chapterId: $0.id)
+                            })
+                        } label: {
+                            Image(systemName: "rectangle.stack")
+                                .foregroundStyle(.white.opacity(0.7))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open Chapters Cover Flow")
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(res.chs, id: \.id) { ch in
+                                Button {
+                                    openChapters.insert(ch.id)
+                                    scrollTarget = ch.id
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        KHRemoteImage(urlString: ch.cover.flatMap {
+                                            store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                                        })
+                                        .frame(width: 72, height: 108)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                        Text(ch.t)
+                                            .font(.caption2)
+                                            .foregroundStyle(.white.opacity(0.75))
+                                            .lineLimit(2)
+                                            .frame(width: 72)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
-                .buttonStyle(.plain)
             }
             Text("Reading Order").font(.title3.bold()).foregroundStyle(.white)
             Toggle("Include Side Stories", isOn: $sideStories)
@@ -1587,7 +1767,7 @@ struct NativeCharView: View {
                         Circle().fill(ch.done ? Color.green : (ch.read > 0 ? Color.orange : Color.white.opacity(0.25)))
                             .frame(width: 30, height: 30)
                         if ch.done {
-                            Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white)
+                            Text("\u{2713}").font(.caption.bold()).foregroundStyle(.white)
                         } else {
                             Text("\(index + 1)").font(.caption.bold()).foregroundStyle(.white)
                         }
@@ -1654,7 +1834,7 @@ struct NativeCharView: View {
                 }
                 Spacer()
                 if store.readsDone.contains(row.path) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    KHFAIcon(def: KHFA.check, height: 12).foregroundStyle(.green)
                 }
             }
             .contentShape(Rectangle())
@@ -1707,10 +1887,13 @@ struct NativeCharView: View {
             ForEach(list, id: \.id) { t in
                 VStack(alignment: .leading, spacing: 8) {
                     if yearFlags[t.id] == true {
-                        Text("\(t.year)").font(.headline).foregroundStyle(.white)
+                        // Item 23: years are plain strings,
+                        // never locale-grouped ("1,992").
+                        Text(khYearText(t.year)).font(.headline).foregroundStyle(.white)
                     }
                     tlCard(t)
                 }
+                .id(t.id)
             }
         }
     }
@@ -1728,7 +1911,7 @@ struct NativeCharView: View {
                         Circle().fill(t.done ? Color.green : (t.read > 0 ? Color.orange : Color.white.opacity(0.25)))
                             .frame(width: 14, height: 14)
                         if t.done {
-                            Image(systemName: "checkmark").font(.system(size: 8).bold()).foregroundStyle(.white)
+                            Text("\u{2713}").font(.system(size: 9).bold()).foregroundStyle(.white)
                         }
                     }
                     KHRemoteImage(urlString: t.cover.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
@@ -1785,13 +1968,13 @@ struct NativeCharView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(x.name).font(.subheadline).foregroundStyle(.white).lineLimit(2)
                                 Text("Part \(x.n) of \(t.total) \u{00B7} \(x.role)"
-                                     + (x.year > 0 ? " \u{00B7} \(x.year)" : "")
+                                     + (x.year > 0 ? " \u{00B7} " + khYearText(x.year) : "")
                                      + (x.next && t.read > 0 ? " \u{00B7} Next Unread" : ""))
                                     .font(.caption2).foregroundStyle(.white.opacity(0.55))
                             }
                             Spacer()
                             if x.read {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                KHFAIcon(def: KHFA.check, height: 12).foregroundStyle(.green)
                             }
                             if x.next && !t.done {
                                 Text(t.read > 0 ? "Continue" : "Read")
@@ -2970,8 +3153,7 @@ struct NativeOrderView: View {
                         .foregroundStyle(.white)
                         .lineLimit(2)
                     if done {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption)
+                        KHFAIcon(def: KHFA.check, height: 12)
                             .foregroundStyle(.green)
                     }
                 }
@@ -3067,7 +3249,7 @@ private struct ExploreYearsView: View {
                             Button {
                                 selectedYear = y
                             } label: {
-                                Text("\(y)")
+                                Text(khYearText(y))
                                     .font(.subheadline.weight(.semibold))
                                     .padding(.horizontal, 14)
                                     .frame(minHeight: 44)
@@ -3439,8 +3621,7 @@ struct NativeEventView: View {
                         .foregroundStyle(path == nil ? .white.opacity(0.45) : .white)
                         .lineLimit(2)
                     if done {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption)
+                        KHFAIcon(def: KHFA.check, height: 12)
                             .foregroundStyle(.green)
                     }
                 }
@@ -3463,8 +3644,7 @@ struct NativeEventView: View {
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.55))
                     if let path, OfflineComicStore.shared.has(path) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.caption)
+                        KHFAIcon(def: KHFA.arrowDown, height: 12)
                             .foregroundStyle(.white.opacity(0.6))
                     }
                 }
@@ -3632,8 +3812,13 @@ struct NativeCreatorView: View {
 
     private var creditedDirs: [String] {
         guard let iss = store.iss else { return [] }
+        // Item 5 (verified bug): iss keys are library-RELATIVE
+        // paths, but store.byDir is keyed by ABSOLUTE dirs —
+        // the web's creatorSeriesOf runs fullPath(k) first.
+        // Without this, every row's byDir lookup missed and
+        // the Series section rendered empty.
         return khCreatorDirs(
-            issues: iss.map { (path: $0.key, w: $0.value.w, a: $0.value.a, c: $0.value.cover) },
+            issues: iss.map { (path: khFullPath($0.key), w: $0.value.w, a: $0.value.a, c: $0.value.cover) },
             name: name)
     }
     private var pitches: [KHPitch] {
@@ -3717,32 +3902,12 @@ struct NativeCreatorView: View {
                     Text("Series")
                 }
             }
-            if !pitches.isEmpty {
-                Section {
-                    ForEach(pitches, id: \.id) { p in
-                        Button {
-                            if !router.presentNativeSeries(p.dir) {
-                                router.openFromNativeExplore(["kind": "series", "dir": p.dir]) { _ in }
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(p.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                if !p.head.isEmpty {
-                                    Text(p.head)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.6))
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } header: {
-                    Text("Showcases")
-                }
-            }
+            // Item 4: the web creator page has NO "Showcases"
+            // pitch-text section — after Series it shows the
+            // artist's connecting-cover SETS (CX) and variant
+            // covers (VA). The old pitches-as-text-lines
+            // section is removed; the sets and variant covers
+            // below are the section, as on the web.
             KHCXSetsSection(name: name)
             if let vaData, !vaOwned.isEmpty {
                 vaSection(data: vaData)
@@ -3763,7 +3928,7 @@ struct NativeCreatorView: View {
                     Text("Characters Created \(createdChars.count)")
                 }
             }
-            if creditedDirs.isEmpty && pitches.isEmpty && vaOwned.isEmpty
+            if creditedDirs.isEmpty && vaOwned.isEmpty
                 && creditedCoverPaths.isEmpty && note == nil {
                 Text("Nothing in your library credits \(name) yet.")
                     .font(.subheadline)
@@ -3793,18 +3958,28 @@ struct NativeCreatorView: View {
         Section {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
+                    // Item 3: a normal-height Follow pill —
+                    // fixed 40pt height (the bordered style +
+                    // minHeight stretched it to ~100pt in the
+                    // List row). The bell is the web's fa-bell
+                    // (item 18).
                     Button {
                         store.toggleWatch(kind: "p", name: name)
                     } label: {
-                        Label(store.wfHas(kind: "p", name: name) ? "Following" : "Follow",
-                              systemImage: store.wfHas(kind: "p", name: name)
-                                ? "bell.fill" : "bell")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 7) {
+                            KHFAIcon(def: KHFA.bell, height: 14)
+                            Text(store.wfHas(kind: "p", name: name) ? "Following" : "Follow")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                        .background(store.wfHas(kind: "p", name: name)
+                                    ? Color.white : Color.white.opacity(0.14),
+                                    in: Capsule())
+                        .foregroundStyle(store.wfHas(kind: "p", name: name) ? .black : .white)
+                        .contentShape(Capsule())
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
+                    .buttonStyle(.plain)
                     Spacer()
                 }
                 if let note {

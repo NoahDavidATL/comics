@@ -288,3 +288,56 @@ final class FollowUpsTests: XCTestCase {
         XCTAssertEqual(plain.body["panel"] as? Int, 0)
     }
 }
+
+// MARK: - Dec 30 fix batch: Font Awesome icon paths (item 18)
+
+final class FAIconPathTests: XCTestCase {
+    /// Every web icon's path data parses, and its bounding box
+    /// matches the shape the web's viewBox implies (the filled
+    /// glyphs span most of their viewBox; the info glyph is
+    /// the narrow 192-wide one with its arc-drawn dot).
+    func testFAIconPathsParseToExpectedShapes() {
+        let cases: [(KHFAIconDef, Double, Double)] = [
+            (KHFA.plus, 448, 512), (KHFA.check, 448, 512),
+            (KHFA.arrowDown, 384, 512), (KHFA.info, 192, 512),
+            (KHFA.bell, 448, 512), (KHFA.book, 448, 512),
+            (KHFA.trash, 448, 512), (KHFA.xmark, 384, 512),
+            (KHFA.ellipsisVertical, 128, 512),
+            (KHFA.bellStroke, 24, 24), (KHFA.plusStroke, 24, 24),
+            (KHFA.saveImage, 24, 24), (KHFA.xStroke, 24, 24),
+        ]
+        for (def, w, h) in cases {
+            let cmds = KHPathParser.parse(def.path)
+            XCTAssertFalse(cmds.isEmpty, "empty parse for \(w)x\(h)")
+            XCTAssertEqual(cmds.first.map { c in
+                if case .move = c { return true }
+                return false
+            }, true, "first command must be a move")
+            let bb = khPathBBox(cmds)
+            XCTAssertGreaterThan(bb.minX, -1)
+            XCTAssertGreaterThan(bb.minY, -1)
+            XCTAssertLessThan(bb.maxX, w + 1)
+            XCTAssertLessThan(bb.maxY, h + 1)
+            XCTAssertGreaterThan(bb.maxX - bb.minX, w * 0.5)
+            XCTAssertGreaterThan(bb.maxY - bb.minY, h * 0.5)
+        }
+    }
+
+    func testInfoGlyphDotArcResolves() {
+        // INFOI's dot is two arcs forming a full circle at
+        // (96, 80) r48 — the parser must resolve arc commands.
+        let cmds = KHPathParser.parse(KHFA.info.path)
+        let arcs = cmds.filter { if case .arc = $0 { return true }; return false }
+        XCTAssertEqual(arcs.count, 2)
+        let bb = khPathBBox(cmds)
+        XCTAssertEqual(bb.maxY, 512, accuracy: 0.5)
+    }
+
+    func testArrowDownPointsDown() {
+        // fa-arrow-down: the arrowhead is at the BOTTOM
+        // (max y ≈ 483 of 512) and the shaft starts near 32.
+        let bb = khPathBBox(KHPathParser.parse(KHFA.arrowDown.path))
+        XCTAssertGreaterThan(bb.maxY, 470)
+        XCTAssertLessThan(bb.minY, 40)
+    }
+}

@@ -301,17 +301,21 @@ struct NativeSeriesView: View {
                 Button {
                     store.toggleSaved(dir: dir)
                 } label: {
-                    Label(isSaved ? "In My List" : "My List",
-                          systemImage: isSaved ? "bookmark.fill" : "bookmark")
-                        .font(.subheadline.weight(.semibold))
+                    HStack(spacing: 6) {
+                        KHFAIcon(def: isSaved ? KHFA.check : KHFA.plus, height: 13)
+                        Text(isSaved ? "In My List" : "My List")
+                            .font(.subheadline.weight(.semibold))
+                    }
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)
             }
             HStack(spacing: 10) {
-                ratingButton(value: 2, label: "Love", icon: "heart.fill")
-                ratingButton(value: 1, label: "Like", icon: "hand.thumbsup.fill")
-                ratingButton(value: -1, label: "Dislike", icon: "hand.thumbsdown.fill")
+                // The web's rating buttons (RATE_BTNS), in the
+                // web's order: Dislike 👎, Like 👍, Love 👍👍.
+                ratingButton(value: -1, label: "Dislike", glyph: "\u{1F44E}")
+                ratingButton(value: 1, label: "Like", glyph: "\u{1F44D}")
+                ratingButton(value: 2, label: "Love", glyph: "\u{1F44D}\u{1F44D}")
                 Spacer()
                 // The header download ring (dlRingBtn): the
                 // current book, reflecting its offline state.
@@ -331,9 +335,11 @@ struct NativeSeriesView: View {
                             }
                         }
                     } label: {
-                        Image(systemName: (OfflineComicStore.shared.has(curPath) || dlStartedFor == curPath)
-                              ? "checkmark.circle.fill" : "arrow.down.circle")
-                            .font(.title3)
+                        // Items 12 + 18: the web's download glyph
+                        // is fa-arrow-down — a plain down arrow,
+                        // no circle around it (check when done).
+                        KHFAIcon(def: (OfflineComicStore.shared.has(curPath) || dlStartedFor == curPath)
+                                 ? KHFA.check : KHFA.arrowDown, height: 20)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -342,22 +348,20 @@ struct NativeSeriesView: View {
                     .accessibilityLabel(OfflineComicStore.shared.has(curPath) ? "Downloaded" : "Download")
                 }
                 // CB-134: the notify bell, ongoing series only.
+                // Item 11: bell icon only — no "Notify" word.
+                // The glyph is the web's fa-bell (item 18);
+                // following state reads via the yellow tint.
                 if isOngoing {
                     Button {
                         store.toggleWatch(kind: "s", name: dir)
                     } label: {
-                        VStack(spacing: 2) {
-                            Image(systemName: store.wfHas(kind: "s", name: dir)
-                                  ? "bell.fill" : "bell")
-                                .font(.title3)
-                            Text(store.wfHas(kind: "s", name: dir) ? "Following" : "Notify")
-                                .font(.caption2)
-                        }
-                        .frame(minWidth: 52, minHeight: 44)
-                        .contentShape(Rectangle())
+                        KHFAIcon(def: KHFA.bell, height: 20)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(store.wfHas(kind: "s", name: dir)
+                                     ? Color.yellow : .white.opacity(0.9))
                     .accessibilityLabel(store.wfHas(kind: "s", name: dir)
                                         ? "Stop notifying me about new issues"
                                         : "Notify me about new issues")
@@ -370,11 +374,11 @@ struct NativeSeriesView: View {
                         Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: false) }
                     } label: { Label("Mark All as Unread", systemImage: "arrow.uturn.backward.circle") }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.title3)
+                    KHFAIcon(def: KHFA.ellipsisVertical, height: 20)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
+                .foregroundStyle(.white.opacity(0.9))
                 .accessibilityLabel("More Actions")
             }
         }
@@ -476,18 +480,26 @@ struct NativeSeriesView: View {
         .padding(.horizontal, 16)
     }
 
-    private func ratingButton(value: Int, label: String, icon: String) -> some View {
+    /// Item 10 (Noah, Dec 30): the rating buttons are
+    /// uniform 44pt circles with the glyph centered — the
+    /// web's emoji (RATE_BTNS: 👎 👍 👍👍), dimmed until
+    /// selected like the web's .kc-rb.
+    private func ratingButton(value: Int, label: String, glyph: String) -> some View {
         Button {
             Task { await store.setRating(key: ratingKey, value: rating == value ? 0 : value) }
         } label: {
-            Label(label, systemImage: icon)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                .background(rating == value ? Color.white : Color.white.opacity(0.14),
-                            in: Capsule())
-                .foregroundStyle(rating == value ? .black : .white)
-                .contentShape(Capsule())
+            Text(glyph)
+                .font(.system(size: 19))
+                .opacity(rating == value ? 1 : 0.75)
+                .frame(width: 44, height: 44)
+                .background(rating == value ? Color.blue.opacity(0.35) : Color.white.opacity(0.12),
+                            in: Circle())
+                .overlay {
+                    if rating == value {
+                        Circle().stroke(Color.blue, lineWidth: 2)
+                    }
+                }
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -607,11 +619,11 @@ struct NativeSeriesView: View {
             }
             Spacer()
             if OfflineComicStore.shared.has(book.path) {
-                Image(systemName: "arrow.down.circle.fill")
+                KHFAIcon(def: KHFA.arrowDown, height: 13)
                     .foregroundStyle(.white.opacity(0.55))
             }
             if state?.done == true {
-                Image(systemName: "checkmark.circle.fill")
+                KHFAIcon(def: KHFA.check, height: 13)
                     .foregroundStyle(.green)
             }
         }
@@ -891,8 +903,10 @@ struct NativeIssueView: View {
                             coverUrl: store.cardCoverURL(k: book.k, v: book.v) ?? "",
                             smart: false, pages: nil))
                 } label: {
-                    Label("Download", systemImage: "arrow.down.circle")
-                        .font(.subheadline.weight(.semibold))
+                    HStack(spacing: 6) {
+                        KHFAIcon(def: KHFA.arrowDown, height: 13)
+                        Text("Download").font(.subheadline.weight(.semibold))
+                    }
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)
@@ -972,7 +986,10 @@ struct KHIssueMenuItems: View {
                         coverUrl: store.cardCoverURL(k: book.k, v: book.v) ?? "",
                         smart: false, pages: store.issMeta(forPath: book.path)?.pg))
             } label: {
-                Label("Download", systemImage: "arrow.down.circle")
+                HStack(spacing: 6) {
+                    KHFAIcon(def: KHFA.arrowDown, height: 13)
+                    Text("Download")
+                }
             }
         }
         Button {

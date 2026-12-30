@@ -1500,3 +1500,43 @@ func khGsGroupOrder(activeTab: String) -> [String] {
     }
     return first + khGsGroups.map { $0.id }.filter { !first.contains($0) }
 }
+
+// MARK: - Dec 30 fix batch (Noah's device notes)
+
+/// The Explore Characters tile order — the web's exact rule
+/// (home.js paintExplore chars branch): each character's
+/// matched-series count times its ratings charFactor, highest
+/// first; ties keep the KD.chars order (the web's sort is
+/// stable and KD.chars is popularity-ordered). Characters
+/// with no matched series are dropped, as on the web.
+/// Extracted as a pure function so the view has exactly one
+/// ordering implementation and it is pinned by tests with the
+/// real library counts (item 6).
+func khCharTileOrder(_ entries: [(name: String, count: Int)],
+                     factor: (String) -> Double) -> [String] {
+    entries.enumerated()
+        .filter { $0.element.count > 0 }
+        .sorted { a, b in
+            let sa = Double(a.element.count) * factor(a.element.name)
+            let sb = Double(b.element.count) * factor(b.element.name)
+            if sa != sb { return sb > sa }
+            return a.offset < b.offset
+        }
+        .map { $0.element.name }
+}
+
+/// A year rendered as text: ALWAYS the plain digits ("1992"),
+/// never locale-grouped ("1,992"). SwiftUI's Text with a
+/// string interpolation formats interpolated integers through
+/// LocalizedStringKey, which groups thousands — every year
+/// label must be built as a plain Swift String first (this
+/// helper) and handed to Text as a value (item 23).
+func khYearText(_ year: Int) -> String {
+    String(year)
+}
+
+/// "Title (Year)" for a debut tile, built as a plain string
+/// so the year is never grouped (item 23).
+func khDebutLabel(title: String, year: Int) -> String {
+    year > 0 ? "\(title) (\(khYearText(year)))" : title
+}

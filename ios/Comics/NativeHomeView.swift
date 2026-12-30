@@ -90,7 +90,12 @@ struct NativeHomeView: View {
 
     var body: some View {
         Group {
-            if let snapshot {
+            // Item 21 (Noah, Dec 30): the loading screen stays
+            // up until Home — showcase hero included — is fully
+            // loaded; the snapshot alone (core data) is not
+            // enough, the hero pitches land with the secondary
+            // datasets.
+            if let snapshot, store.secondaryLoaded {
                 content(snapshot)
             } else if store.loadFailed {
                 errorView
@@ -125,6 +130,15 @@ struct NativeHomeView: View {
 
     private var loadingView: some View {
         VStack(spacing: 16) {
+            // Item 22 (Noah, Dec 30): the app icon belongs on
+            // the loading screen, above the wordmark — the same
+            // composition as the web-VC launch overlay.
+            if let icon = khBundledAppIcon() {
+                Image(uiImage: icon)
+                    .resizable()
+                    .frame(width: 84, height: 84)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+            }
             Text("Comics")
                 .font(.system(size: 28, weight: .bold))
                 .foregroundStyle(.white)
@@ -157,6 +171,7 @@ struct NativeHomeView: View {
                     .font(.largeTitle.bold())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
+                    .padding(.trailing, 44)
                     .padding(.top, 8)
 
                 if let hero = snap.hero {
@@ -370,10 +385,9 @@ struct NativeHomeView: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(snap.three, id: \.id) { p in
                         if let s = snap.byDir[p.dir] {
-                            SeriesCardView(card: KHHomeCard(
-                                seriesDir: s.d, title: p.name, subtitle: p.head, badge: nil,
-                                coverKey: s.k, coverVersion: s.v, hasLargeCover: s.lg,
-                                done: khDirDone(s, reads: store.readsBooks)))
+                            // The web's Three Picks row uses
+                            // pitchCard — the WIDE tile (item 31).
+                            WidePitchCardView(pitch: p, series: s)
                         }
                     }
                 }
@@ -429,10 +443,26 @@ struct NativeHomeView: View {
                 }
             }
             .padding(.horizontal, 16)
+            // Item 32: row header text keeps clear of the
+            // right rail.
+            .padding(.trailing, 44)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(row.cards.enumerated()), id: \.offset) { _, card in
-                        HomeCardView(card: card, siblings: row.cards)
+                    if !row.pitchIds.isEmpty && row.pitchIds.count == row.cards.count {
+                        // A full pitch row (New Series, Pitches
+                        // We Think You'll Like, Creator
+                        // Spotlight): the web renders these as
+                        // pitchCard WIDE tiles (item 31).
+                        ForEach(row.pitchIds, id: \.self) { pid in
+                            if let p = store.pitchesFull.first(where: { $0.id == pid }),
+                               let s = snap.byDir[p.dir] {
+                                WidePitchCardView(pitch: p, series: s)
+                            }
+                        }
+                    } else {
+                        ForEach(Array(row.cards.enumerated()), id: \.offset) { _, card in
+                            HomeCardView(card: card, siblings: row.cards)
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -886,20 +916,24 @@ struct HeroCardView: View {
         isCustom ? khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo" : nil
     }
 
-    private var tag: String {
+    /// The hero badge: the web's showcasePill (item 20) —
+    /// the franchise label + kind, e.g. "Fantastic Four
+    /// Series" for the FF one-shot.
+    private var pill: String {
         let s = snapshot.byDir[pitch.dir]
-        var n = (s?.n ?? pitch.name).lowercased()
-        if let range = n.range(of: #"\(\d{4}[^)]*\)\s*$"#, options: .regularExpression) {
-            n = String(n[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-        }
-        if pitch.kicker.range(of: #"\bevent\b"#, options: [.regularExpression, .caseInsensitive]) != nil
-            || snapshot.eventNames.contains(n) {
-            return "EVENT"
-        }
-        if pitch.oneShot { return "SERIES" }
-        if (s?.c ?? 0) > 1 { return "SERIES" }
-        let file = ((s?.f ?? pitch.path) as NSString).lastPathComponent
-        return file.range(of: #"#\s*\d"#, options: .regularExpression) != nil ? "ISSUE" : "BOOK"
+        return khShowcasePill(pitch, seriesName: s?.n, seriesCount: s?.c ?? 0,
+                              seriesFile: s?.f, eventNames: snapshot.eventNames)
+    }
+
+    /// The tag line's trailing text (web heroHtml): the
+    /// One-Shot badge (when the kicker doesn't already carry
+    /// it) + the kicker meta.
+    private var metaText: String {
+        let meta = khHeroMeta(pitch, series: snapshot.byDir[pitch.dir])
+        var parts: [String] = []
+        if pitch.oneShot && !meta.contains("One-Shot") { parts.append("One-Shot") }
+        if !meta.isEmpty { parts.append(meta) }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
@@ -912,29 +946,39 @@ struct HeroCardView: View {
             LinearGradient(colors: [.clear, .black.opacity(0.88)],
                            startPoint: .center, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 8) {
+                // Item 16 (Noah, Dec 30): on the web the logo
+                // sits over the art ABOVE all the text (the
+                // custom hero's logo image overlays the art;
+                // the title block follows). Logo first, then
+                // the tag line, then the text.
+                if isCustom, let logoURL {
+                    KHRemoteImage(urlString: logoURL)
+                        .frame(height: 64)
+                        .frame(maxWidth: 280, alignment: .leading)
+                }
                 HStack(spacing: 8) {
-                    Text(tag)
+                    Text(pill)
                         .font(.caption2.weight(.bold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Color.white.opacity(0.2), in: Capsule())
-                    if !pitch.kicker.isEmpty {
-                        Text(pitch.kicker)
+                    // The web tag line: publisher, then the
+                    // One-Shot badge and meta (items 19/20).
+                    Text(pitch.pub)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                    if !metaText.isEmpty {
+                        Text(metaText)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                             .lineLimit(1)
                     }
                 }
-                if let logoURL {
-                    KHRemoteImage(urlString: logoURL)
-                        .frame(height: 64)
-                        .frame(maxWidth: 280, alignment: .leading)
-                } else {
-                    Text(pitch.name)
-                        .font(.largeTitle.bold())
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                }
+                Text(pitch.name)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
                 if !pitch.head.isEmpty {
                     Text(pitch.head)
                         .font(.headline)
@@ -956,24 +1000,31 @@ struct HeroCardView: View {
                     Button {
                         router.openFromNativeHome(["kind": "issue", "path": cta.path]) { _ in }
                     } label: {
+                        // Items 17 + 33: one line, and the same
+                        // 40pt height as the round buttons beside
+                        // it (the web's .btns row is one height).
                         Text(cta.label)
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(height: 40)
+                            .padding(.horizontal, 14)
+                            .background(Color.white, in: Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.white)
+                    .buttonStyle(.plain)
                     .foregroundStyle(.black)
-                    // The hero's ring buttons (web heroHtml):
-                    // My List for the CTA book (hidden in the
-                    // Read Again state, like the web), Download
-                    // for the CTA book, and Info toggling the
-                    // hero-more rows.
+                    // The hero's ring buttons (web heroHtml),
+                    // with the web's Font Awesome glyphs
+                    // (item 18): My List = plus / check (the
+                    // web's data-save button — PLUSI/CHECKI),
+                    // Download = fa-arrow-down (never an
+                    // arrow-in-circle), Info = fa-info.
                     if cta.label != "Read Again" {
                         Button {
                             store.toggleSavedBook(path: cta.path)
                         } label: {
-                            Image(systemName: store.savedList.contains("bk:" + cta.path)
-                                  ? "bookmark.fill" : "bookmark")
-                                .font(.body.weight(.semibold))
+                            KHFAIcon(def: store.savedList.contains("bk:" + cta.path)
+                                     ? KHFA.check : KHFA.plus, height: 15)
                                 .frame(width: 40, height: 40)
                                 .background(Color.white.opacity(0.18), in: Circle())
                         }
@@ -998,9 +1049,8 @@ struct HeroCardView: View {
                                         : cta.path]?.pg))
                         }
                     } label: {
-                        Image(systemName: (ctaDownloaded || downloadStarted)
-                              ? "checkmark.circle.fill" : "arrow.down.circle")
-                            .font(.body.weight(.semibold))
+                        KHFAIcon(def: (ctaDownloaded || downloadStarted)
+                                 ? KHFA.check : KHFA.arrowDown, height: 16)
                             .frame(width: 40, height: 40)
                             .background(Color.white.opacity(0.18), in: Circle())
                     }
@@ -1011,24 +1061,20 @@ struct HeroCardView: View {
                         withAnimation { expanded.toggle() }
                         if expanded { Task { await fillMore() } }
                     } label: {
-                        Image(systemName: "info.circle")
-                            .font(.body.weight(.semibold))
+                        KHFAIcon(def: KHFA.info, height: 16)
                             .frame(width: 40, height: 40)
                             .background(Color.white.opacity(0.18), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white)
                     .accessibilityLabel("Info")
-                    let meta = [pitch.years, pitch.n > 0 ? "\(pitch.n) parts" : ""]
-                        .filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !meta.isEmpty {
-                        Text(meta)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.7))
-                    }
                 }
             }
             .padding(16)
+            // Item 32 (Noah, Dec 30): reserve the right rail —
+            // text never runs under the floating tab rail;
+            // only the background art bleeds full width.
+            .padding(.trailing, 44)
         }
         .frame(height: 470)
         .contentShape(RoundedRectangle(cornerRadius: 20))
@@ -1396,13 +1442,34 @@ struct DropCardView: View {
         return store.follows.contains { $0.id == f.id }
     }
 
+    private var savedUp: Bool {
+        guard let id = card.dropId else { return false }
+        return store.savedList.contains("up:\(id)")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topTrailing) {
                 KHRemoteImage(urlString: card.imageURL)
                     .frame(width: 108, height: 162)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                if let badge = card.badge {
+                    // Item 15: the web's .up cover is dimmed
+                    // (brightness .5) so it reads as not yet
+                    // available.
+                    .brightness(card.dropUpcoming ? -0.25 : 0)
+                    .opacity(card.dropUpcoming ? 0.55 : 1)
+                if card.dropUpcoming, let badge = card.badge {
+                    // The web's .cd label: "In N days" centered
+                    // over the dimmed cover — never overlapping
+                    // a corner button.
+                    Text(badge)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.7), radius: 6)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 6)
+                        .frame(width: 108, height: 162)
+                } else if let badge = card.badge {
                     Text(badge)
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.white)
@@ -1411,6 +1478,48 @@ struct DropCardView: View {
                         .background(Color.black.opacity(0.65), in: Capsule())
                         .padding(5)
                 }
+            }
+            // Item 15: the web's upCard button bar sits UNDER
+            // the cover (bell | divider | plus), 40pt tall —
+            // the bell no longer overlaps the cover or the
+            // "In N days" label.
+            if card.dropUpcoming, let f = card.follow {
+                HStack(spacing: 0) {
+                    Button {
+                        var next = store.follows
+                        if followed {
+                            next.removeAll { $0.id == f.id }
+                        } else {
+                            next.append(f)
+                        }
+                        Task { await store.setFollows(next) }
+                    } label: {
+                        KHFAIcon(def: KHFA.bellStroke, height: 22)
+                            .foregroundStyle(followed ? Color.yellow : Color.white)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(followed ? "Unfollow \(card.title)" : "Follow \(card.title)")
+                    Rectangle()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(width: 1, height: 20)
+                    Button {
+                        if let id = card.dropId {
+                            store.toggleSavedEntry("up:\(id)")
+                        }
+                    } label: {
+                        KHFAIcon(def: KHFA.plusStroke, height: 22)
+                            .foregroundStyle(savedUp ? Color.yellow : Color.white)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(savedUp ? "Remove \(card.title) from My List" : "Add \(card.title) to My List")
+                }
+                .frame(width: 108)
+                .background(Color.white.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 8))
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.title)
@@ -1426,38 +1535,95 @@ struct DropCardView: View {
             }
             .frame(width: 108, alignment: .leading)
         }
-        .overlay(alignment: .topTrailing) {
-            if let f = card.follow {
-                Button {
-                    var next = store.follows
-                    if followed {
-                        next.removeAll { $0.id == f.id }
-                    } else {
-                        next.append(f)
-                    }
-                    Task { await store.setFollows(next) }
-                } label: {
-                    Image(systemName: followed ? "bell.fill" : "bell")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(followed ? Color.yellow : Color.white)
-                        .frame(width: 32, height: 32)
-                        .background(Color.black.opacity(0.65), in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(followed ? "Unfollow \(card.title)" : "Follow \(card.title)")
-            }
-        }
         .contentShape(Rectangle())
         .onTapGesture {
-            // Latest cards for owned series open the series;
-            // unowned drops have no native detail surface yet.
-            if !card.seriesDir.isEmpty {
+            // Upcoming (not-yet-in-library) cards open nothing,
+            // like the web's .card.up (cursor: default). Owned
+            // cards — Latest, and Coming Soon issues already in
+            // the library (item 15) — open the series.
+            if !card.dropUpcoming, !card.seriesDir.isEmpty {
                 if !router.presentNativeSeries(card.seriesDir) {
                     router.openFromNativeHome(["kind": "series", "dir": card.seriesDir]) { _ in }
                 }
             }
         }
+    }
+}
+
+/// The bundled app icon image (item 22). The icon PNG is
+/// ALSO bundled as a plain image asset (LaunchIcon) because
+/// the CFBundleIcons lookup is not reliable for a
+/// CI-generated icon set; try it first, then CFBundleIcons,
+/// then "AppIcon".
+func khBundledAppIcon() -> UIImage? {
+    if let img = UIImage(named: "LaunchIcon") { return img }
+    if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+       let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+       let files = primary["CFBundleIconFiles"] as? [String],
+       let last = files.last,
+       let img = UIImage(named: last) {
+        return img
+    }
+    return UIImage(named: "AppIcon")
+}
+
+/// The web's pitchCard (item 31): a WIDE tile — cover on the
+/// left (92×138), and on the right the pitch's headline, the
+/// series name + publisher, and the hook (4 lines). Used by
+/// the New Series row, Three Picks, Pitches We Think You'll
+/// Like and Creator Spotlight — everywhere the web uses
+/// pitchCard. 280×158 like the web's .pc card.
+struct WidePitchCardView: View {
+    let pitch: KHPitch
+    let series: KHSeriesLite
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    private var done: Bool {
+        khDirDone(series, reads: store.readsBooks)
+    }
+
+    var body: some View {
+        Button {
+            if !router.presentNativeSeries(series.d) {
+                router.openFromNativeHome(["kind": "series", "dir": series.d]) { _ in }
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                KHRemoteImage(urlString: store.cardCoverURL(k: series.k, v: series.v))
+                    .frame(width: 92, height: 138)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 5) {
+                        Text(pitch.head)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(3)
+                        if done {
+                            KHFAIcon(def: KHFA.check, height: 11)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    Text(pitch.name + " · " + pitch.pub)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .padding(.top, 2)
+                    if !pitch.hook.isEmpty {
+                        Text(pitch.hook)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(4)
+                            .padding(.top, 5)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(10)
+            .frame(width: 280, height: 158)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
     }
 }
