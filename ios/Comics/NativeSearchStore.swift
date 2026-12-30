@@ -471,7 +471,8 @@ final class NativeSearchStore: ObservableObject {
         let body: [String: Any] = ["follows": next.map {
             ["id": $0.id, "t": $0.t, "y": $0.y, "no": $0.no, "fri": $0.fri, "img": $0.img]
         }]
-        if !await postJSON(khSiteOrigin + "/api/prefs", body) {
+        let ok = await postJSON(khSiteOrigin + "/api/prefs", body)
+        if !ok {
             follows = before
             bump()
         }
