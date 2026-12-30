@@ -103,7 +103,10 @@ func khParsePageSteps(_ obj: [String: Any]) -> KHPageSteps? {
               let w = rmJNum(r["w"]), let h = rmJNum(r["h"]) else { return nil }
         return KHPanelRect(x: x, y: y, w: w, h: h)
     }
-    if panels.isEmpty && obj["panels"] != nil { return nil }
+    // A steps record always carries at least one panel (the
+    // web's writers never store an empty page); anything else
+    // is not a steps payload.
+    if panels.isEmpty { return nil }
     return KHPageSteps(panels: panels,
                        fallback: rmJStr(obj["fallback"]),
                        gutter: rmJStr(obj["gutter"]))
