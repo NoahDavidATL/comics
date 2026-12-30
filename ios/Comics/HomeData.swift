@@ -1,5 +1,31 @@
 import Foundation
 
+// MARK: - Loose JSON accessors
+//
+// Moved here from NativeSearchStore.swift (same precedent as
+// KHIssueMeta below): HomeModel.swift's edition/pitch parsers
+// use them, and the test target compiles the model files
+// without the store — in the store file they were out of scope
+// there and the test build failed with "cannot find 'khJStr'
+// in scope" (Dec 30 2026). The web code is dynamically typed;
+// payloads mix numbers, strings and missing keys freely.
+func khJStr(_ v: Any?) -> String? {
+    if let s = v as? String { return s }
+    if let n = v as? NSNumber { return n.stringValue }
+    return nil
+}
+func khJInt(_ v: Any?) -> Int? {
+    if let n = v as? NSNumber { return n.intValue }
+    if let s = v as? String { return Int(s) }
+    return nil
+}
+func khJBool(_ v: Any?) -> Bool {
+    if let n = v as? NSNumber { return n.boolValue }
+    return false
+}
+func khJArr(_ v: Any?) -> [Any] { v as? [Any] ?? [] }
+func khJDict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
+
 // MARK: - Connecting-variant set data (home.js CX_SETS)
 //
 // The curated connecting-cover sets, extracted verbatim

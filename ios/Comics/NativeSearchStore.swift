@@ -14,24 +14,10 @@ import WebKit
 
 let khSiteOrigin = "https://comics--noah.kody.run"
 
-// Loose JSON accessors (the web code is dynamically typed; payloads mix
-// numbers, strings and missing keys freely).
-func khJStr(_ v: Any?) -> String? {
-    if let s = v as? String { return s }
-    if let n = v as? NSNumber { return n.stringValue }
-    return nil
-}
-func khJInt(_ v: Any?) -> Int? {
-    if let n = v as? NSNumber { return n.intValue }
-    if let s = v as? String { return Int(s) }
-    return nil
-}
-func khJBool(_ v: Any?) -> Bool {
-    if let n = v as? NSNumber { return n.boolValue }
-    return false
-}
-func khJArr(_ v: Any?) -> [Any] { v as? [Any] ?? [] }
-func khJDict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
+// The loose JSON accessors (khJStr/khJInt/khJBool/khJArr/khJDict)
+// live in HomeData.swift: the model layer — and the test target,
+// which compiles the model files without this store — uses them
+// (khPitchFromJSON / khParseHomeEdition in HomeModel.swift).
 
 struct KHPitchRef {
     var id: String
