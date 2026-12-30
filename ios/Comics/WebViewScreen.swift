@@ -46,6 +46,13 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
 
     private var launchOverlay: UIView?
     private var launchOverlayDismissed = false
+    /// The launch overlay stays up until BOTH the first navigation has
+    /// finished and the web app itself has signalled ready — didFinish alone
+    /// fires when the bare document loads, well before the home content has
+    /// rendered, which used to leave a big blank screen (Noah, Dec 29 2026).
+    private var launchWebAppReady = false
+    private var launchNavigationFinished = false
+    private var launchDismissScheduled = false
 
     /// CB-131: set while a Search Quick Action should bring up the keyboard once #kh-q exists.
     private var searchKeyboardGeneration = 0
@@ -94,7 +101,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
 
         bridge.webView = webView
         bridge.presentingViewController = self
-        bridge.onWebAppReady = { [weak self] in self?.dismissLaunchOverlay() }
+        bridge.onWebAppReady = { [weak self] in
+            guard let self else { return }
+            self.launchWebAppReady = true
+            self.maybeDismissLaunchOverlay()
+        }
         bridge.onOpenOfflineComic = { [weak self] path in self?.openOfflineComic(path: path) ?? false }
 
         // Only the tab the app launched into shows the native launch overlay.
@@ -275,8 +286,23 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         view.addSubview(overlay)
         launchOverlay = overlay
 
-        // Safe fallback timeout so the overlay never gets stuck if the page stalls.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+        // Last-resort fallback so the overlay can never get permanently stuck
+        // if the page stalls outright. It is deliberately generous: Noah asked
+        // for the spinner to stay until the page is actually ready, so this
+        // only fires when readiness never arrives at all.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30.0) { [weak self] in
+            self?.dismissLaunchOverlay()
+        }
+    }
+
+    /// Dismisses the launch overlay once the page is genuinely ready to be
+    /// seen: first navigation finished AND the web app's ready signal
+    /// received. A short settle beat lets the first paint land, then the
+    /// overlay fades out over the rendered page.
+    private func maybeDismissLaunchOverlay() {
+        guard launchWebAppReady, launchNavigationFinished, !launchDismissScheduled else { return }
+        launchDismissScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.dismissLaunchOverlay()
         }
     }
@@ -295,7 +321,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private func dismissLaunchOverlay() {
         guard !launchOverlayDismissed, let overlay = launchOverlay else { return }
         launchOverlayDismissed = true
-        UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut]) {
+        UIView.animate(withDuration: 0.45, delay: 0, options: [.curveEaseOut]) {
             overlay.alpha = 0
         } completion: { _ in
             overlay.removeFromSuperview()
@@ -395,9 +421,8 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             }
         }
         attemptSearchKeyboardFocus()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-            self?.dismissLaunchOverlay()
-        }
+        launchNavigationFinished = true
+        maybeDismissLaunchOverlay()
     }
 
     /// CB-119: a tapped notification carries a site-relative url (e.g. read?path=...).

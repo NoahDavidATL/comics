@@ -6,13 +6,15 @@ import SwiftUI
 /// chrome, selection state and routing are native.
 ///
 /// The chrome is drawn by the app, not by the system tab bar (which is
-/// hidden): in portrait a floating bottom bar with icons and labels, in
-/// landscape a floating rail on the trailing edge whose bottom edge lines up
-/// with the bottom of the content. The rail also carries the Back button
-/// (above the tabs) and the Scroll-to-Top button (below the tabs), acting on
-/// the selected tab's web view. In portrait those two controls stay where
-/// they have always been: the web pages' own Back (top-left) and floating
-/// scroll-to-top buttons.
+/// hidden): on a compact portrait window a floating bottom bar with icons
+/// and labels; on a regular-width or landscape window a compact floating
+/// rail on the trailing edge, vertically centered (slightly below center
+/// for thumb reach). The rail is just the four tabs in a capsule, plus —
+/// only while the selected tab can actually go back — a standalone Back
+/// circle floating above the capsule as its own group. There is no
+/// scroll-to-top in the rail: the pages' own movable scroll-to-top button
+/// already provides it. In the bottom-bar layout the pages' own Back
+/// (top-left) and scroll-to-top buttons are likewise the ones used.
 struct ComicsTabShell: View {
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -120,12 +122,13 @@ struct ComicsTabShell: View {
         .padding(.bottom, max(10, geo.safeAreaInsets.bottom - 6))
     }
 
-    // MARK: Landscape trailing rail
+    // MARK: Trailing rail (regular-width / landscape)
 
     private func rail(_ geo: GeometryProxy) -> some View {
-        VStack(spacing: 10) {
-            railUtilityButton(systemImage: "chevron.left", enabled: router.activeCanGoBack) {
-                router.goBackOnActiveTab()
+        VStack(spacing: 14) {
+            if router.activeCanGoBack {
+                railBackCircle
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
 
             VStack(spacing: 4) {
@@ -133,22 +136,41 @@ struct ComicsTabShell: View {
                     railTabButton(item)
                 }
             }
-
-            Spacer(minLength: 8)
-
-            railUtilityButton(systemImage: "arrow.up", enabled: true) {
-                router.scrollToTopOnActiveTab()
-            }
+            .padding(.vertical, 8)
+            .frame(width: 62)
+            .background { railBackground }
+            .overlay { railBorder }
+            .shadow(color: .black.opacity(0.4), radius: 14, x: -4)
         }
-        .padding(.vertical, 10)
-        .frame(width: 62)
-        .frame(maxHeight: .infinity)
-        .background { railBackground }
-        .overlay { railBorder }
-        .shadow(color: .black.opacity(0.4), radius: 14, x: -4)
-        .padding(.top, geo.safeAreaInsets.top + 8)
-        .padding(.bottom, geo.safeAreaInsets.bottom + 8)
+        .animation(.easeInOut(duration: 0.22), value: router.activeCanGoBack)
+        // The overlay's .trailing alignment already centers the stack
+        // vertically; nudge it a little below center for thumb reach.
+        .offset(y: 30)
         .padding(.trailing, geo.safeAreaInsets.trailing + 10)
+    }
+
+    /// Standalone Back button: its own frosted circle, floating above the
+    /// tab capsule as a separate group. It exists only while the selected
+    /// tab's web view can go back — never shown greyed out.
+    private var railBackCircle: some View {
+        Button {
+            router.goBackOnActiveTab()
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.92))
+                .frame(width: 48, height: 48)
+                .background {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Circle().fill(Color.black.opacity(0.45)))
+                }
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+                .shadow(color: .black.opacity(0.4), radius: 14, x: -4)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back")
     }
 
     private var railBackground: some View {
@@ -191,18 +213,4 @@ struct ComicsTabShell: View {
         }
     }
 
-    private func railUtilityButton(systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
-                .frame(width: 48, height: 48)
-                .background(Circle().fill(Color.white.opacity(0.10)))
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
-    }
 }
