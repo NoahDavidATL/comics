@@ -16,10 +16,13 @@ import UIKit
 ///   oval highlight follows it along the pill, the item under the finger
 ///   lifts/magnifies with a selection haptic tick as the hover changes, and
 ///   releasing commits that tab. Plain taps select exactly as before.
-/// - Sidebar form (regular-width windows, or any landscape window): a
-///   vertical capsule on the trailing edge, vertically centered slightly
-///   below center. Bottom form: a horizontal capsule along the bottom,
-///   which hides while the keyboard is up, like the system bar.
+/// - Sidebar form (the right rail): a vertical capsule on the trailing
+///   edge, vertically centered slightly below center. Bottom form: a
+///   horizontal capsule along the bottom, which hides while the
+///   keyboard is up, like the system bar. Which form appears is Noah's
+///   rule, not a size-class guess: rail for the Duo closed and for
+///   landscape anywhere; bottom bar only for the Duo open in portrait
+///   or an iPhone in portrait (see prefersRail).
 /// - Nothing of the chrome renders while the launch overlay is up
 ///   (gated on AppRouter.launchOverlayVisible); it fades in with the
 ///   overlay's dismissal, in both forms.
@@ -38,7 +41,6 @@ import UIKit
 /// site reserves for it (pill 64 wide + trailing margin).
 struct ComicsTabShell: View {
     @ObservedObject private var router = AppRouter.shared
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var keyboardVisible = false
 
     fileprivate struct TabItem {
@@ -60,13 +62,16 @@ struct ComicsTabShell: View {
 
     var body: some View {
         GeometryReader { geo in
-            // Sidebar form for regular-width windows (the Duo open, iPad)
-            // and for any landscape window (the system's landscape pill);
-            // bottom form for compact portrait (the Duo closed, phones).
-            // This is the rule builds 13–15 shipped with; what changed
-            // since is that the pages now key their insets off the form
-            // the shell REPORTS, and the shell reports what it draws.
-            let sidebarForm = horizontalSizeClass == .regular || geo.size.width > geo.size.height
+            // Which form the chrome takes is Noah's rule (Dec 29, 2026,
+            // 22:40 EST), not a size-class guess: "On Duo closed the
+            // navigation should always be on the right rail never on the
+            // bottom of the screen. The only time the navigation should
+            // be on the bottom of the screen is when Duo is open in
+            // portrait mode or if you're on a regular iPhone that is not
+            // a Duo. In portrait mode." See prefersRail(size:insets:) —
+            // and the pages key their insets off the form the shell
+            // REPORTS, so the report follows this same decision.
+            let sidebarForm = Self.prefersRail(size: geo.size, insets: geo.safeAreaInsets)
             ZStack {
                 TabView(selection: $router.selectedTab) {
                     ForEach(tabs, id: \.tab) { item in
@@ -110,6 +115,34 @@ struct ComicsTabShell: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardVisible = false
         }
+    }
+
+    // MARK: Chrome form decision (Noah's rule, Dec 29 2026 22:40 EST)
+
+    /// Rail vs bottom bar. Duo-closed portrait and iPhone portrait are
+    /// both compact-width portrait windows, so size classes cannot tell
+    /// them apart — the decision uses the two signals the Duo itself
+    /// offers, posture first, geometry as fallback:
+    ///
+    /// - Landscape, any device: rail (unchanged from every prior build).
+    /// - Portrait with a large trailing safe-area inset: rail. On the
+    ///   closed Duo the window sits on one panel and the system reports
+    ///   the dead hinge-side region as a trailing inset (~165px, seen in
+    ///   the item-12 inset work); no iPhone in portrait reports any
+    ///   trailing inset, and the open Duo's spanned window ends at a
+    ///   real screen edge (inset 0).
+    /// - Portrait matching the Duo's single-panel window (412×915pt):
+    ///   rail, as a geometry fallback if the inset is ever not
+    ///   reported. The box (405–420 × 900–930) contains no iPhone
+    ///   portrait size — the nearest, 414×896, fails the height floor.
+    /// - Any other portrait window: bottom bar. That is the Duo open in
+    ///   portrait (834×1112) and every iPhone in portrait.
+    private static func prefersRail(size: CGSize, insets: EdgeInsets) -> Bool {
+        if size.width > size.height { return true }
+        if insets.trailing > 40 { return true }
+        let w = size.width, h = size.height
+        if w >= 405, w <= 420, h >= 900, h <= 930 { return true }
+        return false
     }
 
     // MARK: Chrome reporting (item 12 contract)
