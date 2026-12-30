@@ -454,31 +454,66 @@ final class AppRouter: ObservableObject {
         }
         if tab == .library, libraryWebVisible {
             showNativeLibraryRoot()
+            return
+        }
+        if tab == .explore, exploreWebVisible {
+            showNativeExploreRoot()
         }
     }
 
     /// Open a result from the native search form through the web
     /// hook (__khNativeOpen) in the search scene's web view.
     func openFromNativeSearch(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
-        // Native presenters (Phase 2 series, Phase 3 reader) get
-        // first refusal, exactly as on the Home surface.
-        if let kind = spec["kind"] as? String {
-            if kind == "series", let dir = spec["dir"] as? String,
-               let presenter = nativeSeriesPresenter, presenter(dir) {
-                completion(true)
-                return
-            }
-            if kind == "issue", let path = spec["path"] as? String,
-               let presenter = nativeIssuePresenter, presenter(path) {
-                completion(true)
-                return
-            }
+        // Native presenters get first refusal, exactly as on the
+        // Home surface.
+        if nativeFirstRefusal(spec) {
+            completion(true)
+            return
         }
         guard let opener = searchNativeOpener else {
             completion(false)
             return
         }
         opener(spec, completion)
+    }
+
+    /// First refusal for every native surface: when a registered
+    /// presenter owns the spec's kind (series, issue, event,
+    /// creator, character/topic shelf), it presents and the open
+    /// is handled — the web hook never sees it.
+    func nativeFirstRefusal(_ spec: [String: Any]) -> Bool {
+        guard let kind = spec["kind"] as? String else { return false }
+        switch kind {
+        case "series":
+            if let dir = spec["dir"] as? String,
+               let presenter = nativeSeriesPresenter {
+                return presenter(dir)
+            }
+        case "issue":
+            if let path = spec["path"] as? String,
+               let presenter = nativeIssuePresenter {
+                return presenter(path)
+            }
+        case "event":
+            if let id = spec["id"] as? String,
+               let presenter = nativeEventPresenter {
+                return presenter(id)
+            }
+        case "creator", "creatorAny":
+            if let name = spec["name"] as? String,
+               let presenter = nativeCreatorPresenter {
+                return presenter(name)
+            }
+        case "char", "topic":
+            if let name = spec["name"] as? String,
+               let rx = spec["rx"] as? String,
+               let presenter = nativeShelfPresenter {
+                return presenter(name, rx)
+            }
+        default:
+            break
+        }
+        return false
     }
 
     /// Present the native offline reader for a downloaded issue.
@@ -496,6 +531,10 @@ final class AppRouter: ObservableObject {
             return
         }
         if selectedTab == .library && !libraryWebVisible {
+            activeCanGoBack = false
+            return
+        }
+        if selectedTab == .explore && !exploreWebVisible {
             activeCanGoBack = false
             return
         }
@@ -560,17 +599,9 @@ final class AppRouter: ObservableObject {
     /// presenters (Phase 2 series pages, Phase 3 reader) get first
     /// refusal for the kinds they own.
     func openFromNativeHome(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
-        if let kind = spec["kind"] as? String {
-            if kind == "series", let dir = spec["dir"] as? String,
-               let presenter = nativeSeriesPresenter, presenter(dir) {
-                completion(true)
-                return
-            }
-            if kind == "issue", let path = spec["path"] as? String,
-               let presenter = nativeIssuePresenter, presenter(path) {
-                completion(true)
-                return
-            }
+        if nativeFirstRefusal(spec) {
+            completion(true)
+            return
         }
         guard let opener = homeNativeOpener else {
             completion(false)
@@ -630,17 +661,9 @@ final class AppRouter: ObservableObject {
     /// in the Library tab's web view, with native presenters
     /// getting first refusal exactly as on Home/Search.
     func openFromNativeLibrary(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
-        if let kind = spec["kind"] as? String {
-            if kind == "series", let dir = spec["dir"] as? String,
-               let presenter = nativeSeriesPresenter, presenter(dir) {
-                completion(true)
-                return
-            }
-            if kind == "issue", let path = spec["path"] as? String,
-               let presenter = nativeIssuePresenter, presenter(path) {
-                completion(true)
-                return
-            }
+        if nativeFirstRefusal(spec) {
+            completion(true)
+            return
         }
         guard let opener = libraryNativeOpener else {
             completion(false)
@@ -655,6 +678,66 @@ final class AppRouter: ObservableObject {
         libraryOfflineOpener?(path) ?? false
     }
 
+    // MARK: Native Explore (Phase 5, Dec 30 2026)
+    //
+    // The Explore tab pairs its retained web view (result layer)
+    // with the native Explore surface, the Home/Library pattern.
+
+    /// Whether the Explore tab is showing its web result layer
+    /// (true) or the native Explore surface (false).
+    @Published private(set) var exploreWebVisible = false
+
+    private var exploreNativeOpener: (([String: Any], @escaping (Bool) -> Void) -> Void)?
+    private var exploreOfflineOpener: ((String) -> Bool)?
+    private var exploreRootShower: (() -> Void)?
+
+    func setExploreWebVisible(_ visible: Bool) {
+        if exploreWebVisible != visible {
+            exploreWebVisible = visible
+            refreshActiveCanGoBack()
+        }
+    }
+
+    func registerExploreNativeOpener(_ opener: @escaping ([String: Any], @escaping (Bool) -> Void) -> Void) {
+        exploreNativeOpener = opener
+    }
+
+    func registerExploreOfflineOpener(_ opener: @escaping (String) -> Bool) {
+        exploreOfflineOpener = opener
+    }
+
+    func registerExploreRootShower(_ shower: @escaping () -> Void) {
+        exploreRootShower = shower
+    }
+
+    func showNativeExploreRoot() {
+        if let shower = exploreRootShower {
+            shower()
+        } else {
+            setExploreWebVisible(false)
+        }
+    }
+
+    /// Open a result from the native Explore through the web hook
+    /// in the Explore tab's web view, native presenters first.
+    func openFromNativeExplore(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
+        if nativeFirstRefusal(spec) {
+            completion(true)
+            return
+        }
+        guard let opener = exploreNativeOpener else {
+            completion(false)
+            return
+        }
+        opener(spec, completion)
+    }
+
+    /// Present the native offline reader for a downloaded issue
+    /// from the Explore surface.
+    func openOfflineFromExplore(_ path: String) -> Bool {
+        exploreOfflineOpener?(path) ?? false
+    }
+
     // MARK: Native surface presenters (Phases 2-3)
     //
     // Later phases register first-refusal presenters for series and
@@ -665,6 +748,9 @@ final class AppRouter: ObservableObject {
 
     private var nativeSeriesPresenter: ((String) -> Bool)?
     private var nativeIssuePresenter: ((String) -> Bool)?
+    private var nativeEventPresenter: ((String) -> Bool)?
+    private var nativeCreatorPresenter: ((String) -> Bool)?
+    private var nativeShelfPresenter: ((String, String) -> Bool)?
 
     func registerNativeSeriesPresenter(_ presenter: @escaping (String) -> Bool) {
         nativeSeriesPresenter = presenter
@@ -672,6 +758,18 @@ final class AppRouter: ObservableObject {
 
     func registerNativeIssuePresenter(_ presenter: @escaping (String) -> Bool) {
         nativeIssuePresenter = presenter
+    }
+
+    func registerNativeEventPresenter(_ presenter: @escaping (String) -> Bool) {
+        nativeEventPresenter = presenter
+    }
+
+    func registerNativeCreatorPresenter(_ presenter: @escaping (String) -> Bool) {
+        nativeCreatorPresenter = presenter
+    }
+
+    func registerNativeShelfPresenter(_ presenter: @escaping (String, String) -> Bool) {
+        nativeShelfPresenter = presenter
     }
 
     /// Open a series natively if a presenter is registered.
@@ -682,6 +780,21 @@ final class AppRouter: ObservableObject {
     /// Open an issue natively if a presenter is registered.
     func presentNativeIssue(_ path: String) -> Bool {
         nativeIssuePresenter?(path) ?? false
+    }
+
+    /// Open an event page natively if a presenter is registered.
+    func presentNativeEvent(_ id: String) -> Bool {
+        nativeEventPresenter?(id) ?? false
+    }
+
+    /// Open a creator page natively if a presenter is registered.
+    func presentNativeCreator(_ name: String) -> Bool {
+        nativeCreatorPresenter?(name) ?? false
+    }
+
+    /// Open a character/topic shelf natively if registered.
+    func presentNativeShelf(name: String, rx: String) -> Bool {
+        nativeShelfPresenter?(name, rx) ?? false
     }
 
     // MARK: Modal native surfaces (Phase 2+)
@@ -717,6 +830,54 @@ final class AppRouter: ObservableObject {
         registerNativeIssuePresenter { path in
             KHOnlineReader.present(path: path)
         }
+        registerNativeEventPresenter { [weak self] id in
+            self?.presentEventModal(id) ?? false
+        }
+        registerNativeCreatorPresenter { [weak self] name in
+            self?.presentCreatorModal(name) ?? false
+        }
+        registerNativeShelfPresenter { [weak self] name, rx in
+            self?.presentShelfModal(name: name, rx: rx) ?? false
+        }
+    }
+
+    /// Present the native event page (Phase 5).
+    @discardableResult
+    func presentEventModal(_ id: String) -> Bool {
+        guard let top = khTopViewController() else { return false }
+        var host: UIHostingController<NativeEventRootView>!
+        host = UIHostingController(rootView: NativeEventRootView(id: id) {
+            host.dismiss(animated: true)
+        })
+        host.modalPresentationStyle = .fullScreen
+        top.present(host, animated: true)
+        return true
+    }
+
+    /// Present the native creator/artist page (Phase 5).
+    @discardableResult
+    func presentCreatorModal(_ name: String) -> Bool {
+        guard let top = khTopViewController() else { return false }
+        var host: UIHostingController<NativeCreatorRootView>!
+        host = UIHostingController(rootView: NativeCreatorRootView(name: name) {
+            host.dismiss(animated: true)
+        })
+        host.modalPresentationStyle = .fullScreen
+        top.present(host, animated: true)
+        return true
+    }
+
+    /// Present a character/topic shelf page (Phase 5).
+    @discardableResult
+    func presentShelfModal(name: String, rx: String) -> Bool {
+        guard let top = khTopViewController() else { return false }
+        var host: UIHostingController<NativeShelfRootView>!
+        host = UIHostingController(rootView: NativeShelfRootView(name: name, rx: rx) {
+            host.dismiss(animated: true)
+        })
+        host.modalPresentationStyle = .fullScreen
+        top.present(host, animated: true)
+        return true
     }
 
     /// Present the native series page for a directory. Returns

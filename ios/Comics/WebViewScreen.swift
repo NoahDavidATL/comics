@@ -214,6 +214,8 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 AppRouter.shared.showNativeHomeRoot()
             } else if self.appTab == .library {
                 AppRouter.shared.showNativeLibraryRoot()
+            } else if self.appTab == .explore {
+                AppRouter.shared.showNativeExploreRoot()
             }
         }, scrollToTop: { [weak self] in
             self?.scrollWebViewToTop()
@@ -259,6 +261,27 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 }
             }
             AppRouter.shared.registerLibraryOfflineOpener { [weak self] path in
+                self?.openOfflineComic(path: path) ?? false
+            }
+        }
+        if appTab == .explore {
+            // Native Explore (Phase 5): opens that have no native
+            // surface arrive as __khNativeOpen specs for this web
+            // view — the Explore tab's result layer.
+            AppRouter.shared.registerExploreNativeOpener { [weak self] spec, done in
+                guard let self else { done(false); return }
+                guard let data = try? JSONSerialization.data(withJSONObject: spec),
+                      let json = String(data: data, encoding: .utf8) else {
+                    done(false)
+                    return
+                }
+                self.webView.evaluateJavaScript("window.__khNativeOpen ? window.__khNativeOpen(\(json)) : false") { result, _ in
+                    let ok = (result as? NSNumber)?.boolValue ?? false
+                    if ok { AppRouter.shared.setExploreWebVisible(true) }
+                    done(ok)
+                }
+            }
+            AppRouter.shared.registerExploreOfflineOpener { [weak self] path in
                 self?.openOfflineComic(path: path) ?? false
             }
         }

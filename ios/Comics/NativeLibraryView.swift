@@ -120,26 +120,122 @@ private struct LibrarySeriesRowView: View {
 
 private struct LibraryAZView: View {
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
         if !store.coreLoaded {
             ProgressView().tint(.white.opacity(0.75))
         } else {
             let sections = khAZSections(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) })
-            List {
-                ForEach(sections, id: \.letter) { section in
-                    Section {
-                        ForEach(section.rows, id: \.d) { lite in
-                            LibrarySeriesRowView(lite: lite)
-                        }
-                    } header: {
-                        Text(section.letter)
-                    }
-                    .sectionIndexTitle(section.letter)
+            // A section index is a UITableView affordance —
+            // SwiftUI's List has no API for one — so the A–Z view
+            // is a genuine UITableView (the standard component for
+            // an indexed list) hosted in the SwiftUI hierarchy.
+            KHIndexedSeriesList(sections: sections) { dir in
+                if !router.presentNativeSeries(dir) {
+                    router.openFromNativeLibrary(["kind": "series", "dir": dir]) { _ in }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+            .ignoresSafeArea(edges: .bottom)
+        }
+    }
+}
+
+/// UITableView with a section index (the standard indexed-list
+/// component), fed with A–Z sections of series. Rows use
+/// UIListContentConfiguration — the system's standard cell
+/// content — with cover thumbnails from the shared image loader.
+private struct KHIndexedSeriesList: UIViewRepresentable {
+    let sections: [KHAZSection]
+    let onSelect: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(sections: sections, onSelect: onSelect)
+    }
+
+    func makeUIView(context: Context) -> UITableView {
+        let table = UITableView(frame: .zero, style: .plain)
+        table.backgroundColor = UIColor(red: 11 / 255, green: 11 / 255, blue: 15 / 255, alpha: 1)
+        table.sectionIndexColor = .white
+        table.sectionIndexBackgroundColor = .clear
+        table.separatorColor = UIColor.white.withAlphaComponent(0.12)
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "series")
+        context.coordinator.table = table
+        return table
+    }
+
+    func updateUIView(_ table: UITableView, context: Context) {
+        if context.coordinator.sections.map({ $0.letter }) != sections.map({ $0.letter })
+            || context.coordinator.sections.map({ $0.rows.count }) != sections.map({ $0.rows.count }) {
+            context.coordinator.sections = sections
+            table.reloadData()
+        }
+    }
+
+    final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
+        var sections: [KHAZSection]
+        let onSelect: (String) -> Void
+        weak var table: UITableView?
+        private var images: [String: UIImage] = [:]
+
+        init(sections: [KHAZSection], onSelect: @escaping (String) -> Void) {
+            self.sections = sections
+            self.onSelect = onSelect
+        }
+
+        func numberOfSections(in tableView: UITableView) -> Int { sections.count }
+
+        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+            sections[section].rows.count
+        }
+
+        func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+            sections[section].letter
+        }
+
+        func sectionIndexTitles(for tableView: UITableView) -> [String]? {
+            sections.map { $0.letter }
+        }
+
+        func tableView(_ tableView: UITableView, sectionForSectionIndexTitle title: String, at index: Int) -> Int {
+            index
+        }
+
+        func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+            let cell = tableView.dequeueReusableCell(withIdentifier: "series", for: indexPath)
+            let lite = sections[indexPath.section].rows[indexPath.row]
+            var config = UIListContentConfiguration.subtitleCell()
+            config.text = lite.n
+            config.secondaryText = lite.p + " · " + khCountText(lite)
+            config.textProperties.color = .white
+            config.secondaryTextProperties.color = UIColor.white.withAlphaComponent(0.6)
+            config.imageProperties.maximumSize = CGSize(width: 44, height: 66)
+            config.imageProperties.cornerRadius = 5
+            if let img = images[lite.d] {
+                config.image = img
+            } else if let url = NativeSearchStore.shared.cardCoverURL(k: lite.k, v: lite.v) {
+                let dir = lite.d
+                KHImageLoader.shared.load(url) { [weak self] img in
+                    guard let self, let img else { return }
+                    self.images[dir] = img
+                    if let table = self.table,
+                       let visible = table.indexPathsForVisibleRows,
+                       visible.contains(indexPath) {
+                        table.reloadRows(at: [indexPath], with: .none)
+                    }
+                }
+            }
+            cell.contentConfiguration = config
+            cell.backgroundColor = .clear
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        }
+
+        func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+            tableView.deselectRow(at: indexPath, animated: true)
+            onSelect(sections[indexPath.section].rows[indexPath.row].d)
         }
     }
 }

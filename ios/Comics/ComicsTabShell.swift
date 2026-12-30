@@ -118,6 +118,10 @@ struct ComicsTabShell: View {
                     // Phase 4 (Dec 30 2026): same pattern for the
                     // Library tab's native root.
                     LibraryTabRootView()
+                } else if tab == .explore {
+                    // Phase 5 (Dec 30 2026): same pattern for the
+                    // Explore tab's native root.
+                    ExploreTabRootView()
                 } else {
                     ComicsWebView(tab: tab)
                         .ignoresSafeArea()

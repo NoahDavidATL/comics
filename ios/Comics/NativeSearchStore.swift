@@ -109,6 +109,14 @@ struct KHLocation {
     var rx: String
 }
 
+/// One variant-cover entry from variant-artists.json: the library
+/// issue it belongs to (path relative to the comics root) and the
+/// variant's cover image URL.
+struct KHVariantIssue {
+    var relPath: String
+    var img: String
+}
+
 struct KHIIXEntry {
     var d: String
     var y: Int
@@ -165,6 +173,9 @@ final class NativeSearchStore: ObservableObject {
     /// Upcoming-release follows, from the /api/reads prefs payload
     /// (the same document the web's Following tab reads).
     @Published private(set) var follows: [KHPrefFollow] = []
+    /// Variant-cover artists (variant-artists.json): artist name ->
+    /// their variant issues (library-relative path + cover image).
+    private(set) var variantArtists: [String: [KHVariantIssue]] = [:]
     /// The xl cover versions from /api/covers (hero art source).
     private(set) var coversXL: [String: String] = [:]
 
@@ -260,6 +271,7 @@ final class NativeSearchStore: ObservableObject {
             group.addTask { await self.loadReads() }
             group.addTask { await self.loadLast() }
             group.addTask { await self.loadRatings() }
+            group.addTask { await self.loadVariantArtists() }
         }
     }
 
@@ -426,6 +438,26 @@ final class NativeSearchStore: ObservableObject {
             }
             charImages = imgs
         }
+        bump()
+    }
+
+    /// variant-artists.json: { artists: { name: { issues:
+    /// [[relPath, flag, imgURL, [altPaths]], ...] } } } — the
+    /// per-artist variant cover data behind the artist pages.
+    private func loadVariantArtists() async {
+        guard let data = await fetchVersioned("variant-artists.json"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        var out: [String: [KHVariantIssue]] = [:]
+        for (name, raw) in khJDict(obj["artists"]) {
+            let issues = khJArr(khJDict(raw)["issues"]).compactMap { entry -> KHVariantIssue? in
+                let parts = khJArr(entry)
+                guard let rel = khJStr(parts.count > 0 ? parts[0] : nil),
+                      let img = khJStr(parts.count > 2 ? parts[2] : nil) else { return nil }
+                return KHVariantIssue(relPath: rel, img: img)
+            }
+            if !issues.isEmpty { out[name] = issues }
+        }
+        variantArtists = out
         bump()
     }
 
