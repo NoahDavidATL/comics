@@ -146,10 +146,17 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             pendingOfflineComicPath = path
             load(ComicsSite.home)
         } else if let route = launchRoute, let url = initialURL(for: route) {
-            if case .relativeURL(let rel) = route, rel == AppNavigationRouter.ShortcutType.search.relativePath {
-                beginSearchKeyboardFocus()
+            if appTab == .search, case .relativeURL(let rel) = route, rel == AppNavigationRouter.ShortcutType.search.relativePath {
+                // Search Quick Action cold launch: the native search
+                // root is already this tab's root — just load Home in
+                // the (hidden) result layer.
+                load(startURL)
+            } else {
+                if case .relativeURL(let rel) = route, rel == AppNavigationRouter.ShortcutType.search.relativePath {
+                    beginSearchKeyboardFocus()
+                }
+                load(url)
             }
-            load(url)
         } else {
             load(startURL)
         }
@@ -175,15 +182,42 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 AppRouter.shared.updateScrolledDown(down, for: self.appTab)
             }
         }
-        AppRouter.shared.registerChrome(tab: appTab, canGoBack: webView.canGoBack, goBack: { [weak self] in
-            self?.webView.goBack()
-        }, scrollToTop: { [weak self] in
-            self?.scrollWebViewToTop()
-        })
         if appTab == .search {
-            AppRouter.shared.registerSearchReopener { [weak self] in
-                self?.ensureSearchUIOpen()
+            // Back chain for the Search tab's web layer: web history
+            // first, then pop back to the native search root.
+            AppRouter.shared.registerChrome(tab: appTab, canGoBack: webView.canGoBack, goBack: { [weak self] in
+                guard let self else { return }
+                if self.webView.canGoBack {
+                    self.webView.goBack()
+                } else {
+                    AppRouter.shared.showNativeSearchRoot()
+                }
+            }, scrollToTop: { [weak self] in
+                self?.scrollWebViewToTop()
+            })
+            // Native Search: result taps from the native search screen
+            // arrive as __khNativeOpen specs for this web view, and
+            // downloaded issues open in the native reader.
+            AppRouter.shared.registerSearchNativeOpener { [weak self] spec, done in
+                guard let self else { done(false); return }
+                guard let data = try? JSONSerialization.data(withJSONObject: spec),
+                      let json = String(data: data, encoding: .utf8) else {
+                    done(false)
+                    return
+                }
+                self.webView.evaluateJavaScript("window.__khNativeOpen ? window.__khNativeOpen(\(json)) : false") { result, _ in
+                    done((result as? NSNumber)?.boolValue ?? false)
+                }
             }
+            AppRouter.shared.registerSearchOfflineOpener { [weak self] path in
+                self?.openOfflineComic(path: path) ?? false
+            }
+        } else {
+            AppRouter.shared.registerChrome(tab: appTab, canGoBack: webView.canGoBack, goBack: { [weak self] in
+                self?.webView.goBack()
+            }, scrollToTop: { [weak self] in
+                self?.scrollWebViewToTop()
+            })
         }
     }
 
@@ -212,12 +246,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         case .home:
             return ComicsSite.home
         case .search:
-            // An explicit section parameter, not the #search fragment: the site
-            // consumes the fragment with history.replaceState in several boot
-            // paths, which could leave this tab on the wrong section. The site
-            // honors ?khsection=search at boot and strips it from the URL.
-            // (The Search Quick Action keeps using home#search, as before.)
-            return siteURL("home?khsection=search") ?? ComicsSite.home
+            // Native Search (Dec 29 2026): the tab's root is the native
+            // search screen; this web view is its result layer, so it
+            // just loads Home — no khsection=search sheet boot. (The
+            // Search Quick Action lands on the native root directly.)
+            return ComicsSite.home
         case .explore:
             return siteURL("explore") ?? ComicsSite.home
         case .library:
@@ -251,16 +284,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         super.viewDidAppear(animated)
         BackgroundDownloadManager.shared.refreshCookies()
         AppNavigationRouter.shared.flushPending()
-        // The Search tab brings up the search field (and keyboard) the first time it appears.
-        if appTab == .search && !didAutoFocusSearch {
-            didAutoFocusSearch = true
-            beginSearchKeyboardFocus()
-        } else if appTab == .search {
-            // Coming back to the Search tab: if the search UI was closed while
-            // this tab was away, open it again (the site's own hash handler
-            // does the opening; the focus poller then raises the keyboard).
-            ensureSearchUIOpen()
-        }
+        // The Search tab's root is the native search screen, which
+        // focuses its own field; the web view underneath needs no
+        // focus management (CB-131's web-sheet machinery is retired
+        // for this tab).
         if let path = pendingOfflineComicPath {
             pendingOfflineComicPath = nil
             openOfflineComic(path: path)
@@ -387,6 +414,12 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         switch route {
         case .relativeURL(let rel):
             if rel == AppNavigationRouter.ShortcutType.search.relativePath {
+                if appTab == .search {
+                    // Search Quick Action: the native search root is
+                    // the destination — pop the web layer back to it.
+                    AppRouter.shared.showNativeSearchRoot()
+                    return
+                }
                 beginSearchKeyboardFocus()
             } else {
                 cancelSearchKeyboardFocus()

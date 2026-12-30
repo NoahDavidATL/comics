@@ -32,7 +32,7 @@ final class AppRouter: ObservableObject {
 
     @Published var selectedTab: AppTab {
         didSet {
-            activeCanGoBack = canGoBackByTab[selectedTab] ?? false
+            refreshActiveCanGoBack()
             activeScrolledDown = scrolledDownByTab[selectedTab] ?? false
         }
     }
@@ -192,7 +192,7 @@ final class AppRouter: ObservableObject {
     /// A tab's web view reports its canGoBack whenever it changes.
     func updateCanGoBack(_ value: Bool, for tab: AppTab) {
         canGoBackByTab[tab] = value
-        if tab == selectedTab { activeCanGoBack = value }
+        if tab == selectedTab { refreshActiveCanGoBack() }
     }
 
     /// A tab's web view reports whether it is scrolled well down whenever
@@ -231,6 +231,12 @@ final class AppRouter: ObservableObject {
     /// tapping it did nothing, stranding him out of Search.
     func searchSheetDismissed(from tab: AppTab) {
         guard tab == .search, selectedTab == .search else { return }
+        // Native Search: a dismissal inside the Search tab's web layer
+        // pops back to the native search root instead of leaving the tab.
+        if searchWebVisible {
+            showNativeSearchRoot()
+            return
+        }
         selectedTab = .home
     }
 
@@ -240,5 +246,63 @@ final class AppRouter: ObservableObject {
     func reopenSearchOnActiveTab() {
         guard selectedTab == .search else { return }
         searchReopener?()
+    }
+
+    // MARK: Native Search (Search tab root)
+    //
+    // The Search tab's root is a native SwiftUI search screen; its web
+    // view becomes a layer shown when a result opens. searchWebVisible
+    // drives the layer and the Back affordance: while the layer is up,
+    // Back is live even when the web view itself cannot go back (Back
+    // then pops back to the native search root).
+    @Published private(set) var searchWebVisible = false
+    private var searchNativeOpener: (([String: Any], @escaping (Bool) -> Void) -> Void)?
+    private var searchOfflineOpener: ((String) -> Bool)?
+    private var searchRootShower: (() -> Void)?
+
+    func setSearchWebVisible(_ visible: Bool) {
+        if searchWebVisible != visible { searchWebVisible = visible }
+        refreshActiveCanGoBack()
+    }
+
+    func registerSearchNativeOpener(_ opener: @escaping ([String: Any], @escaping (Bool) -> Void) -> Void) {
+        searchNativeOpener = opener
+    }
+
+    func registerSearchOfflineOpener(_ opener: @escaping (String) -> Bool) {
+        searchOfflineOpener = opener
+    }
+
+    func registerSearchRootShower(_ shower: @escaping () -> Void) {
+        searchRootShower = shower
+    }
+
+    func showNativeSearchRoot() {
+        if let shower = searchRootShower {
+            shower()
+        } else {
+            setSearchWebVisible(false)
+        }
+    }
+
+    /// Open a result from the native search screen through the web
+    /// hook (__khNativeOpen) in the Search tab's web view.
+    func openFromNativeSearch(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
+        guard let opener = searchNativeOpener else {
+            completion(false)
+            return
+        }
+        opener(spec, completion)
+    }
+
+    /// Present the native offline reader for a downloaded issue.
+    /// Returns false when no presenter is registered.
+    func openOfflineFromSearch(_ path: String) -> Bool {
+        searchOfflineOpener?(path) ?? false
+    }
+
+    private func refreshActiveCanGoBack() {
+        activeCanGoBack = (canGoBackByTab[selectedTab] ?? false)
+            || (selectedTab == .search && searchWebVisible)
     }
 }

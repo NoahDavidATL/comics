@@ -1,0 +1,602 @@
+import Compression
+import Foundation
+import UIKit
+import WebKit
+
+// MARK: - Data models (the web search's data layer, mirrored)
+//
+// The native Search tab is backed by the SAME data the web search sheet
+// uses (Noah, Dec 29 2026): /api/discover (+/issues), /api/covers,
+// /api/orders, /api/reads, and the versioned statics issues.json,
+// years.json, r10-events.json, pitches.js (KH_DATA), r9-data.js (KH_R9).
+// Field letters match the payloads (and home.js) exactly.
+
+let khComicsRoot = "/Documents/Fun & Games/Comics/"
+let khSiteOrigin = "https://comics--noah.kody.run"
+
+/// fullPath(p): absolute paths pass through; relative ones root at the
+/// comics folder.
+func khFullPath(_ p: String) -> String {
+    if p.isEmpty { return p }
+    return p.hasPrefix("/") ? p : khComicsRoot + p
+}
+
+// Loose JSON accessors (the web code is dynamically typed; payloads mix
+// numbers, strings and missing keys freely).
+func khJStr(_ v: Any?) -> String? {
+    if let s = v as? String { return s }
+    if let n = v as? NSNumber { return n.stringValue }
+    return nil
+}
+func khJInt(_ v: Any?) -> Int? {
+    if let n = v as? NSNumber { return n.intValue }
+    if let s = v as? String { return Int(s) }
+    return nil
+}
+func khJBool(_ v: Any?) -> Bool {
+    if let n = v as? NSNumber { return n.boolValue }
+    return false
+}
+func khJArr(_ v: Any?) -> [Any] { v as? [Any] ?? [] }
+func khJDict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
+
+struct KHSeriesRow {
+    var d: String          // absolute series directory
+    var n: String          // display name (normalized like useCore)
+    var p: String          // publisher
+    var c: Int             // owned count
+    var k: String          // cover hash key
+    var v: String?         // cover version
+    var lg: Bool           // has a large cover
+    var f: String?         // first book path
+    var m: Bool            // magazine
+    var one: Bool          // has a #1
+    var ni: Int?
+    var nb: Int?
+    var dup: Bool
+}
+
+struct KHIssueMeta {
+    var date: String?      // issues.json "d"
+    var w: String?         // writers
+    var a: String?         // artists
+    var cover: String?     // cover artists ("c")
+    var fieldCount: Int = 0
+}
+
+struct KHEventPart {
+    var key: String        // o[i][0]
+    var label: String      // o[i][1]
+    var volYear: Int       // o[i][2]
+    var issue: String      // o[i][3]
+    var kind: String       // o[i][4] — "c" core / "t" tie-in
+    var year: Int          // o[i][5]
+    var explicit: String?  // o[i][6] — explicit rel path when present
+}
+
+struct KHEvent {
+    var id: String
+    var n: String
+    var sn: String?
+    var y: [Int]
+    var b: [String]
+    var o: [KHEventPart]
+    var app: String?
+    var pub: String
+}
+
+struct KHOrderGroup {
+    var n: String
+    var p: [String]
+    var of: Int?
+}
+
+struct KHPitchRef {
+    var id: String
+    var dir: String?
+}
+
+struct KHNamedRx {
+    var name: String
+    var rx: String
+}
+
+struct KHLocation {
+    var id: String
+    var n: String
+    var g: String
+    var rx: String
+}
+
+struct KHIIXEntry {
+    var d: String
+    var y: Int
+    var n: [String: String]   // issue number -> filename
+}
+
+// MARK: - Store
+
+/// Owns the search data layer: fetches with the app's session cookies,
+/// keeps the parsed datasets in memory, and bumps `generation` as data
+/// lands so the view can re-run the current query (the web sheet's
+/// runSoon pattern).
+final class NativeSearchStore: ObservableObject {
+    static let shared = NativeSearchStore()
+
+    @Published private(set) var generation = 0
+    @Published private(set) var coreLoaded = false
+    @Published private(set) var loadFailed = false
+    @Published private(set) var recents: [String] = []
+
+    private(set) var series: [KHSeriesRow] = []
+    private(set) var byDir: [String: KHSeriesRow] = [:]
+    private(set) var covers: [String: String] = [:]
+    private(set) var large: [String: String] = [:]
+    private(set) var iixRaw: [String: [String]]? = nil
+    private(set) var iss: [String: KHIssueMeta]? = nil
+    private(set) var yrs: [String: [String: (a: String, z: String)]]? = nil
+    private(set) var events: [KHEvent] = []
+    private(set) var orders: [KHOrderGroup] = []
+    private(set) var kdPitches: [KHPitchRef] = []
+    private(set) var kdEvents: [KHNamedRx] = []
+    private(set) var kdChars: [KHNamedRx] = []
+    private(set) var kdCreators: [(name: String, ids: [String])] = []
+    private(set) var r9New: [KHNamedRx] = []
+    private(set) var r9Locations: [KHLocation] = []
+    private(set) var readsDone: Set<String> = []
+    private(set) var charImages: [String: String] = [:]
+
+    private var started = false
+    private var assetVersion: String? = nil
+    private var cookieHeader: String? = nil
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 60
+        return URLSession(configuration: cfg)
+    }()
+
+    private init() {
+        recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
+    }
+
+    // MARK: Recents (native-only; web recents in localStorage do not
+    // migrate — v1 decision, Noah Dec 29 2026)
+
+    func addRecent(_ raw: String) {
+        let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return }
+        var list = recents.filter { $0.lowercased() != q.lowercased() }
+        list.insert(q, at: 0)
+        recents = Array(list.prefix(5))
+        UserDefaults.standard.set(recents, forKey: "kh.nativeSearchRecents")
+    }
+
+    // MARK: Loading
+
+    func start() {
+        if started { return }
+        started = true
+        loadRecentsFromDefaults()
+        Task { await loadAll() }
+    }
+
+    func retry() {
+        loadFailed = false
+        started = true
+        Task { await loadAll() }
+    }
+
+    private func loadRecentsFromDefaults() {
+        recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
+    }
+
+    private func bump() {
+        DispatchQueue.main.async { [weak self] in
+            self?.generation += 1
+        }
+    }
+
+    private func loadAll() async {
+        await refreshCookies()
+        // The version prefix comes from the /home HTML, like the web app.
+        if let html = await fetchText(khSiteOrigin + "/home"),
+           let m = KHRegexes.shared.groups(#"/v/([A-Za-z0-9_-]+)/"#, html),
+           let ver = m[1] {
+            assetVersion = ver
+        }
+        // Core datasets: discover + covers.
+        async let discoverData = fetchData(khSiteOrigin + "/api/discover")
+        async let coversData = fetchData(khSiteOrigin + "/api/covers")
+        let dData = await discoverData
+        let cData = await coversData
+        var ok = false
+        if let dData, let obj = parseJSON(dData) as? [String: Any] {
+            applyDiscover(obj)
+            ok = true
+        }
+        if let cData, let obj = parseJSON(cData) as? [String: Any] {
+            applyCovers(obj)
+        }
+        await MainActor.run {
+            self.coreLoaded = ok
+            self.loadFailed = !ok
+            self.generation += 1
+        }
+        if !ok { return }
+        // Secondary datasets land in parallel; each bumps the generation
+        // so an open search re-runs as its sections become available.
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.loadIssuesDirs() }
+            group.addTask { await self.loadOrders() }
+            group.addTask { await self.loadIssuesJSON() }
+            group.addTask { await self.loadYears() }
+            group.addTask { await self.loadEvents() }
+            group.addTask { await self.loadPitches() }
+            group.addTask { await self.loadR9() }
+            group.addTask { await self.loadReads() }
+        }
+    }
+
+    private func loadIssuesDirs() async {
+        guard let data = await fetchData(khSiteOrigin + "/api/discover/issues"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        var map: [String: [String]] = [:]
+        for (k, v) in khJDict(obj["dirs"]) {
+            map[k] = khJArr(v).compactMap { khJStr($0) }
+        }
+        iixRaw = map
+        bump()
+    }
+
+    private func loadOrders() async {
+        guard let data = await fetchData(khSiteOrigin + "/api/orders"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        orders = khJArr(obj["groups"]).map { raw in
+            let g = khJDict(raw)
+            return KHOrderGroup(n: khJStr(g["n"]) ?? "",
+                                p: khJArr(g["p"]).compactMap { khJStr($0) },
+                                of: khJInt(g["of"]))
+        }
+        bump()
+    }
+
+    private func loadIssuesJSON() async {
+        guard let data = await fetchVersioned("issues.json"), let text = gunzipToString(data),
+              let obj = parseJSON(text) as? [String: Any] else { return }
+        var map: [String: KHIssueMeta] = [:]
+        for (k, v) in obj {
+            let e = khJDict(v)
+            map[k] = KHIssueMeta(date: khJStr(e["d"]), w: khJStr(e["w"]), a: khJStr(e["a"]),
+                                 cover: khJStr(e["c"]), fieldCount: e.count)
+        }
+        iss = map
+        bump()
+    }
+
+    private func loadYears() async {
+        guard let data = await fetchVersioned("years.json"), let text = gunzipToString(data),
+              let obj = parseJSON(text) as? [String: Any] else { return }
+        var map: [String: [String: (a: String, z: String)]] = [:]
+        for (dir, v) in obj {
+            let ymap = khJDict(khJDict(v)["y"])
+            var inner: [String: (a: String, z: String)] = [:]
+            for (year, rawEntry) in ymap {
+                let entry = khJArr(rawEntry)
+                inner[year] = (a: khJStr(entry.count > 0 ? entry[0] : nil) ?? "",
+                               z: khJStr(entry.count > 1 ? entry[1] : nil) ?? "")
+            }
+            map[dir] = inner
+        }
+        yrs = map
+        bump()
+    }
+
+    private func loadEvents() async {
+        guard let data = await fetchVersioned("r10-events.json"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        let filePub = khJStr(obj["pub"])
+        events = khJArr(obj["E"]).map { raw in
+            let e = khJDict(raw)
+            let parts = khJArr(e["o"]).map { praw -> KHEventPart in
+                let p = khJArr(praw)
+                return KHEventPart(key: khJStr(p.count > 0 ? p[0] : nil) ?? "",
+                                   label: khJStr(p.count > 1 ? p[1] : nil) ?? "",
+                                   volYear: khJInt(p.count > 2 ? p[2] : nil) ?? 0,
+                                   issue: khJStr(p.count > 3 ? p[3] : nil) ?? "",
+                                   kind: khJStr(p.count > 4 ? p[4] : nil) ?? "",
+                                   year: khJInt(p.count > 5 ? p[5] : nil) ?? 0,
+                                   explicit: p.count > 6 ? khJStr(p[6]) : nil)
+            }
+            return KHEvent(id: khJStr(e["id"]) ?? "",
+                           n: khJStr(e["n"]) ?? "",
+                           sn: khJStr(e["sn"]),
+                           y: khJArr(e["y"]).compactMap { khJInt($0) },
+                           b: khJArr(e["b"]).compactMap { khJStr($0) },
+                           o: parts,
+                           app: khJStr(e["app"]),
+                           pub: khJStr(e["pub"]) ?? filePub ?? "Marvel")
+        }
+        bump()
+    }
+
+    private func loadPitches() async {
+        guard let data = await fetchVersioned("pitches.js"),
+              let text = String(data: data, encoding: .utf8),
+              let obj = extractJSObject(text) else { return }
+        kdPitches = khJArr(obj["pitches"]).map { raw in
+            let p = khJDict(raw)
+            return KHPitchRef(id: khJStr(p["id"]) ?? "", dir: khJStr(p["dir"]))
+        }
+        kdEvents = khJArr(obj["events"]).compactMap { raw -> KHNamedRx? in
+            let pair = khJArr(raw)
+            guard let name = khJStr(pair.count > 0 ? pair[0] : nil),
+                  let rx = khJStr(pair.count > 1 ? pair[1] : nil) else { return nil }
+            return KHNamedRx(name: name, rx: rx)
+        }
+        kdChars = khJArr(obj["chars"]).compactMap { raw -> KHNamedRx? in
+            let pair = khJArr(raw)
+            guard let name = khJStr(pair.count > 0 ? pair[0] : nil),
+                  let rx = khJStr(pair.count > 1 ? pair[1] : nil) else { return nil }
+            return KHNamedRx(name: name, rx: rx)
+        }
+        kdCreators = khJArr(obj["creators"]).compactMap { raw -> (name: String, ids: [String])? in
+            let pair = khJArr(raw)
+            guard let name = khJStr(pair.count > 0 ? pair[0] : nil) else { return nil }
+            let ids = khJArr(pair.count > 1 ? pair[1] : nil).compactMap { khJStr($0) }
+            return (name: name, ids: ids)
+        }
+        bump()
+    }
+
+    private func loadR9() async {
+        guard let data = await fetchVersioned("r9-data.js"),
+              let text = String(data: data, encoding: .utf8),
+              let obj = extractJSObject(text) else { return }
+        r9New = khJArr(obj["NEW"]).compactMap { raw -> KHNamedRx? in
+            let pair = khJArr(raw)
+            guard let name = khJStr(pair.count > 0 ? pair[0] : nil),
+                  let rx = khJStr(pair.count > 1 ? pair[1] : nil) else { return nil }
+            return KHNamedRx(name: name, rx: rx)
+        }
+        r9Locations = khJArr(obj["L"]).compactMap { raw -> KHLocation? in
+            let l = khJDict(raw)
+            guard let id = khJStr(l["id"]), let rx = khJStr(l["rx"]) else { return nil }
+            return KHLocation(id: id, n: khJStr(l["n"]) ?? "", g: khJStr(l["g"]) ?? "", rx: rx)
+        }
+        if let c = obj["C"] as? [String: Any] {
+            var imgs: [String: String] = [:]
+            for (k, v) in c {
+                if let url = khJDict(v)["img"] as? String { imgs[k] = url }
+            }
+            charImages = imgs
+        }
+        bump()
+    }
+
+    private func loadReads() async {
+        guard let data = await fetchData(khSiteOrigin + "/api/reads"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        var done: Set<String> = []
+        for (path, v) in khJDict(obj["books"]) {
+            let arr = khJArr(v)
+            if arr.count > 2 {
+                let flag = arr[2]
+                if let n = flag as? NSNumber, n.boolValue { done.insert(path) }
+            }
+        }
+        readsDone = done
+        bump()
+    }
+
+    // MARK: Payload application
+
+    /// useCore(): the all-caps name fix, then dispName on every name;
+    /// S.series drops dup rows, S.byDir keeps them.
+    private func applyDiscover(_ obj: [String: Any]) {
+        var all: [KHSeriesRow] = khJArr(obj["series"]).map { raw in
+            let s = khJDict(raw)
+            return KHSeriesRow(d: khJStr(s["d"]) ?? "",
+                               n: khJStr(s["n"]) ?? "",
+                               p: khJStr(s["p"]) ?? "",
+                               c: khJInt(s["c"]) ?? 0,
+                               k: khJStr(s["k"]) ?? "",
+                               v: khJStr(s["v"]),
+                               lg: khJBool(s["lg"]),
+                               f: khJStr(s["f"]),
+                               m: khJBool(s["m"]),
+                               one: khJBool(s["one"]),
+                               ni: khJInt(s["ni"]),
+                               nb: khJInt(s["nb"]),
+                               dup: khJBool(s["dup"]))
+        }
+        let rx = KHRegexes.shared
+        for i in all.indices {
+            let n = all[i].n
+            if rx.test(#"[A-Z]{4}"#, n, caseInsensitive: false) && n == n.uppercased() {
+                let lowered = n.lowercased()
+                all[i].n = khTc(rx.replace(lowered, #"(^|[\s(:\-\/])([a-z])"#, caseInsensitive: false) { _, g in
+                    (g[1] ?? "") + (g[2] ?? "").uppercased()
+                })
+            }
+        }
+        for i in all.indices { all[i].n = khDispName(all[i].n) }
+        var byDirMap: [String: KHSeriesRow] = [:]
+        for s in all where byDirMap[s.d] == nil { byDirMap[s.d] = s }
+        byDir = byDirMap
+        series = all.filter { !$0.dup }
+    }
+
+    private func applyCovers(_ obj: [String: Any]) {
+        var cov: [String: String] = [:]
+        for (k, v) in khJDict(obj["covers"]) { if let s = khJStr(v) { cov[k] = s } }
+        covers = cov
+        var lg: [String: String] = [:]
+        for (k, v) in khJDict(obj["large"]) { if let s = khJStr(v) { lg[k] = s } }
+        large = lg
+    }
+
+    // MARK: Networking
+
+    /// Cookie precedent: BackgroundDownloadManager.refreshCookies() —
+    /// read the default WKWebView store and send matching cookies by hand.
+    private func refreshCookies() async {
+        let all: [HTTPCookie] = await withCheckedContinuation { cont in
+            DispatchQueue.main.async {
+                WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cont.resume(returning: $0) }
+            }
+        }
+        guard let host = URL(string: khSiteOrigin)?.host else { return }
+        let mine = all.filter { host == $0.domain || host.hasSuffix("." + $0.domain) || $0.domain.hasSuffix(host) }
+        if !mine.isEmpty {
+            cookieHeader = mine.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        }
+    }
+
+    private func makeRequest(_ urlString: String, staticAsset: Bool = false) -> URLRequest? {
+        guard let url = URL(string: urlString) else { return nil }
+        var req = URLRequest(url: url)
+        if staticAsset {
+            // The versioned statics 404 without a browser-like UA.
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+                         forHTTPHeaderField: "User-Agent")
+        }
+        if let cookieHeader { req.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        req.setValue(khSiteOrigin + "/", forHTTPHeaderField: "Referer")
+        return req
+    }
+
+    private func fetchData(_ urlString: String, staticAsset: Bool = false) async -> Data? {
+        guard let req = makeRequest(urlString, staticAsset: staticAsset) else { return nil }
+        do {
+            let (data, resp) = try await session.data(for: req)
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 { return nil }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    private func fetchText(_ urlString: String) async -> String? {
+        guard let data = await fetchData(urlString, staticAsset: true) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func fetchVersioned(_ name: String) async -> Data? {
+        if let ver = assetVersion {
+            return await fetchData(khSiteOrigin + "/v/" + ver + "/" + name, staticAsset: true)
+        }
+        return await fetchData(khSiteOrigin + "/" + name, staticAsset: true)
+    }
+
+    private func parseJSON(_ data: Data) -> Any? {
+        try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+    }
+
+    private func parseJSON(_ text: String) -> Any? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return parseJSON(data)
+    }
+
+    /// window.KH_DATA = {...} / window.KH_R9 = {...}: first '{' to last '}'.
+    private func extractJSObject(_ text: String) -> [String: Any]? {
+        guard let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}") else { return nil }
+        return parseJSON(String(text[first...last])) as? [String: Any]
+    }
+
+    // MARK: Cover URLs (cover / cardCover / coverCard / savedCoverOf)
+
+    /// cardCover(k, v): /api/cover?k=&v= — the large version when large[k].
+    func cardCoverURL(k: String, v: String?) -> String? {
+        if k.isEmpty { return nil }
+        if let lgv = large[k] {
+            return khSiteOrigin + "/api/cover?k=" + k + "&v=" + lgv + "&s=lg"
+        }
+        guard let v else { return nil }
+        return khSiteOrigin + "/api/cover?k=" + k + "&v=" + v
+    }
+
+    /// cover(path) without the big flag: covers[shortHash] only.
+    func coverURL(path: String) -> String? {
+        let k = khShortHash(path)
+        guard let v = covers[k] else { return nil }
+        return khSiteOrigin + "/api/cover?k=" + k + "&v=" + v
+    }
+
+    /// coverCard(path): cardCover when the path has a cover or large entry.
+    func coverCardURL(path: String) -> String? {
+        let k = khShortHash(path)
+        if covers[k] != nil || large[k] != nil {
+            return cardCoverURL(k: k, v: covers[k])
+        }
+        return nil
+    }
+
+    /// savedCoverOf(path): the offline file's cover, when downloaded.
+    func savedCoverURL(path: String) -> String? {
+        if let entry = OfflineComicStore.shared.entry(for: path) { return entry.coverUrl }
+        return nil
+    }
+
+    // MARK: Image loading (covers are shared data; the plain session is
+    // enough, the cookie header is attached when we have it)
+
+    func imageRequest(_ urlString: String) -> URLRequest? {
+        makeRequest(urlString)
+    }
+
+    var imageSession: URLSession { session }
+}
+
+// MARK: - Gzip (issues.json / years.json arrive as raw gzip bytes with
+// no Content-Encoding header)
+
+/// Minimal gzip inflate: skip the header (incl. optional fields), raw
+/// deflate via Compression, ISIZE trailer as the capacity hint.
+func khGunzip(_ data: Data) -> Data? {
+    guard data.count > 18, data[0] == 0x1f, data[1] == 0x8b, data[2] == 8 else { return nil }
+    let flg = data[3]
+    var idx = 10
+    if flg & 0x04 != 0 { // FEXTRA
+        guard idx + 2 <= data.count else { return nil }
+        let xlen = Int(data[idx]) | (Int(data[idx + 1]) << 8)
+        idx += 2 + xlen
+    }
+    if flg & 0x08 != 0 { // FNAME
+        while idx < data.count && data[idx] != 0 { idx += 1 }
+        idx += 1
+    }
+    if flg & 0x10 != 0 { // FCOMMENT
+        while idx < data.count && data[idx] != 0 { idx += 1 }
+        idx += 1
+    }
+    if flg & 0x02 != 0 { idx += 2 } // FHCRC
+    guard idx < data.count - 8 else { return nil }
+    let trailer = data.count - 8
+    var isize: UInt32 = 0
+    for i in 0..<4 { isize |= UInt32(data[trailer + 4 + i]) << (8 * i) }
+    let capacity = max(Int(isize), 1 << 16)
+    let compressed = data.subdata(in: idx..<trailer)
+    var out = Data(count: capacity)
+    let written = compressed.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Int in
+        out.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) -> Int in
+            guard let srcBase = src.baseAddress, let dstBase = dst.baseAddress else { return 0 }
+            return compression_decode_buffer(dstBase.assumingMemoryBound(to: UInt8.self), capacity,
+                                             srcBase.assumingMemoryBound(to: UInt8.self), compressed.count,
+                                             nil, COMPRESSION_ZLIB)
+        }
+    }
+    guard written > 0 else { return nil }
+    out.count = written
+    return out
+}
+
+private func gunzipToString(_ data: Data) -> String? {
+    // The payloads are gzip bytes; tolerate a plain-JSON response too.
+    if data.count >= 2, data[0] == 0x1f, data[1] == 0x8b {
+        guard let raw = khGunzip(data) else { return nil }
+        return String(data: raw, encoding: .utf8)
+    }
+    return String(data: data, encoding: .utf8)
+}

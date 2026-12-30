@@ -75,10 +75,19 @@ struct ComicsTabShell: View {
             ZStack {
                 TabView(selection: $router.selectedTab) {
                     ForEach(tabs, id: \.tab) { item in
-                        ComicsWebView(tab: item.tab)
-                            .toolbar(.hidden, for: .tabBar)
-                            .tabItem { Label(item.title, systemImage: item.selectedIcon) }
-                            .tag(item.tab)
+                        Group {
+                            if item.tab == .search {
+                                // Native Search: the tab's root is the
+                                // native search screen, with its web view
+                                // as the result layer underneath.
+                                SearchTabRootView()
+                            } else {
+                                ComicsWebView(tab: item.tab)
+                            }
+                        }
+                        .toolbar(.hidden, for: .tabBar)
+                        .tabItem { Label(item.title, systemImage: item.selectedIcon) }
+                        .tag(item.tab)
                     }
                 }
                 .toolbar(.hidden, for: .tabBar)
