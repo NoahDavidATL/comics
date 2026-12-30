@@ -18,6 +18,7 @@ struct KHIssueMeta {
     var cover: String?     // cover artists ("c")
     var pg: Int? = nil     // page count ("pg")
     var blurb: String? = nil  // issue description ("b")
+    var col: String? = nil    // collected-issues text ("col")
     var fieldCount: Int = 0
 }
 

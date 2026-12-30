@@ -562,7 +562,8 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)],
+                                  alignment: .leading, spacing: 16) {
                             ForEach(savedBooks, id: \.self) { path in
                                 Button {
                                     if !router.presentNativeIssue(path) {

@@ -55,6 +55,87 @@ struct NativeSeriesView: View {
     @State private var loadFailed = false
     @State private var loadToken = 0
     @State private var flowStart: Int? = nil
+    @State private var dlStartedFor: String? = nil
+    /// The shared format filter (kh:fmt), the Hide Read toggle
+    /// (kh:hideread) and the per-series order map (kh:bord) —
+    /// the same stores the web sheet reads.
+    @AppStorage("kh.fmt") private var fmt = "all"
+    @AppStorage("kh.hideread") private var hideRead = false
+    @AppStorage("kh.bord") private var bordJSON = "{}"
+
+    private var bordOld: Bool {
+        (try? JSONSerialization.jsonObject(with: Data(bordJSON.utf8)))
+            .flatMap { ($0 as? [String: Any])?[dir] as? String } == "old"
+    }
+    private func setBord(old: Bool) {
+        var dict = (try? JSONSerialization.jsonObject(with: Data(bordJSON.utf8)))
+            .flatMap { $0 as? [String: Any] } ?? [:]
+        if old { dict[dir] = "old" } else { dict.removeValue(forKey: dir) }
+        if let data = try? JSONSerialization.data(withJSONObject: dict),
+           let text = String(data: data, encoding: .utf8) {
+            bordJSON = text
+        }
+    }
+
+    private var lite: KHSeriesLite? {
+        series.map { khLiteOf($0, store: store) }
+    }
+    /// The canonical book order (sortSeriesBooks +
+    /// placeCollectedBooks), before the display reversal.
+    private var listedBooks: [KHBookRow] {
+        guard let books else { return [] }
+        let byPath = Dictionary(books.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        let paths = khPlaceCollectedBooks(
+            khSortSeriesBooks(books.map { $0.path }), iss: store.iss ?? [:])
+        return paths.compactMap { byPath[$0] }
+    }
+    /// The displayed books: bord direction, then the format
+    /// filter (an all-opposite-format list stays whole — the
+    /// web's fmtall rule), then Hide Read.
+    private var displayBooks: [KHBookRow] {
+        var list = bordOld ? listedBooks : Array(listedBooks.reversed())
+        if fmt != "all" {
+            let want = fmt == "books" ? "b" : "i"
+            let matching = list.filter { khPathFmt($0.path) == want }
+            if !matching.isEmpty { list = matching }
+        }
+        if hideRead {
+            list = list.filter { store.readsBooks[$0.path]?.done != true }
+        }
+        return list
+    }
+    /// seriesCur over the canonical order — the header CTA.
+    private var cur: KHSeriesCur? {
+        let recent = store.lastItems.map { $0.path }
+            + (store.lastSingle.map { [$0.path] } ?? [])
+        return khSeriesCur(dir: dir, books: listedBooks.map { $0.path },
+                           recent: recent, reads: store.readsBooks,
+                           pagesOf: { store.readsBooks[$0]?.pages ?? store.issMeta(forPath: $0)?.pg ?? 0 })
+    }
+    private var isOngoing: Bool {
+        guard let lite else { return false }
+        return khSeriesIsOngoing(lite, pitch: pitch, soon: store.dropsSoon,
+                                 latest: store.dropsLatest, yrs: store.yrs,
+                                 iss: store.iss ?? [:], today: Date())
+    }
+    private var isOneShot: Bool {
+        guard let lite else { return false }
+        return khSeriesIsOneShotFull(lite, pitch: pitch, soon: store.dropsSoon,
+                                     latest: store.dropsLatest)
+    }
+    /// Creator names for credit linking (KD creators + variant
+    /// artists + the dynamic credit index).
+    private var creatorNames: [String] {
+        var names = Set(store.kdCreators.map { $0.name })
+        for n in store.variantArtists.keys { names.insert(n) }
+        let credits: [String: KHIssueCredits] = (store.iss ?? [:]).mapValues {
+            KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+        }
+        for n in khCreatorIndex(issues: credits, validDirs: Set(store.byDir.keys)).keys {
+            names.insert(n)
+        }
+        return Array(names)
+    }
 
     private var series: KHSeriesRow? { store.byDir[dir] }
     private var pitch: KHPitch? { store.pitchesFull.first { $0.dir == dir } }
@@ -70,6 +151,8 @@ struct NativeSeriesView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 actions
+                detailsSection
+                controlsRow
                 issueList
             }
             .padding(.bottom, 32)
@@ -117,7 +200,8 @@ struct NativeSeriesView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 16) {
-                KHRemoteImage(urlString: series.map { store.heroCoverURL($0) }
+                KHRemoteImage(urlString: cur.flatMap { store.coverCardURL(path: $0.p) }
+                    ?? series.map { store.heroCoverURL($0) }
                     ?? store.cardCoverURL(k: series?.k ?? "", v: series?.v))
                     .frame(width: 132, height: 198)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -125,9 +209,37 @@ struct NativeSeriesView: View {
                     Text(series?.n ?? pitch?.name ?? "")
                         .font(.title3.bold())
                         .foregroundStyle(.white)
-                    Text(series.map { "\($0.p) · \(khCountText(KHSeriesLite(d: $0.d, n: $0.n, p: $0.p, c: $0.c, k: $0.k, v: $0.v, lg: $0.lg, f: $0.f, m: $0.m, one: $0.one, ni: $0.ni, nb: $0.nb, dup: $0.dup, deep: $0.deep, hasCover: true)))" } ?? "")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.7))
+                    HStack(spacing: 8) {
+                        if let series, !series.m {
+                            NavigationLink {
+                                PublisherSeriesView(group: KHPublisherGroup(
+                                    name: series.p,
+                                    series: khPublisherRows(
+                                        store.series.filter { !$0.dup }
+                                            .map { khLiteOf($0, store: store) },
+                                        format: .comics)
+                                        .first { $0.name == series.p }?.series ?? []))
+                            } label: {
+                                Text(series.p)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.9))
+                            }
+                            .buttonStyle(.plain)
+                            Text("·")
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                        Text(series.map { khCountText(KHSeriesLite(d: $0.d, n: $0.n, p: $0.p, c: $0.c, k: $0.k, v: $0.v, lg: $0.lg, f: $0.f, m: $0.m, one: $0.one, ni: $0.ni, nb: $0.nb, dup: $0.dup, deep: $0.deep, hasCover: true)) } ?? "")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.7))
+                        if isOneShot {
+                            Text("One-Shot")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.2), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                    }
                     if let pitch, !pitch.years.isEmpty {
                         Text(pitch.years)
                             .font(.subheadline)
@@ -169,11 +281,11 @@ struct NativeSeriesView: View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 Button {
-                    if let target = progress.nextUnreadPath ?? books?.first?.path {
+                    if let target = cur?.p ?? books?.first?.path {
                         khOpenIssue(target, router: router) { dismiss() }
                     }
                 } label: {
-                    Text(progress.finished > 0 && !progress.allDone ? "Continue Reading" : "Start Reading")
+                    Text(cur.map { khCurLabel($0) } ?? "Start Reading")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
@@ -197,6 +309,55 @@ struct NativeSeriesView: View {
                 ratingButton(value: 1, label: "Like", icon: "hand.thumbsup.fill")
                 ratingButton(value: -1, label: "Dislike", icon: "hand.thumbsdown.fill")
                 Spacer()
+                // The header download ring (dlRingBtn): the
+                // current book, reflecting its offline state.
+                if let curPath = cur?.p {
+                    Button {
+                        if !OfflineComicStore.shared.has(curPath) {
+                            dlStartedFor = curPath
+                            if let b = (books ?? []).first(where: { $0.path == curPath }) {
+                                BackgroundDownloadManager.shared.start(
+                                    BackgroundDownloadManager.Request(
+                                        path: curPath, title: b.t,
+                                        series: series?.n ?? pitch?.name ?? "",
+                                        seriesDir: dir, issueNum: khIssLabel(curPath),
+                                        coverUrl: store.cardCoverURL(k: b.k, v: b.v) ?? "",
+                                        smart: false,
+                                        pages: store.issMeta(forPath: curPath)?.pg))
+                            }
+                        }
+                    } label: {
+                        Image(systemName: (OfflineComicStore.shared.has(curPath) || dlStartedFor == curPath)
+                              ? "checkmark.circle.fill" : "arrow.down.circle")
+                            .font(.title3)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .accessibilityLabel(OfflineComicStore.shared.has(curPath) ? "Downloaded" : "Download")
+                }
+                // CB-134: the notify bell, ongoing series only.
+                if isOngoing {
+                    Button {
+                        store.toggleWatch(kind: "s", name: dir)
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: store.wfHas(kind: "s", name: dir)
+                                  ? "bell.fill" : "bell")
+                                .font(.title3)
+                            Text(store.wfHas(kind: "s", name: dir) ? "Following" : "Notify")
+                                .font(.caption2)
+                        }
+                        .frame(minWidth: 52, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .accessibilityLabel(store.wfHas(kind: "s", name: dir)
+                                        ? "Stop notifying me about new issues"
+                                        : "Notify me about new issues")
+                }
                 Menu {
                     Button {
                         Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: true) }
@@ -212,6 +373,101 @@ struct NativeSeriesView: View {
                 }
                 .accessibilityLabel("More Actions")
             }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    /// The series Details panel (fillSeriesDetailsPanel):
+    /// the hook text, then Publisher / Issues / Credits rows,
+    /// plus the pitch's numbered Sources links.
+    private var detailsSection: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                if let pitch, !pitch.hook.isEmpty {
+                    KHCredText(text: pitch.hook, names: creatorNames)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                if let series {
+                    detailRow("Publisher", series.p)
+                }
+                if let series {
+                    detailRow("Issues", khCountText(lite ?? KHSeriesLite(
+                        d: series.d, n: series.n, p: series.p, c: series.c, k: series.k,
+                        v: series.v, lg: series.lg, f: series.f, m: series.m, one: series.one,
+                        ni: series.ni, nb: series.nb, dup: series.dup, deep: series.deep,
+                        hasCover: true)))
+                }
+                if let pitch, !pitch.cr.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("Credits")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .frame(width: 76, alignment: .leading)
+                        KHCredText(text: pitch.cr, names: creatorNames)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                }
+                if let pitch, !pitch.src.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("Sources:")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.7))
+                        ForEach(Array(pitch.src.enumerated()), id: \.offset) { i, u in
+                            if let url = URL(string: u) {
+                                Link("\(i + 1)", destination: url)
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            Text("Details")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .tint(.white.opacity(0.7))
+        .padding(.horizontal, 16)
+    }
+
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 76, alignment: .leading)
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.9))
+        }
+    }
+
+    /// The books controls (the web sheet's .bord row + the
+    /// Hide Read checkbox): order toggle with the web's state
+    /// label, and the persisted Hide Read switch.
+    private var controlsRow: some View {
+        HStack(spacing: 14) {
+            Button {
+                setBord(old: !bordOld)
+            } label: {
+                Label(bordOld ? "Oldest First" : "Newest First",
+                      systemImage: "arrow.up.arrow.down")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white.opacity(0.9))
+            .accessibilityLabel(bordOld ? "Show Newest First" : "Show Oldest First")
+            Spacer()
+            Toggle("Hide Read", isOn: $hideRead)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .fixedSize()
+                .tint(.white)
         }
         .padding(.horizontal, 16)
     }
@@ -272,9 +528,16 @@ struct NativeSeriesView: View {
                     .tint(.white)
                 }
                 .padding(.horizontal, 16)
+            } else if displayBooks.isEmpty {
+                Text(hideRead && !(books ?? []).isEmpty
+                     ? (fmt == "books" ? "All Books Read" : "All Issues Read")
+                     : "No issues in this view.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.horizontal, 16)
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(books ?? [], id: \.path) { book in
+                    ForEach(displayBooks, id: \.path) { book in
                         NavigationLink {
                             NativeIssueView(book: book, dir: dir,
                                             seriesName: series?.n ?? pitch?.name ?? "")
@@ -282,6 +545,10 @@ struct NativeSeriesView: View {
                             issueRow(book)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            KHIssueMenuItems(book: book, dir: dir,
+                                             seriesName: series?.n ?? pitch?.name ?? "")
+                        }
                         Divider().background(Color.white.opacity(0.12))
                             .padding(.leading, 76)
                     }
@@ -292,21 +559,46 @@ struct NativeSeriesView: View {
 
     private func issueRow(_ book: KHBookRow) -> some View {
         let state = store.readsBooks[book.path]
+        let lgy = khLgyTag(book.path)
+        let label = khBookLabel(book.path, siblings: (books ?? []).map { $0.path },
+                                iss: store.iss ?? [:])
         return HStack(spacing: 12) {
             KHRemoteImage(urlString: store.cardCoverURL(k: book.k, v: book.v))
                 .frame(width: 48, height: 72)
                 .clipShape(RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 3) {
-                Text(book.t)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                let sub = [store.iss?[book.path]?.date, khBookStateText(state)]
+                HStack(spacing: 6) {
+                    Text(book.t)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    if !lgy.isEmpty {
+                        Text(lgy)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                if !label.isEmpty {
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                let sub = [store.issMeta(forPath: book.path)?.date, khBookStateText(state)]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 if !sub.isEmpty {
                     Text(sub)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
+                }
+                if let state, !state.done, state.page > 1, state.pages > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.22))
+                            Rectangle().fill(Color.white)
+                                .frame(width: geo.size.width * CGFloat(state.page) / CGFloat(state.pages))
+                        }
+                    }
+                    .frame(height: 3)
                 }
             }
             Spacer()
@@ -344,7 +636,20 @@ struct NativeIssueView: View {
     @State private var flowBooks: [KHBookRow]? = nil
     @State private var showFlow = false
 
-    private var meta: KHIssueMeta? { store.iss?[book.path] }
+    private var meta: KHIssueMeta? { store.issMeta(forPath: book.path) }
+    @State private var bookInfo: (pages: Int, size: Int64)? = nil
+
+    private var creatorNames: [String] {
+        var names = Set(store.kdCreators.map { $0.name })
+        for n in store.variantArtists.keys { names.insert(n) }
+        let credits: [String: KHIssueCredits] = (store.iss ?? [:]).mapValues {
+            KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+        }
+        for n in khCreatorIndex(issues: credits, validDirs: Set(store.byDir.keys)).keys {
+            names.insert(n)
+        }
+        return Array(names)
+    }
     private var state: KHReadState? { store.readsBooks[book.path] }
     private var downloaded: Bool { OfflineComicStore.shared.has(book.path) }
 
@@ -389,6 +694,12 @@ struct NativeIssueView: View {
                     Spacer(minLength: 0)
                 }
                 credits
+                if !alsoCollects.isEmpty {
+                    Text(alsoCollects)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                issueDetails
                 Button {
                     khOpenIssue(book.path, router: router) { dismiss() }
                 } label: {
@@ -456,9 +767,103 @@ struct NativeIssueView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.55))
                 .frame(width: 76, alignment: .leading)
-            Text(value)
+            KHCredText(text: value, names: creatorNames)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.9))
+        }
+    }
+
+    /// bookAlsoCollects over the series' books (needs the
+    /// sibling list; loaded with the page's cover-flow fetch
+    /// when the book is a collected Book).
+    private var alsoCollects: String {
+        guard khIsBookFile(book.path) else { return "" }
+        let sibs = (flowBooks ?? []).map { $0.path }
+        if sibs.isEmpty { return "" }
+        return khBookAlsoCollects(book.path, siblings: sibs, iss: store.iss ?? [:])
+    }
+
+    /// The issue Details panel (fillIssueDetailsPanel): the
+    /// blurb (or "No Description Available"), then Format /
+    /// Collects for books, Year, Released, Publisher, Writer,
+    /// Artist, Cover Artist (only when it differs), Pages and
+    /// File Size from /api/book-info.
+    private var issueDetails: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                if let b = meta?.blurb, !b.isEmpty {
+                    Text(b)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                } else {
+                    Text("No Description Available")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                if khIsBookFile(book.path) {
+                    detailLine("Format", "Book")
+                    let sibs = (flowBooks ?? []).map { $0.path }
+                    if !sibs.isEmpty {
+                        let sp = khBookCollects(book.path, siblings: sibs, iss: store.iss ?? [:])
+                        let mainOnly = khBookAlsoCollects(book.path, siblings: sibs,
+                                                          iss: store.iss ?? [:]).isEmpty
+                            ? sp.full : sp.main.joined(separator: ", ")
+                        if !mainOnly.isEmpty {
+                            detailLine("Collects", "Issues " + mainOnly)
+                        }
+                    }
+                }
+                if let yr = issueYear { detailLine("Year", yr) }
+                if let d = meta?.date, !d.isEmpty { detailLine("Released", khFmtMonth(d)) }
+                if let pub = store.byDir[dir]?.p, !pub.isEmpty { detailLine("Publisher", pub) }
+                if let w = meta?.w, !w.isEmpty { detailLine("Writer", w, link: true) }
+                if let a = meta?.a, !a.isEmpty { detailLine("Artist", a, link: true) }
+                if let c = meta?.cover, !c.isEmpty, c != meta?.a { detailLine("Cover Artist", c, link: true) }
+                if let pages = bookInfo?.pages ?? meta?.pg, pages > 0 {
+                    detailLine("Pages", "\(pages)")
+                }
+                if let size = bookInfo?.size, size > 0 {
+                    detailLine("File Size", khFormatBytes(size))
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            Text("Details")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .tint(.white.opacity(0.7))
+        .task {
+            if bookInfo == nil {
+                bookInfo = await store.fetchBookInfo(path: book.path)
+            }
+            if flowBooks == nil {
+                flowBooks = await store.loadBooks(dir: dir)
+            }
+        }
+    }
+
+    private var issueYear: String? {
+        if let m = khRegexFirst(#"\((\d{4})\)"#, in: book.t) { return m }
+        if let m = khRegexFirst(#"\((\d{4})"#, in: dir) { return m }
+        return nil
+    }
+
+    private func detailLine(_ label: String, _ value: String, link: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 76, alignment: .leading)
+            if link {
+                KHCredText(text: value, names: creatorNames)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.9))
+            } else {
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.9))
+            }
         }
     }
 
@@ -489,5 +894,98 @@ struct NativeIssueView: View {
                 .tint(.white)
             }
         }
+    }
+}
+
+// MARK: - Credit text with creator links (credLinks)
+
+/// Renders a credit line with known creator names as links
+/// into the native creator page (the web's credLinks /
+/// creatorLinks rendering).
+struct KHCredText: View {
+    let text: String
+    let names: [String]
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        let segs = khCredSegments(text, names: names)
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
+                if let name = seg.name {
+                    Button {
+                        if !router.presentNativeCreator(name) {
+                            router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
+                        }
+                    } label: {
+                        Text(seg.text)
+                            .underline()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white)
+                } else {
+                    Text(seg.text)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Issue long-press menu (home.js issMore / openCardMenu)
+
+/// The per-issue menu: Read, Download / Cancel / Remove
+/// (by download state), Issue Details, Mark as Read/Unread,
+/// Save to My List (the bk: entry), and the rating row.
+struct KHIssueMenuItems: View {
+    let book: KHBookRow
+    let dir: String
+    let seriesName: String
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+    @Environment(\.dismiss) private var dismiss
+
+    private var downloaded: Bool { OfflineComicStore.shared.has(book.path) }
+    private var state: KHReadState? { store.readsBooks[book.path] }
+
+    var body: some View {
+        Button {
+            khOpenIssue(book.path, router: router) { dismiss() }
+        } label: {
+            Label("Read", systemImage: "book")
+        }
+        if downloaded {
+            Button(role: .destructive) {
+                BackgroundDownloadManager.shared.delete(path: book.path)
+            } label: {
+                Label("Remove Download", systemImage: "trash")
+            }
+        } else {
+            Button {
+                BackgroundDownloadManager.shared.start(
+                    BackgroundDownloadManager.Request(
+                        path: book.path, title: book.t, series: seriesName,
+                        seriesDir: dir,
+                        issueNum: khIssueLabel(title: book.t, seriesName: seriesName),
+                        coverUrl: store.cardCoverURL(k: book.k, v: book.v) ?? "",
+                        smart: false, pages: store.issMeta(forPath: book.path)?.pg))
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
+            }
+        }
+        Button {
+            Task { await store.setReads(paths: [book.path], read: state?.done != true) }
+        } label: {
+            Label(state?.done == true ? "Mark as Unread" : "Mark as Read",
+                  systemImage: state?.done == true
+                    ? "arrow.uturn.backward.circle" : "checkmark.circle")
+        }
+        Button {
+            store.toggleSavedBook(path: book.path)
+        } label: {
+            Label(store.savedList.contains("bk:" + book.path)
+                  ? "Remove from My List" : "Save to My List",
+                  systemImage: store.savedList.contains("bk:" + book.path)
+                    ? "bookmark.fill" : "bookmark")
+        }
+        KHRateMenuItems(ratingKey: khRkIssue(book.path))
     }
 }

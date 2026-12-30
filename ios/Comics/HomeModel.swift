@@ -180,6 +180,9 @@ struct KHPitch: Equatable {
     var oneShot: Bool
     var sheetOnly: Bool
     var new: String?
+    /// The pitch's source URLs (KD "src"), shown as the
+    /// numbered Sources links on the series page.
+    var src: [String] = []
 }
 
 struct KHReadState: Equatable {

@@ -152,3 +152,450 @@ func khBookStateText(_ state: KHReadState?) -> String {
 func khSeriesCoverFlow(_ books: [KHBookRow]) -> [(path: String, title: String)] {
     books.map { (path: $0.path, title: $0.t) }
 }
+
+// MARK: - §4/§5 Collects + LGY + ongoing (home.js bookCollects family, CB-103/107, CB-134)
+
+/// home.js pathFmt: 'i' when the file name carries a # number,
+/// else 'b'.
+func khPathFmt(_ p: String) -> String {
+    let f = (p as NSString).lastPathComponent
+    return f.range(of: #"#\s*\d"#, options: .regularExpression) != nil ? "i" : "b"
+}
+
+/// home.js isBookFile: collected-book files only (never
+/// magazine files).
+func khIsBookFile(_ p: String) -> Bool {
+    if p.contains("/Magazines/") { return false }
+    return khPathFmt(p) == "b"
+}
+
+/// bookCollects' normSeriesName (distinct from khNormTitle):
+/// '&' becomes ' and ', [_/:.'’-—,] become spaces.
+func khNormSeriesName(_ s: String) -> String {
+    s.lowercased()
+        .replacingOccurrences(of: "&", with: " and ")
+        .components(separatedBy: CharacterSet(charactersIn: "_/:.'\u{2019}-—–,"))
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+}
+
+/// bookCollects' seriesNamesOf(p): the folder name and the
+/// file stem (volume suffix and parens stripped), normalized,
+/// each with its leading-'the' variant, longest first.
+func khSeriesNamesOf(_ p: String) -> [String] {
+    let parts = p.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    let folder = parts.count >= 2
+        ? parts[parts.count - 2].replacingOccurrences(
+            of: #"\s*\([^)]*\)\s*$"#, with: "", options: .regularExpression)
+        : ""
+    var file = parts.last ?? ""
+    file = file.replacingOccurrences(of: #"\.(pdf|cbz|cbr)$"#, with: "",
+                                     options: [.regularExpression, .caseInsensitive])
+    var stem = file.replacingOccurrences(
+        of: #"\s*[-:]?\s*\b(?:Vol(?:ume)?\.?|Book)\s*(?:\d+(?:\.\d+)?|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten)\b.*$"#,
+        with: "", options: [.regularExpression, .caseInsensitive])
+    stem = stem.replacingOccurrences(of: #"\s*\([^)]*\)\s*$"#, with: "",
+                                     options: .regularExpression)
+    var out: [String] = []
+    for raw in [folder, stem] {
+        let n = khNormSeriesName(raw)
+        if !n.isEmpty && !out.contains(n) { out.append(n) }
+        let t = n.hasPrefix("the ") ? String(n.dropFirst(4)) : n
+        if !t.isEmpty && t != n && !out.contains(t) { out.append(t) }
+    }
+    return out.sorted { $0.count > $1.count }
+}
+
+private struct KHStripResult {
+    var rest: String
+    var stripped: Bool
+    var colon: Bool
+    var sub: String = ""
+}
+
+/// bookCollects' stripSeriesName: peel a leading series name
+/// off a collects segment, reporting the remainder.
+func khStripSeriesName(_ part: String, names: [String], bookPath: String) -> KHStripResult {
+    let np = khNormSeriesName(part)
+    for n in names {
+        if np != n && !np.hasPrefix(n + " ") { continue }
+        var j = part.startIndex
+        var consumed = ""
+        while j < part.endIndex && khNormSeriesName(consumed) != n {
+            consumed.append(part[j])
+            j = part.index(after: j)
+        }
+        if khNormSeriesName(consumed) != n { continue }
+        let tail = String(part[j...])
+        let colon = tail.range(of: #"^\s*:"#, options: .regularExpression) != nil
+        var sub = ""
+        if consumed.contains(":") {
+            let parts = bookPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            let folder = parts.count >= 2 ? parts[parts.count - 2] : ""
+            if folder.range(of: #"\s-\s"#, options: .regularExpression) != nil,
+               let ci = consumed.firstIndex(of: ":") {
+                sub = String(consumed[consumed.index(after: ci)...])
+                    .trimmingCharacters(in: .whitespaces)
+            }
+        }
+        let rest = tail.replacingOccurrences(of: #"^[\s:]+"#, with: "",
+                                             options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return KHStripResult(rest: rest, stripped: true, colon: colon, sub: sub)
+    }
+    return KHStripResult(rest: part.trimmingCharacters(in: .whitespaces),
+                         stripped: false, colon: false)
+}
+
+/// The result of a bookCollects evaluation: the display text
+/// plus the CB-107 main/extra split.
+struct KHCollects: Equatable {
+    var full: String = ""
+    var main: [String] = []
+    var extra: [String] = []
+}
+
+/// bookCollects' formatCollects: split a catalog collects
+/// string into main-series ranges and side entries.
+func khFormatCollects(_ c0: String, bookPath: String) -> KHCollects {
+    let c = c0.trimmingCharacters(in: .whitespaces)
+    let startsDigit = c.first.map { $0.isNumber } ?? false
+    if c.isEmpty || startsDigit || !c.contains(";") {
+        return KHCollects(full: c, main: c.isEmpty ? [] : [c], extra: [])
+    }
+    let names = khSeriesNamesOf(bookPath)
+    let numList = #"^\d+(?:\.\d+)?(?:\s*[\u{2013}\u{2014}-]\s*\d+(?:\.\d+)?)?(?:\s*,\s*\d+(?:\.\d+)?(?:\s*[\u{2013}\u{2014}-]\s*\d+(?:\.\d+)?)?)*$"#
+    var main: [String] = []
+    var extra: [String] = []
+    let segs = c.split(separator: ";").map {
+        $0.trimmingCharacters(in: .whitespaces)
+    }.filter { !$0.isEmpty }
+    for seg in segs {
+        let r = khStripSeriesName(seg, names: names, bookPath: bookPath)
+        if r.stripped && r.rest.range(of: numList, options: .regularExpression) != nil
+            && r.rest.range(of: numList, options: .regularExpression)?.lowerBound == r.rest.startIndex {
+            main.append(r.sub.isEmpty ? r.rest : r.sub + " " + r.rest)
+        } else if r.stripped && (r.colon || r.rest.range(
+            of: #"^(?:\d{4}\s+)?(?:annual|special|secret files|one[- ]shot)\b"#,
+            options: [.regularExpression, .caseInsensitive]) != nil) {
+            extra.append(r.rest)
+        } else {
+            extra.append(seg)
+        }
+    }
+    if main.isEmpty {
+        return KHCollects(full: c, main: [], extra: segs)
+    }
+    return KHCollects(full: (main + extra).joined(separator: ", "), main: main, extra: extra)
+}
+
+/// home.js bookCollects(p, siblings): what a collected Book
+/// contains — the catalog's col text when present, else the
+/// single-book inference (a lone book file named like its
+/// folder over a complete 1...N run of issues).
+func khBookCollects(_ p: String, siblings: [String],
+                    iss: [String: KHIssueMeta]) -> KHCollects {
+    if !khIsBookFile(p) { return KHCollects() }
+    let rel = p.hasPrefix(khComicsRoot) ? String(p.dropFirst(khComicsRoot.count)) : p
+    if let e = iss[rel] ?? iss[p], let col = e.col, !col.isEmpty {
+        return khFormatCollects(col, bookPath: p)
+    }
+    if siblings.isEmpty { return KHCollects() }
+    let books = siblings.filter { khPathFmt($0) == "b" }
+    if books.count != 1 || books[0] != p { return KHCollects() }
+    let dir = khDirOf(p)
+    let folder = (dir as NSString).lastPathComponent.replacingOccurrences(
+        of: #"\s*\([^)]*\)\s*$"#, with: "", options: .regularExpression)
+    let stem = ((p as NSString).lastPathComponent).replacingOccurrences(
+        of: #"\.(pdf|cbz|cbr)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+    if stem != folder { return KHCollects() }
+    var nums = Set<Int>()
+    for q in siblings {
+        if let m = khRegexFirst(#"#\s*(\d+)(?!\.\d)"#, in: (q as NSString).lastPathComponent),
+           let v = Int(m) {
+            nums.insert(v)
+        }
+    }
+    let max = nums.max() ?? 0
+    if max < 2 || nums.count != max { return KHCollects() }
+    for i in 1...max where !nums.contains(i) { return KHCollects() }
+    let text = "1\u{2013}\(max)"
+    return KHCollects(full: text, main: [text], extra: [])
+}
+
+/// home.js bookLabel: the collapsed pill under a Book's title.
+func khBookLabel(_ p: String, siblings: [String], iss: [String: KHIssueMeta]) -> String {
+    if !khIsBookFile(p) { return "" }
+    let sp = khBookCollects(p, siblings: siblings, iss: iss)
+    if sp.full.isEmpty { return "Book" }
+    let n = sp.extra.count
+    if !sp.main.isEmpty {
+        return "Book \u{00B7} Collects Issues " + sp.main.joined(separator: ", ")
+            + (n > 0 ? " (+\(n) more)" : "")
+    }
+    if n > 0 {
+        return "Book \u{00B7} Collects " + sp.extra[0] + (n > 1 ? " (+\(n - 1) more)" : "")
+    }
+    return "Book \u{00B7} Collects Issues " + sp.full
+}
+
+/// home.js bookAlsoCollects: the expanded panel's side-entries
+/// line.
+func khBookAlsoCollects(_ p: String, siblings: [String], iss: [String: KHIssueMeta]) -> String {
+    if !khIsBookFile(p) { return "" }
+    let sp = khBookCollects(p, siblings: siblings, iss: iss)
+    if sp.full.isEmpty || sp.extra.isEmpty { return "" }
+    if !sp.main.isEmpty { return "Also collects: " + sp.extra.joined(separator: ", ") }
+    return sp.extra.count > 1 ? "Collects: " + sp.extra.joined(separator: "; ") : ""
+}
+
+/// home.js collectedStart: the first main-series issue number
+/// a Book collects (its sort position among the issues).
+func khCollectedStart(_ p: String, siblings: [String], iss: [String: KHIssueMeta]) -> Double? {
+    if !khIsBookFile(p) { return nil }
+    let c = khBookCollects(p, siblings: siblings, iss: iss).full
+    if let m = khRegexFirst(#"^\s*(\d+(?:\.\d+)?)"#, in: c), let v = Double(m) {
+        return v
+    }
+    if !c.isEmpty && !c.contains(";") {
+        if let m = khRegexFirst(#"^[^,;]*?(\d+(?:\.\d+)?)"#, in: c), let v = Double(m) {
+            return v
+        }
+    }
+    return nil
+}
+
+/// placeCollectedBooks' volumeNumOf.
+func khVolumeNumOf(_ p: String) -> Double? {
+    var f = (p as NSString).lastPathComponent
+    f = f.replacingOccurrences(of: #"\.(pdf|cbz|cbr)$"#, with: "",
+                               options: [.regularExpression, .caseInsensitive])
+    if let m = khRegexFirst(#"\bVol(?:ume)?\.?\s*(\d+(?:\.\d+)?)\b"#, in: f,
+                            options: [.caseInsensitive]), let v = Double(m) {
+        return v
+    }
+    guard let m = khRegexFirst(#"\bBook\s+(One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|\d+)\b"#,
+                               in: f, options: [.caseInsensitive]) else { return nil }
+    let words: [String: Double] = ["one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                                   "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10]
+    return words[m.lowercased()] ?? Double(m)
+}
+
+/// home.js placeCollectedBooks(books): Books with a collected
+/// start move before the first issue at or past that number;
+/// a books-only list orders by collected start, then volume
+/// number. Input/output are book paths.
+func khPlaceCollectedBooks(_ books: [String], iss: [String: KHIssueMeta]) -> [String] {
+    if books.count < 2 { return books }
+    if !books.contains(where: { khPathFmt($0) == "i" }) {
+        let keyed = books.enumerated().map { (b: $0.element, i: $0.offset,
+                                              k: khCollectedStart($0.element, siblings: books, iss: iss)
+                                                ?? (khIsBookFile($0.element) ? khVolumeNumOf($0.element) : nil)) }
+        if !keyed.contains(where: { $0.k != nil }) { return books }
+        return keyed.sorted { a, b in
+            if a.k == nil && b.k == nil { return a.i < b.i }
+            if a.k == nil { return false }
+            if b.k == nil { return true }
+            return a.k! != b.k! ? a.k! < b.k! : a.i < b.i
+        }.map { $0.b }
+    }
+    var placed: [(b: String, i: Int, s: Double)] = []
+    var rest: [String] = []
+    for (i, b) in books.enumerated() {
+        if let st = khCollectedStart(b, siblings: books, iss: iss) {
+            placed.append((b, i, st))
+        } else {
+            rest.append(b)
+        }
+    }
+    if placed.isEmpty { return books }
+    placed.sort { a, b in a.s != b.s ? a.s < b.s : a.i < b.i }
+    var out = rest
+    for bk in placed {
+        var at = -1
+        for (i, q) in out.enumerated() {
+            if khPathFmt(q) != "i" { continue }
+            if let n = khIssueNumOf(q), n >= bk.s { at = i; break }
+        }
+        if at < 0 { out.append(bk.b) } else { out.insert(bk.b, at: at) }
+    }
+    return out
+}
+
+/// home.js lgyTag: ' (LGY #N)' for issues inside a legacy
+/// numbering rule (the khLGY table), '' otherwise. The web
+/// renders it as a small suffix after the title.
+func khLgyTag(_ p: String) -> String {
+    if !p.hasPrefix(khComicsRoot) { return "" }
+    let rel = String(p.dropFirst(khComicsRoot.count))
+    let dirRel = khDirOf(rel)
+    guard let rule = khLGY[dirRel] else { return "" }
+    let file = (rel as NSString).lastPathComponent
+    guard let m = khRegexFirst(#"#\s*(\d+)(?:\s*\([^)]*\))?\.(pdf|cbz|cbr)$"#, in: file,
+                               options: [.caseInsensitive]),
+          let n = Int(m), n >= 1, n <= rule.max else { return "" }
+    return "(LGY #\(n + rule.off))"
+}
+
+// MARK: CB-134 ongoing / one-shot
+
+/// seriesDropMatch over a drops week list: any issue whose
+/// normalized "Title (Year)" equals the series' name (Marvel
+/// only), optionally requiring an issue number ≥ 2
+/// (seriesHasLaterDrop).
+func khSeriesHasDrop(_ s: KHSeriesLite, weeks: [KHDropWeek], minNumber: Int? = nil) -> Bool {
+    guard s.p == "Marvel" else { return false }
+    for w in weeks {
+        for i in w.issues {
+            if let minNumber {
+                guard let m = khRegexFirst(#"(\d+)"#, in: i.no),
+                      let n = Int(m), n >= minNumber else { continue }
+            }
+            let want = khNormTitle(i.t + (i.y.map { " (\($0))" } ?? ""))
+            if want == khNormTitle(s.n) { return true }
+        }
+    }
+    return false
+}
+
+/// seriesLatestDate: the newest issue date known for a series
+/// (years index last dates, then issue-index dates).
+func khSeriesLatestDate(_ s: KHSeriesLite,
+                        yrs: [String: [String: (a: String, z: String)]]?,
+                        iss: [String: KHIssueMeta]) -> String {
+    var best = ""
+    if let y = yrs?[s.d] {
+        for v in y.values where v.z > best { best = v.z }
+    }
+    let rel = s.d.hasPrefix(khComicsRoot) ? String(s.d.dropFirst(khComicsRoot.count)) : s.d
+    for (k, e) in iss where k.hasPrefix(rel + "/") {
+        if let d = e.date, d > best { best = d }
+    }
+    return best
+}
+
+/// home.js isSeriesOngoing (CB-134): the notify bell shows
+/// only for series still publishing. The payload's
+/// status/ongoing/endYear fields are absent from the discover
+/// data on both platforms (inert branches on the web), so the
+/// operative signals are: not a magazine, not a one-shot, a
+/// 'soon' drop, a latest issue within 6 months (6–12 months
+/// only with a this-week drop), a this-week drop, or a series
+/// started this year or last.
+func khSeriesIsOngoing(_ s: KHSeriesLite, pitch: KHPitch?,
+                       soon: [KHDropWeek], latest: [KHDropWeek],
+                       yrs: [String: [String: (a: String, z: String)]]?,
+                       iss: [String: KHIssueMeta], today: Date) -> Bool {
+    if s.m { return false }
+    if khSeriesIsOneShotFull(s, pitch: pitch, soon: soon, latest: latest) { return false }
+    if khSeriesHasDrop(s, weeks: soon) { return true }
+    let cal = Calendar(identifier: .gregorian)
+    let cy = cal.component(.year, from: today)
+    func back(_ months: Int) -> String {
+        let d = cal.date(byAdding: .month, value: -months, to: today) ?? today
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone(identifier: "America/New_York")
+        return f.string(from: d)
+    }
+    let latestDate = khSeriesLatestDate(s, yrs: yrs, iss: iss)
+    if !latestDate.isEmpty {
+        if latestDate >= back(6) { return true }
+        return latestDate >= back(12) && khSeriesHasDrop(s, weeks: latest)
+    }
+    if khSeriesHasDrop(s, weeks: latest) { return true }
+    if let m = khRegexFirst(#"\(((?:19|20)\d\d)"#, in: s.n),
+       let sy = Int(m) {
+        return sy >= cy - 1
+    }
+    return false
+}
+
+/// The full seriesIsOneShot (kept separate so the ongoing
+/// port reads cleanly): pitch oneShot flag, else the
+/// single-issue folder rule.
+func khSeriesIsOneShotFull(_ s: KHSeriesLite, pitch: KHPitch?,
+                           soon: [KHDropWeek], latest: [KHDropWeek]) -> Bool {
+    if pitch?.oneShot == true { return true }
+    let ni = s.ni ?? s.c
+    let nb = s.nb ?? 0
+    if s.c <= 1 && ni <= 1 && nb == 0
+        && !khSeriesHasDrop(s, weeks: soon + latest, minNumber: 2) {
+        return true
+    }
+    return false
+}
+
+// MARK: - credLinks (home.js credLinks / creatorLinks)
+
+/// One segment of a credit line: plain text, or a creator name
+/// that links to the creator's page.
+struct KHCredSegment: Equatable {
+    var text: String
+    var name: String? = nil
+}
+
+/// home.js credLinks: link every known creator name appearing
+/// in the text — longest names first, word-boundary matched
+/// (neighbors not [\w-]), non-overlapping, in text order.
+func khCredSegments(_ text: String, names: [String]) -> [KHCredSegment] {
+    let sorted = names.filter { $0.count >= 4 }
+        .sorted { $0.count > $1.count }
+    let low = text.lowercased()
+    var hits: [(start: Int, end: Int, name: String)] = []
+    let chars = Array(text)
+    let lowChars = Array(low)
+    func isWordChar(_ c: Character) -> Bool {
+        c.isLetter || c.isNumber || c == "_" || c == "-"
+    }
+    for n in sorted {
+        let nl = Array(n.lowercased())
+        if nl.isEmpty || nl.count > lowChars.count { continue }
+        var i = 0
+        while i + nl.count <= lowChars.count {
+            if Array(lowChars[i..<(i + nl.count)]) == nl {
+                let e = i + nl.count
+                let okBefore = i == 0 || !isWordChar(lowChars[i - 1])
+                let okAfter = e >= lowChars.count || !isWordChar(lowChars[e])
+                if okBefore && okAfter
+                    && !hits.contains(where: { i < $0.end && e > $0.start }) {
+                    hits.append((i, e, n))
+                }
+                i = e
+            } else {
+                i += 1
+            }
+        }
+    }
+    hits.sort { $0.start < $1.start }
+    var out: [KHCredSegment] = []
+    var at = 0
+    for h in hits {
+        if h.start > at {
+            out.append(KHCredSegment(text: String(chars[at..<h.start])))
+        }
+        out.append(KHCredSegment(text: String(chars[h.start..<h.end]), name: h.name))
+        at = h.end
+    }
+    if at < chars.count {
+        out.append(KHCredSegment(text: String(chars[at...])))
+    }
+    if out.isEmpty { out.append(KHCredSegment(text: text)) }
+    return out
+}
+
+/// offline.js formatBytes (the web's offFmt): GB with one
+/// decimal (none from 10 GB), whole MB, whole KB (min 1).
+func khFormatBytes(_ bytes: Int64) -> String {
+    let n = Double(bytes)
+    if bytes <= 0 { return "0 MB" }
+    if n >= 1024 * 1024 * 1024 {
+        let gb = n / (1024 * 1024 * 1024)
+        return gb >= 10 ? String(format: "%.0f GB", gb) : String(format: "%.1f GB", gb)
+    }
+    if n >= 1024 * 1024 {
+        return "\(Int((n / (1024 * 1024)).rounded())) MB"
+    }
+    return "\(max(1, Int((n / 1024).rounded()))) KB"
+}

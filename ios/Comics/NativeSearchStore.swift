@@ -354,6 +354,7 @@ final class NativeSearchStore: ObservableObject {
                                  cover: khJStr(e["c"]),
                                  pg: khJInt(e["pg"]),
                                  blurb: khJStr(e["b"]),
+                                 col: khJStr(e["col"]),
                                  fieldCount: e.count)
         }
         iss = map
@@ -442,7 +443,8 @@ final class NativeSearchStore: ObservableObject {
                            evparts: khJArr(p["evparts"]).compactMap { khJStr($0) },
                            oneShot: khJBool(p["oneShot"]),
                            sheetOnly: khJBool(p["sheetOnly"]),
-                           new: khJStr(p["new"]))
+                           new: khJStr(p["new"]),
+                           src: khJArr(p["src"]).compactMap { khJStr($0) })
         }
         kdEvents = khJArr(obj["events"]).compactMap { raw -> KHNamedRx? in
             let pair = khJArr(raw)
@@ -877,6 +879,16 @@ final class NativeSearchStore: ObservableObject {
         /// Hand corrections as a JSON string (the /api/meta
         /// `fixes` payload) for the detector bundle's fixedDet.
         var fixesJSON: String? = nil
+    }
+
+    /// The issue-index record for a book's FULL path (the
+    /// index is keyed by root-relative path; the full-path and
+    /// relative lookups both run, like the web's issEntry).
+    func issMeta(forPath path: String) -> KHIssueMeta? {
+        guard let iss else { return nil }
+        let rel = path.hasPrefix(khComicsRoot)
+            ? String(path.dropFirst(khComicsRoot.count)) : path
+        return iss[rel] ?? iss[path]
     }
 
     /// GET /api/book-info?path= — { title, pages, size } (the
