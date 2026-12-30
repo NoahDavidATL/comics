@@ -52,11 +52,21 @@ final class KHPanelDetector {
     /// web's flush sends it.
     func detectKey(title: String, path: String) -> String {
         queue.sync {
-            let api = api()
-            return api?.objectForKeyedSubscript("detectKey")
-                ?.call(withArguments: [title, path])?.toString()
-                ?? "\(api?.objectForKeyedSubscript("version")?.toInt32() ?? 0)"
+            guard let api = self.api() else { return "0" }
+            let fn = api.objectForKeyedSubscript("detectKey")
+            if let s = fn?.call(withArguments: [title, path])?.toString(), !s.isEmpty {
+                return s
+            }
+            return "\(api.objectForKeyedSubscript("version")?.toInt32() ?? 0)"
         }
+    }
+
+    /// Parse a JSON string returned by the JS API into steps.
+    private func steps(fromJSON out: String?) -> KHPageSteps? {
+        guard let out, !out.isEmpty, let data = out.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return khParsePageSteps(obj)
     }
 
     /// fixedDet for one page (1-based) over the book's corrections
@@ -65,25 +75,16 @@ final class KHPanelDetector {
     func fixedSteps(fixesJSON: String?, page: Int) -> KHPageSteps? {
         guard let fixesJSON, !fixesJSON.isEmpty else { return nil }
         return queue.sync {
-            guard let out = api()?.objectForKeyedSubscript("fixed")
-                ?.call(withArguments: [fixesJSON, page])?.toString(),
-                  !out.isEmpty,
-                  let data = out.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            else { return nil }
-            return khParsePageSteps(obj)
+            let fn = self.api()?.objectForKeyedSubscript("fixed")
+            return self.steps(fromJSON: fn?.call(withArguments: [fixesJSON, page])?.toString())
         }
     }
 
     /// The cover step (page 1): the whole page, fallback "cover".
     func coverSteps() -> KHPageSteps? {
         queue.sync {
-            guard let out = api()?.objectForKeyedSubscript("cover")
-                ?.call(withArguments: [])?.toString(),
-                  let data = out.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            else { return nil }
-            return khParsePageSteps(obj)
+            let fn = self.api()?.objectForKeyedSubscript("cover")
+            return self.steps(fromJSON: fn?.call(withArguments: [])?.toString())
         }
     }
 
@@ -95,18 +96,13 @@ final class KHPanelDetector {
     func detect(image: CGImage, title: String, path: String,
                 completion: @escaping (KHPageSteps?) -> Void) {
         queue.async {
-            guard let api = self.api(),
-                  let rgba = Self.rgbaBytes(image),
-                  let out = api.objectForKeyedSubscript("detect")
-                    ?.call(withArguments: [rgba.base64, rgba.width, rgba.height, title, path])
-                    ?.toString(),
-                  let data = out.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            else {
+            guard let api = self.api(), let rgba = Self.rgbaBytes(image) else {
                 completion(nil)
                 return
             }
-            completion(khParsePageSteps(obj))
+            let fn = api.objectForKeyedSubscript("detect")
+            let out = fn?.call(withArguments: [rgba.base64, rgba.width, rgba.height, title, path])?.toString()
+            completion(self.steps(fromJSON: out))
         }
     }
 
