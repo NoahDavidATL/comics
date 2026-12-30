@@ -495,6 +495,16 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     /// stamp is refreshed here as well as on didFinish.
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // Publish this web view's right edge in window coordinates
+        // (build 21): the shell anchors the rail cluster to the active
+        // tab's edge. The web view spans the full window, so this is
+        // the visible panel edge — the trailing safe-area inset is NOT
+        // (on the closed Duo it measures the hinge dead zone, which is
+        // what floated build 20's rail in over the content).
+        if let webView = webView, let window = webView.window {
+            let rect = webView.convert(webView.bounds, to: window)
+            AppRouter.shared.updateVisibleRightEdge(rect.maxX, for: appTab)
+        }
         let form = AppRouter.shared.chromeForm
         if form != reportedChromeForm {
             reportedChromeForm = form

@@ -78,6 +78,17 @@ targets:
           - com.kody.comics.refresh
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+  ComicsTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ComicsTests
+      - path: Comics/ChromeGeometry.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kody.comics.tests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   Comics:
     build:
@@ -85,5 +96,9 @@ schemes:
         Comics: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - ComicsTests
     archive:
       config: Release

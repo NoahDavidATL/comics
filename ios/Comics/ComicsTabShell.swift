@@ -12,10 +12,15 @@ import UIKit
 /// - A glass capsule pill whose tab items are OVALS: the selected item sits
 ///   in a filled oval highlight, icons in Noah's order (Home, Search,
 ///   Explore, Library).
-/// - The native press-and-hold-and-slide gesture: the finger presses, the
-///   oval highlight follows it along the pill, the item under the finger
-///   lifts/magnifies with a selection haptic tick as the hover changes, and
-///   releasing commits that tab. Plain taps select exactly as before.
+/// - The native press-and-hold-and-slide gesture (build 21: rebuilt as
+///   the continuous Liquid Glass lens, matching the native bar 1:1 as
+///   closely as SwiftUI allows): the finger presses, a glass lens forms
+///   over the pressed item, follows the finger CONTINUOUSLY on a spring
+///   with elastic stretch, magnifies the icon under it through the
+///   glass, ticks a selection haptic as the nearest item changes, and
+///   settles onto the item under the finger on release, committing that
+///   tab. Plain taps select exactly as before. The lens math is pure
+///   and unit-tested (ChromeGeometry.swift).
 /// - Sidebar form (the right rail): a vertical capsule on the trailing
 ///   edge, vertically centered slightly below center. Bottom form: a
 ///   horizontal capsule along the bottom, which hides while the
@@ -38,7 +43,17 @@ import UIKit
 /// kh-chrome-bottom on <html> from it, which the site's sheet insets key
 /// on (item 12) — the reported form must describe THIS rail, not the
 /// hidden system bar. The rail's footprint stays inside the 84pt the
-/// site reserves for it (pill 64 wide + trailing margin).
+/// site reserves for it (20pt native edge margin + 56pt capsule = 76).
+///
+/// Build 21 placement fix: the rail anchors to the VISIBLE right edge
+/// of the panel — the active tab's web view right edge, which spans
+/// the full window — not to the safe-area edge. Build 20 subtracted
+/// the Duo's large trailing inset (the hinge dead zone) from the
+/// window width, parking the rail that far inside the panel, over the
+/// page content, in both the plain and sheet-open states (the whole
+/// cluster shares the one anchor). The capsule is 56pt wide, the
+/// measured native sidebar metric — build 19/20's 64pt was the
+/// horizontal bar's thickness carried over, and read too big.
 struct ComicsTabShell: View {
     @ObservedObject private var router = AppRouter.shared
     @State private var keyboardVisible = false
@@ -117,6 +132,7 @@ struct ComicsTabShell: View {
             .onChange(of: geo.size) { _, _ in publishChrome(sidebarForm: sidebarForm, in: geo) }
             .onChange(of: router.activeCanGoBack) { _, _ in publishChrome(sidebarForm: sidebarForm, in: geo) }
             .onChange(of: router.activeScrolledDown) { _, _ in publishChrome(sidebarForm: sidebarForm, in: geo) }
+            .onChange(of: router.activeVisibleRightEdge) { _, _ in publishChrome(sidebarForm: sidebarForm, in: geo) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardVisible = true
@@ -146,12 +162,11 @@ struct ComicsTabShell: View {
     ///   portrait size — the nearest, 414×896, fails the height floor.
     /// - Any other portrait window: bottom bar. That is the Duo open in
     ///   portrait (834×1112) and every iPhone in portrait.
+    ///
+    /// The decision itself lives in ChromeGeometry.prefersRail so the
+    /// test target can pin the device matrix.
     private static func prefersRail(size: CGSize, insets: EdgeInsets) -> Bool {
-        if size.width > size.height { return true }
-        if insets.trailing > 40 { return true }
-        let w = size.width, h = size.height
-        if w >= 405, w <= 420, h >= 900, h <= 930 { return true }
-        return false
+        ChromeGeometry.prefersRail(width: size.width, height: size.height, trailingInset: insets.trailing)
     }
 
     // MARK: Chrome reporting (item 12 contract)
@@ -164,20 +179,15 @@ struct ComicsTabShell: View {
         let frame: CGRect
         if sidebarForm {
             let center = sidebarClusterCenter(in: geo)
-            frame = CGRect(
-                x: center.x - NavPillMetrics.railWidth / 2,
-                y: center.y + (clusterHeight / 2) - NavPillMetrics.railHeight,
-                width: NavPillMetrics.railWidth,
-                height: NavPillMetrics.railHeight
-            )
+            frame = ChromeGeometry.railPillFrame(clusterCenter: center, clusterHeight: clusterHeight)
         } else {
             let width = min(430, max(0, size.width - 28))
             let bottom = max(10, geo.safeAreaInsets.bottom - 6)
             frame = CGRect(
                 x: (size.width - width) / 2,
-                y: size.height - bottom - NavPillMetrics.barHeight,
+                y: size.height - bottom - ChromeMetrics.barHeight,
                 width: width,
-                height: NavPillMetrics.barHeight
+                height: ChromeMetrics.barHeight
             )
         }
         router.updateChromeForm(sidebarForm ? .sidebar : .bottomBar, frame: frame)
@@ -186,25 +196,33 @@ struct ComicsTabShell: View {
     /// Height of the sidebar cluster as currently composed (utility pills
     /// appear/disappear above the nav pill).
     private var clusterHeight: CGFloat {
-        var height = NavPillMetrics.railHeight
-        if router.activeCanGoBack { height += NavPillMetrics.utilitySize + NavPillMetrics.clusterSpacing }
-        if router.activeScrolledDown { height += NavPillMetrics.utilitySize + NavPillMetrics.clusterSpacing }
+        var height = ChromeMetrics.railHeight
+        if router.activeCanGoBack { height += ChromeMetrics.utilitySize + ChromeMetrics.clusterSpacing }
+        if router.activeScrolledDown { height += ChromeMetrics.utilitySize + ChromeMetrics.clusterSpacing }
         return height
     }
 
     // MARK: Sidebar cluster (trailing rail + separated utility pills)
 
-    /// The rail cluster's center: on the trailing edge (inside the 84pt
-    /// the site reserves), vertically centered slightly below center.
+    /// The rail cluster's center: on the trailing edge, anchored to the
+    /// VISIBLE right edge of the panel (the active tab's web view right
+    /// edge, which spans the full window), inside the 84pt the site
+    /// reserves; vertically centered slightly below center. Anchoring
+    /// to the safe-area edge instead was the build-20 bug: on the
+    /// closed Duo the trailing inset is the hinge dead zone, so the
+    /// cluster — rail and utility pills alike, in every page state —
+    /// sat that far inside the panel, over the content.
     private func sidebarClusterCenter(in geo: GeometryProxy) -> CGPoint {
-        CGPoint(
-            x: geo.size.width - geo.safeAreaInsets.trailing - 10 - NavPillMetrics.railWidth / 2,
-            y: geo.size.height / 2 + 30
+        let visibleRight = ChromeGeometry.visibleRightEdge(
+            webViewRightEdge: router.activeVisibleRightEdge,
+            containerWidth: geo.size.width,
+            trailingInset: geo.safeAreaInsets.trailing
         )
+        return ChromeGeometry.railClusterCenter(containerSize: geo.size, visibleRight: visibleRight)
     }
 
     private func sidebarCluster(in geo: GeometryProxy) -> some View {
-        VStack(spacing: NavPillMetrics.clusterSpacing) {
+        VStack(spacing: ChromeMetrics.clusterSpacing) {
             if router.activeScrolledDown {
                 utilityPill(systemImage: "arrow.up", label: "Scroll to top") {
                     router.scrollToTopOnActiveTab()
@@ -275,7 +293,7 @@ struct ComicsTabShell: View {
             Image(systemName: systemImage)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Color.white.opacity(0.92))
-                .frame(width: NavPillMetrics.utilitySize, height: NavPillMetrics.utilitySize)
+                .frame(width: ChromeMetrics.utilitySize, height: ChromeMetrics.utilitySize)
                 .background { glassCircle }
                 .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
                 .contentShape(Circle())
@@ -304,38 +322,20 @@ struct ComicsTabShell: View {
     }
 }
 
-// MARK: - Nav pill metrics
+// MARK: - The nav pill with the native continuous-lens hover
 
-private enum NavPillMetrics {
-    static let utilitySize: CGFloat = 44
-    static let clusterSpacing: CGFloat = 12
-
-    // Vertical (sidebar) pill: fixed size.
-    static let railWidth: CGFloat = 64
-    static let railItemWidth: CGFloat = 52
-    static let railItemHeight: CGFloat = 46
-
-    // Horizontal (bottom) pill: fixed height, width from the proposal.
-    static let barHeight: CGFloat = 62
-    static let barItemHeight: CGFloat = 50
-
-    static let itemSpacing: CGFloat = 2
-    static let pillPadding: CGFloat = 6
-
-    static var railHeight: CGFloat {
-        pillPadding * 2 + railItemHeight * 4 + itemSpacing * 3
-    }
-}
-
-// MARK: - The nav pill with the native hover-slide gesture
-
-/// The glass capsule holding the four tabs. Selection lives in an oval
-/// highlight that springs between items; while a finger is down, the
-/// highlight follows the finger instead, the item under it magnifies, and
-/// a selection haptic ticks whenever the hovered item changes — the
-/// press-hold-slide-release feel of the native bar Noah sent a video of.
-/// A plain tap is just a press and release on one item, so taps and
-/// slides share one path.
+/// The glass capsule holding the four tabs. At rest the selected item
+/// sits in a filled oval highlight. While a finger is down, a glass
+/// LENS forms over the pressed item and follows the finger
+/// CONTINUOUSLY — a spring-integrated value stepped at 60 Hz (see
+/// LensMath / SpringValue in ChromeGeometry.swift, where the math is
+/// unit-tested) — stretching elastically with its lag behind the
+/// finger, magnifying the icon under it through the glass, ticking a
+/// selection haptic as the nearest item changes. On release the lens
+/// settles onto the item under the finger and commits that tab;
+/// releasing past the ends or too far sideways commits nothing, like
+/// the native bar. A plain tap is a press and release on one item, so
+/// taps and slides share one path.
 private struct NavPill: View {
     let tabs: [ComicsTabShell.TabItem]
     let vertical: Bool
@@ -345,70 +345,130 @@ private struct NavPill: View {
 
     @State private var hoverIndex: Int?
     @State private var dragging = false
+    /// The lens's along-axis centre, spring-integrated; nil at rest.
+    @State private var lens: SpringValue?
+    /// Lens formation, 0 = resting size, 1 = fully formed held lens.
+    @State private var lensGrowth = SpringValue(0)
+    @State private var fingerAlong: CGFloat = 0
+    @State private var settleIndex: Int?
     private let feedback = UISelectionFeedbackGenerator()
+
+    /// Shared 60 Hz clock for the lens springs; a tick is a no-op
+    /// unless a lens is alive in this pill.
+    private static let lensClock = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
 
     private var selectedIndex: Int {
         tabs.firstIndex { $0.tab == selectedTab } ?? 0
     }
 
-    /// The item the oval highlight belongs to right now: the finger's item
-    /// while sliding, otherwise the selected tab.
-    private var activeIndex: Int {
-        hoverIndex ?? selectedIndex
+    /// Inset across the pill's axis (the native indicator's 4pt).
+    private var crossPadding: CGFloat {
+        vertical ? ChromeMetrics.railCrossPadding : ChromeMetrics.barCrossPadding
+    }
+
+    /// Inset at the pill's ends, along its axis.
+    private var endPadding: CGFloat {
+        vertical ? ChromeMetrics.railEndPadding : ChromeMetrics.barEndPadding
     }
 
     var body: some View {
         if vertical {
-            pill(size: CGSize(width: NavPillMetrics.railWidth, height: NavPillMetrics.railHeight))
-                .frame(width: NavPillMetrics.railWidth, height: NavPillMetrics.railHeight)
+            pill(size: CGSize(width: ChromeMetrics.railWidth, height: ChromeMetrics.railHeight))
+                .frame(width: ChromeMetrics.railWidth, height: ChromeMetrics.railHeight)
         } else {
             GeometryReader { gp in
                 pill(size: gp.size)
             }
-            .frame(height: NavPillMetrics.barHeight)
+            .frame(height: ChromeMetrics.barHeight)
         }
     }
 
     private func pill(size: CGSize) -> some View {
-        let itemSize = itemSize(in: size)
+        let item = itemSize(in: size)
         return ZStack(alignment: .topLeading) {
-            // The oval highlight: accent-tinted under the selected tab,
-            // plain glass-white while the finger is visiting another item.
-            Capsule()
-                .fill(activeIndex == selectedIndex ? accent.opacity(0.30) : Color.white.opacity(0.22))
-                .frame(width: itemSize.width, height: itemSize.height)
-                .offset(highlightOffset(in: size))
-                .animation(.spring(response: 0.32, dampingFraction: 0.82), value: activeIndex)
+            if lens == nil {
+                // Resting indicator: the selected item's filled oval.
+                Capsule()
+                    .fill(accent.opacity(0.30))
+                    .frame(width: item.width, height: item.height)
+                    .offset(highlightOffset(in: size))
+                    .animation(.spring(response: 0.32, dampingFraction: 0.82), value: selectedIndex)
+            } else {
+                lensView(size: size, item: item)
+            }
 
-            items(size: size, itemSize: itemSize)
+            items(size: size, itemSize: item)
         }
         .frame(width: size.width, height: size.height)
         .background { glassCapsule }
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
         .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
-        .scaleEffect(dragging ? 1.03 : 1.0)
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: dragging)
         .contentShape(Capsule())
         .gesture(dragGesture(size: size))
+        .onReceive(Self.lensClock) { _ in advanceLens(size: size) }
+    }
+
+    /// The held lens: brighter glass than the pill, sized by the
+    /// formation growth and the elastic stretch, centred on the
+    /// spring-integrated lens position. At full growth it stands proud
+    /// of the capsule across the axis, as the native lens does.
+    private func lensView(size: CGSize, item: CGSize) -> some View {
+        let itemExtent = vertical ? item.height : item.width
+        let itemCross = vertical ? item.width : item.height
+        let growth = min(max(lensGrowth.value, 0), 1.15)
+        let center = lens?.value ?? 0
+        let target = dragging
+            ? lensTarget(size: size, itemExtent: itemExtent)
+            : LensMath.itemCenter(index: settleIndex ?? selectedIndex, itemExtent: itemExtent,
+                                  spacing: ChromeMetrics.itemSpacing, endPadding: endPadding)
+        let stretch = LensMath.stretch(forLag: target - center)
+        let alongSize = LensMath.lensAlongSize(itemExtent: itemExtent, growth: growth) * stretch
+        let crossSize = LensMath.lensCrossSize(itemCross: itemCross, growth: growth) * (1 - (stretch - 1) * 0.3)
+        let pillCross = vertical ? size.width : size.height
+        let alongOrigin = center - alongSize / 2
+        let crossOrigin = (pillCross - crossSize) / 2
+        return Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay(Capsule().fill(Color.white.opacity(0.26)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.30), lineWidth: 1))
+            .frame(width: vertical ? crossSize : alongSize,
+                   height: vertical ? alongSize : crossSize)
+            .offset(x: vertical ? crossOrigin : alongOrigin,
+                    y: vertical ? alongOrigin : crossOrigin)
     }
 
     @ViewBuilder
     private func items(size: CGSize, itemSize: CGSize) -> some View {
         let layout = vertical
-            ? AnyLayout(VStackLayout(spacing: NavPillMetrics.itemSpacing))
-            : AnyLayout(HStackLayout(spacing: NavPillMetrics.itemSpacing))
+            ? AnyLayout(VStackLayout(spacing: ChromeMetrics.itemSpacing))
+            : AnyLayout(HStackLayout(spacing: ChromeMetrics.itemSpacing))
         layout {
             ForEach(Array(tabs.enumerated()), id: \.offset) { index, item in
                 itemView(index: index, item: item, itemSize: itemSize)
             }
         }
-        .padding(NavPillMetrics.pillPadding)
+        .padding(.horizontal, vertical ? crossPadding : endPadding)
+        .padding(.vertical, vertical ? endPadding : crossPadding)
     }
 
     private func itemView(index: Int, item: ComicsTabShell.TabItem, itemSize: CGSize) -> some View {
         let selected = index == selectedIndex
-        let distance = hoverIndex.map { abs(index - $0) }
-        let lift: CGFloat = distance == nil ? 1.0 : (distance == 0 ? 1.22 : (distance == 1 ? 1.07 : 1.0))
+        var scaleX: CGFloat = 1
+        var scaleY: CGFloat = 1
+        if let lens {
+            let itemExtent = vertical ? itemSize.height : itemSize.width
+            let center = LensMath.itemCenter(index: index, itemExtent: itemExtent,
+                                             spacing: ChromeMetrics.itemSpacing, endPadding: endPadding)
+            let mag = LensMath.magnification(distance: center - lens.value,
+                                             pitch: itemExtent + ChromeMetrics.itemSpacing)
+            if vertical {
+                scaleX = mag.cross
+                scaleY = mag.along
+            } else {
+                scaleX = mag.along
+                scaleY = mag.cross
+            }
+        }
         return Group {
             if vertical {
                 Image(systemName: selected ? item.selectedIcon : item.icon)
@@ -423,8 +483,7 @@ private struct NavPill: View {
             }
         }
         .foregroundStyle(selected ? accent : Color.white.opacity(0.78))
-        .scaleEffect(lift)
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: hoverIndex)
+        .scaleEffect(x: scaleX, y: scaleY)
         .frame(width: itemSize.width, height: itemSize.height)
         .contentShape(Rectangle())
         .accessibilityElement()
@@ -439,79 +498,133 @@ private struct NavPill: View {
             .overlay(Capsule().fill(Color.black.opacity(0.45)))
     }
 
+    // MARK: Lens spring driving
+
+    /// One 60 Hz step of the lens springs. While dragging, the centre
+    /// chases the finger's amplified target on the fast trail spring
+    /// and the lens grows to its held size; after release it settles
+    /// onto the committed (or previously selected) item on the slower
+    /// settle spring and shrinks back to a resting oval, at which
+    /// point the lens hands over to the resting indicator and dies.
+    private func advanceLens(size: CGSize) {
+        guard var current = lens else { return }
+        let dt: CGFloat = 1.0 / 60.0
+        let item = itemSize(in: size)
+        let itemExtent = vertical ? item.height : item.width
+        var growth = lensGrowth
+        if dragging {
+            current.step(target: lensTarget(size: size, itemExtent: itemExtent), dt: dt,
+                         response: ChromeMetrics.lensTrailResponse,
+                         dampingRatio: ChromeMetrics.lensTrailDamping)
+            growth.step(target: 1, dt: dt,
+                        response: ChromeMetrics.lensGrowResponse,
+                        dampingRatio: ChromeMetrics.lensGrowDamping)
+            lens = current
+            lensGrowth = growth
+        } else {
+            let target = LensMath.itemCenter(index: settleIndex ?? selectedIndex, itemExtent: itemExtent,
+                                             spacing: ChromeMetrics.itemSpacing, endPadding: endPadding)
+            current.step(target: target, dt: dt,
+                         response: ChromeMetrics.lensSettleResponse,
+                         dampingRatio: ChromeMetrics.lensSettleDamping)
+            growth.step(target: 0, dt: dt,
+                        response: ChromeMetrics.lensSettleResponse,
+                        dampingRatio: ChromeMetrics.lensSettleDamping)
+            if current.isSettled(target: target), growth.value < 0.02 {
+                lens = nil
+                lensGrowth = SpringValue(0)
+                settleIndex = nil
+            } else {
+                lens = current
+                lensGrowth = growth
+            }
+        }
+    }
+
+    private func lensTarget(size: CGSize, itemExtent: CGFloat) -> CGFloat {
+        let pillAlong = vertical ? size.height : size.width
+        return LensMath.lensTarget(
+            fingerAlong: fingerAlong,
+            pillCenter: pillAlong / 2,
+            firstCenter: LensMath.itemCenter(index: 0, itemExtent: itemExtent,
+                                             spacing: ChromeMetrics.itemSpacing, endPadding: endPadding),
+            lastCenter: LensMath.itemCenter(index: tabs.count - 1, itemExtent: itemExtent,
+                                            spacing: ChromeMetrics.itemSpacing, endPadding: endPadding)
+        )
+    }
+
     // MARK: Gesture math
 
     private func itemSize(in size: CGSize) -> CGSize {
         if vertical {
-            return CGSize(width: NavPillMetrics.railItemWidth, height: NavPillMetrics.railItemHeight)
+            return CGSize(width: ChromeMetrics.railItemWidth, height: ChromeMetrics.railItemHeight)
         }
-        let step = NavPillMetrics.itemSpacing
-        let width = (size.width - NavPillMetrics.pillPadding * 2 - step * CGFloat(tabs.count - 1)) / CGFloat(tabs.count)
-        return CGSize(width: width, height: NavPillMetrics.barItemHeight)
+        let step = ChromeMetrics.itemSpacing
+        let width = (size.width - endPadding * 2 - step * CGFloat(tabs.count - 1)) / CGFloat(tabs.count)
+        return CGSize(width: width, height: ChromeMetrics.barItemHeight)
     }
 
-    /// Offset of the highlight oval's top-left corner for the active item.
+    /// Offset of the resting oval's top-left corner for the selected item.
     private func highlightOffset(in size: CGSize) -> CGSize {
         let item = itemSize(in: size)
-        let step = NavPillMetrics.itemSpacing
+        let step = ChromeMetrics.itemSpacing
         if vertical {
             return CGSize(
-                width: NavPillMetrics.pillPadding,
-                height: NavPillMetrics.pillPadding + CGFloat(activeIndex) * (item.height + step)
+                width: crossPadding,
+                height: endPadding + CGFloat(selectedIndex) * (item.height + step)
             )
         }
         return CGSize(
-            width: NavPillMetrics.pillPadding + CGFloat(activeIndex) * (item.width + step),
-            height: NavPillMetrics.pillPadding
+            width: endPadding + CGFloat(selectedIndex) * (item.width + step),
+            height: crossPadding
         )
-    }
-
-    /// Which item a point is over, or nil when the finger has slid past
-    /// either end or wandered too far off the pill sideways — releasing
-    /// out there changes nothing, like the native bar.
-    private func index(at point: CGPoint, in size: CGSize) -> Int? {
-        let step = NavPillMetrics.itemSpacing
-        let item = itemSize(in: size)
-        let along: CGFloat
-        let across: CGFloat
-        let itemExtent: CGFloat
-        let pillExtent: CGFloat
-        if vertical {
-            along = point.y; across = point.x
-            itemExtent = item.height; pillExtent = size.height
-            guard across > -36, across < size.width + 36 else { return nil }
-        } else {
-            along = point.x; across = point.y
-            itemExtent = item.width; pillExtent = size.width
-            guard across > -36, across < size.height + 36 else { return nil }
-        }
-        guard along > -24, along < pillExtent + 24 else { return nil }
-        let raw = (along - NavPillMetrics.pillPadding + step / 2) / (itemExtent + step)
-        return min(max(Int(raw.rounded(.down)), 0), tabs.count - 1)
     }
 
     private func dragGesture(size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
+                let item = itemSize(in: size)
+                let itemExtent = vertical ? item.height : item.width
+                fingerAlong = vertical ? value.location.y : value.location.x
                 if !dragging {
                     dragging = true
                     feedback.prepare()
+                    let startIndex = LensMath.nearestIndex(along: fingerAlong, itemExtent: itemExtent,
+                                                           spacing: ChromeMetrics.itemSpacing,
+                                                           endPadding: endPadding, count: tabs.count)
+                    lens = SpringValue(LensMath.itemCenter(index: startIndex, itemExtent: itemExtent,
+                                                           spacing: ChromeMetrics.itemSpacing,
+                                                           endPadding: endPadding))
+                    lensGrowth = SpringValue(0)
+                    settleIndex = nil
+                    hoverIndex = startIndex
                 }
-                let idx = index(at: value.location, in: size)
-                if idx != hoverIndex {
-                    hoverIndex = idx
-                    if idx != nil {
-                        feedback.selectionChanged()
-                        feedback.prepare()
-                    }
+                let nearest = LensMath.nearestIndex(along: fingerAlong, itemExtent: itemExtent,
+                                                    spacing: ChromeMetrics.itemSpacing,
+                                                    endPadding: endPadding, count: tabs.count)
+                if nearest != hoverIndex {
+                    hoverIndex = nearest
+                    feedback.selectionChanged()
+                    feedback.prepare()
                 }
             }
             .onEnded { value in
                 dragging = false
-                let idx = index(at: value.location, in: size)
+                let item = itemSize(in: size)
+                let itemExtent = vertical ? item.height : item.width
+                let along = vertical ? value.location.y : value.location.x
+                let across = vertical ? value.location.x : value.location.y
+                let idx = LensMath.index(atAlong: along, across: across,
+                                         pillAlong: vertical ? size.height : size.width,
+                                         pillAcross: vertical ? size.width : size.height,
+                                         itemExtent: itemExtent, spacing: ChromeMetrics.itemSpacing,
+                                         endPadding: endPadding, count: tabs.count)
                 hoverIndex = nil
                 if let idx {
+                    settleIndex = idx
                     onSelect(tabs[idx].tab)
+                } else {
+                    settleIndex = selectedIndex
                 }
             }
     }

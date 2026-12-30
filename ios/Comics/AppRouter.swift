@@ -34,6 +34,7 @@ final class AppRouter: ObservableObject {
         didSet {
             refreshActiveCanGoBack()
             activeScrolledDown = scrolledDownByTab[selectedTab] ?? false
+            activeVisibleRightEdge = visibleRightEdgeByTab[selectedTab]
         }
     }
 
@@ -91,6 +92,23 @@ final class AppRouter: ObservableObject {
     func updateChromeForm(_ form: ChromeForm, frame: CGRect) {
         if chromeForm != form { chromeForm = form }
         if chromeBarFrame != frame { chromeBarFrame = frame }
+    }
+
+    /// Each tab's web view right edge in window coordinates, reported by
+    /// its controller on every layout pass (build 21). The shell anchors
+    /// the rail cluster to the ACTIVE tab's edge: the web view spans
+    /// the full window, so its right edge is the visible panel edge —
+    /// unlike the trailing safe-area inset, which on the closed Duo
+    /// measures the hinge dead zone and parked build 20's rail that far
+    /// inside the panel, over the content.
+    private var visibleRightEdgeByTab: [AppTab: CGFloat] = [:]
+    @Published private(set) var activeVisibleRightEdge: CGFloat?
+
+    func updateVisibleRightEdge(_ value: CGFloat, for tab: AppTab) {
+        visibleRightEdgeByTab[tab] = value
+        if tab == selectedTab, activeVisibleRightEdge != value {
+            activeVisibleRightEdge = value
+        }
     }
 
     private var handlers: [AppTab: (AppTabRoute) -> Void] = [:]
