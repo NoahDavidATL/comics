@@ -23,6 +23,13 @@ struct KHCXSet: Equatable {
     var items: [KHCXItem]
     /// set.title || name + (suffix || " Connecting Variants")
     var title: String
+    // The artist-page fields (the web's cxSetHtml): a cols > 0
+    // set lays out as a grid, a nodl set has no panorama
+    // download, and note renders under the heading. Home rows
+    // ignore them.
+    var cols: Int = 0
+    var nodl: Bool = false
+    var note: String? = nil
 }
 
 private let khCXSetsB64 =
@@ -704,7 +711,10 @@ private func khDecodeCXSets() -> [(artist: String, sets: [KHCXSet])] {
             let suffix = s["suffix"] as? String
             let title = (s["title"] as? String) ?? (name + (suffix ?? " Connecting Variants"))
             return KHCXSet(id: id, name: name, suffix: suffix,
-                           theme: (s["theme"] as? Bool) ?? false, items: items, title: title)
+                           theme: (s["theme"] as? Bool) ?? false, items: items, title: title,
+                           cols: (s["cols"] as? NSNumber)?.intValue ?? 0,
+                           nodl: (s["nodl"] as? Bool) ?? false,
+                           note: s["note"] as? String)
         }
         return (artist: artist, sets: sets)
     }

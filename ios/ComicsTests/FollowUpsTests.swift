@@ -42,29 +42,25 @@ final class FollowUpsTests: XCTestCase {
         XCTAssertEqual(timeless?.nodl, true)
         XCTAssertEqual(timeless?.theme, true)
         XCTAssertEqual(timeless?.items.count, 2)
-        XCTAssertEqual(timeless?.items.first?.rel, "Marvel/Spider-Man/Spider-Man #1.pdf")
-        XCTAssertEqual(timeless?.items.first?.img, "https://img/1.jpg")
+        XCTAssertEqual(timeless?.items.first?.relPath, "Marvel/Spider-Man/Spider-Man #1.pdf")
+        XCTAssertEqual(timeless?.items.first?.imageURL, "https://img/1.jpg")
         XCTAssertEqual(artists["Arthur Adams"]?.first?.cols, 4)
         XCTAssertEqual(artists["Arthur Adams"]?.first?.note, "A note.")
         XCTAssertEqual(alias["alex ross"], "Alex Ross")
     }
 
     func testCXDisplayTitle() {
-        // Explicit title wins (the Timeless case carries its own
-        // name as title on the web via set.title || name+suffix;
-        // here name + default suffix).
-        let plain = KHCXSet(id: "a", name: "Avengers vs. X-Men", parts: "", cols: 0,
-                            suffix: nil, title: nil, nodl: false, theme: false,
-                            note: nil, items: [])
-        XCTAssertEqual(khCXDisplayTitle(plain), "Avengers vs. X-Men Connecting Variants")
-        let titled = KHCXSet(id: "b", name: "X", parts: "", cols: 0,
-                             suffix: " Connecting Covers", title: "Custom Title",
-                             nodl: false, theme: false, note: nil, items: [])
+        // The decoder computes set.title as the web renders it:
+        // explicit title wins, else name + suffix, else name +
+        // " Connecting Variants".
+        let (artists, _) = khParseCXSets(cxFixture())
+        XCTAssertEqual(khCXDisplayTitle((artists["Alex Ross"] ?? [])[1]),
+                       "Avengers vs. X-Men Connecting Variants")
+        XCTAssertEqual(khCXDisplayTitle((artists["Arthur Adams"] ?? [])[0]),
+                       "Original Sin Connecting Covers")
+        let titled = KHCXSet(id: "b", name: "X", suffix: " Connecting Covers",
+                             theme: false, items: [], title: "Custom Title")
         XCTAssertEqual(khCXDisplayTitle(titled), "Custom Title")
-        let suffixed = KHCXSet(id: "c", name: "Original Sin", parts: "", cols: 4,
-                               suffix: " Connecting Covers", title: nil,
-                               nodl: false, theme: false, note: nil, items: [])
-        XCTAssertEqual(khCXDisplayTitle(suffixed), "Original Sin Connecting Covers")
     }
 
     func testCXIssuesWord() {

@@ -1078,25 +1078,6 @@ struct NativeCreatorView: View {
         for row in store.byDir.values { out[row.d] = khExploreLite(row, store: store) }
         return out
     }
-    /// This artist's connecting-variant sets (CX_SETS), with
-    /// their owned items in set order.
-    private var cxSets: [(set: KHCXSet, owned: [(path: String, imageURL: String?)])] {
-        let bd = byDirLite
-        let paths = Set((store.iss ?? [:]).keys)
-        var out: [(set: KHCXSet, owned: [(path: String, imageURL: String?)])] = []
-        for entry in khCXSets() where entry.artist == name {
-            for set in entry.sets {
-                let owned = set.items.compactMap { item -> (path: String, imageURL: String?)? in
-                    guard let full = khCXOwnedPath(rel: item.relPath, byDir: bd, issuePaths: paths)
-                    else { return nil }
-                    return (path: full, imageURL: item.imageURL)
-                }
-                if owned.count >= 2 { out.append((set: set, owned: owned)) }
-            }
-        }
-        return out
-    }
-
     var body: some View {
         List {
             if !creditedDirs.isEmpty {
@@ -1171,34 +1152,7 @@ struct NativeCreatorView: View {
                     Text("Variant Covers")
                 }
             }
-            ForEach(Array(cxSets.enumerated()), id: \.offset) { _, entry in
-                Section {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 10) {
-                            ForEach(Array(entry.owned.enumerated()), id: \.offset) { i, item in
-                                Button {
-                                    flowItems = khCXVariantList(artist: name, byDir: byDirLite,
-                                                                issuePaths: Set((store.iss ?? [:]).keys))
-                                        .map { KHCoverFlowItem(path: $0.path, title: khBookName($0.path),
-                                                               imageURL: $0.imageURL) }
-                                    flowStart = flowItems?.firstIndex { $0.path == item.path } ?? 0
-                                } label: {
-                                    KHRemoteImage(urlString: item.imageURL
-                                        ?? store.coverCardURL(path: item.path)
-                                        ?? store.coverURL(path: item.path))
-                                        .frame(width: 84, height: 126)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                } header: {
-                    Text("Connecting Covers: " + entry.set.name)
-                }
-            }
-            if creditedDirs.isEmpty && pitches.isEmpty && variants.isEmpty && cxSets.isEmpty {
+            if creditedDirs.isEmpty && pitches.isEmpty && variants.isEmpty {
                 Text("Nothing in your library credits \(name) yet.")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.65))

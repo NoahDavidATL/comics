@@ -13,31 +13,17 @@ import Foundation
 // (set title), vaIssuesWord (the count label), cxVariantList /
 // cxGalleryList (the Cover Flow list).
 
-struct KHCXItem: Equatable {
-    var title: String
-    var rel: String        // library-relative path ("Marvel/... .pdf")
-    var img: String        // variant cover image URL (may be "")
-}
-
-struct KHCXSet: Equatable {
-    var id: String
-    var name: String
-    var parts: String
-    var cols: Int
-    var suffix: String?
-    var title: String?
-    var nodl: Bool
-    var theme: Bool
-    var note: String?
-    var items: [KHCXItem]
-}
+// The set/item types live in HomeData.swift (shared with the
+// Home Connecting Variants rows, whose embedded copy of CX_SETS
+// is verified identical to the served cx-sets.json this file's
+// parser reads).
 
 /// The set's heading, exactly as the web renders it (cxSetHtml):
 /// an explicit title wins, else name + suffix (default
-/// " Connecting Variants").
+/// " Connecting Variants") — precomputed into KHCXSet.title by
+/// both decoders.
 func khCXDisplayTitle(_ set: KHCXSet) -> String {
-    if let t = set.title, !t.isEmpty { return t }
-    return set.name + (set.suffix ?? " Connecting Variants")
+    set.title
 }
 
 /// "1 Issue" / "12 Issues" (vaIssuesWord, en-US grouping).
@@ -85,10 +71,10 @@ func khCXGalleryList(sets: [KHCXSet],
     var seen = Set<String>()
     for set in sets {
         for item in set.items {
-            let full = khLibraryPath(forVariantRel: item.rel)
+            let full = khLibraryPath(forVariantRel: item.relPath)
             guard isOwned(full), !seen.contains(full) else { continue }
             seen.insert(full)
-            out.append(KHCXGalleryEntry(path: full, img: item.img, variant: true))
+            out.append(KHCXGalleryEntry(path: full, img: item.imageURL ?? "", variant: true))
         }
     }
     for path in creditedPaths where !seen.contains(path) {
@@ -128,21 +114,21 @@ func khParseCXSets(_ obj: [String: Any]) -> (artists: [String: [KHCXSet]], alias
             let items = cxJArr(s["items"]).compactMap { rawItem -> KHCXItem? in
                 let parts = cxJArr(rawItem)
                 guard parts.count >= 2,
-                      let title = cxJStr(parts[0]),
+                      let label = cxJStr(parts[0]),
                       let rel = cxJStr(parts[1]) else { return nil }
-                return KHCXItem(title: title, rel: rel,
-                                img: parts.count > 2 ? (cxJStr(parts[2]) ?? "") : "")
+                return KHCXItem(label: label, relPath: rel,
+                                imageURL: parts.count > 2 ? cxJStr(parts[2]) : nil)
             }
+            let suffix = cxJStr(s["suffix"])
             return KHCXSet(
                 id: id, name: nm,
-                parts: cxJStr(s["parts"]) ?? "",
-                cols: cxJInt(s["cols"]) ?? 0,
-                suffix: cxJStr(s["suffix"]),
-                title: cxJStr(s["title"]),
-                nodl: cxJBool(s["nodl"]),
+                suffix: suffix,
                 theme: cxJBool(s["theme"]),
-                note: cxJStr(s["note"]),
-                items: items)
+                items: items,
+                title: cxJStr(s["title"]) ?? (nm + (suffix ?? " Connecting Variants")),
+                cols: cxJInt(s["cols"]) ?? 0,
+                nodl: cxJBool(s["nodl"]),
+                note: cxJStr(s["note"]))
         }
         if !sets.isEmpty { artists[name] = sets }
     }

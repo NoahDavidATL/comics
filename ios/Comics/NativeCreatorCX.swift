@@ -22,7 +22,7 @@ struct KHCXSetsSection: View {
     let name: String
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
-    @State private var flow: KHCoverFlowRequest? = nil
+    @State private var flow: KHCXGalleryRequest? = nil
     @State private var shareItems: [Any]? = nil
 
     private var artist: String? {
@@ -102,7 +102,7 @@ struct KHCXSetsSection: View {
                 }
             }
             .fullScreenCover(item: $flow) { req in
-                KHCoverFlowView(artist: artist, entries: req.entries, start: req.index)
+                KHCXGalleryView(artist: artist, entries: req.entries, start: req.index)
             }
             .sheet(isPresented: Binding(get: { shareItems != nil },
                                          set: { if !$0 { shareItems = nil } })) {
@@ -114,15 +114,15 @@ struct KHCXSetsSection: View {
     }
 
     private func card(_ item: KHCXItem, artist: String) -> some View {
-        let full = khLibraryPath(forVariantRel: item.rel)
+        let full = khLibraryPath(forVariantRel: item.relPath)
         // iss is keyed by the library-relative path.
-        let owned = store.iss?[item.rel] != nil
-        let img = !item.img.isEmpty ? item.img
-            : (store.coverCardURL(path: full) ?? store.coverURL(path: full) ?? "")
+        let owned = store.iss?[item.relPath] != nil
+        let img = item.imageURL.flatMap { $0.isEmpty ? nil : $0 }
+            ?? store.coverCardURL(path: full) ?? store.coverURL(path: full) ?? ""
         return Button {
-            let gi = khCXGalleryIndex(gallery, path: full, img: item.img)
+            let gi = khCXGalleryIndex(gallery, path: full, img: (item.imageURL ?? ""))
             if gi >= 0 {
-                flow = KHCoverFlowRequest(entries: gallery, index: gi)
+                flow = KHCXGalleryRequest(entries: gallery, index: gi)
             } else {
                 _ = router.presentNativeIssue(full)
             }
@@ -131,7 +131,7 @@ struct KHCXSetsSection: View {
                 .aspectRatio(2 / 3, contentMode: .fill)
                 .frame(maxWidth: .infinity)
                 .clipped()
-                .accessibilityLabel(item.title + " Variant Cover")
+                .accessibilityLabel(item.label + " Variant Cover")
         }
         .buttonStyle(.plain)
         .disabled(!owned)
@@ -155,7 +155,7 @@ struct KHCXSetsSection: View {
     }
 }
 
-struct KHCoverFlowRequest: Identifiable {
+struct KHCXGalleryRequest: Identifiable {
     let id = UUID()
     var entries: [KHCXGalleryEntry]
     var index: Int
@@ -179,7 +179,7 @@ struct KHShareSheet: UIViewControllerRepresentable {
 // the variant image when the entry carries one, else the book's
 // own cover (the web's heroArt fallback).
 
-struct KHCoverFlowView: View {
+struct KHCXGalleryView: View {
     let artist: String
     let entries: [KHCXGalleryEntry]
     @State private var index: Int
