@@ -22,7 +22,7 @@ struct ComicsWebView: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> ComicsWebViewController {
         let controller = ComicsWebViewController()
-        controller.tab = tab
+        controller.appTab = tab
         return controller
     }
     func updateUIViewController(_ controller: ComicsWebViewController, context: Context) {}
@@ -37,7 +37,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private var lastRequested: URL = ComicsSite.home
 
     /// Which tab of the native shell this web view belongs to; set before the view loads.
-    var tab: AppTab = .home
+    var appTab: AppTab = .home
     private var didAutoFocusSearch = false
 
     /// A cold-launch Spotlight route whose comic is already downloaded: the native
@@ -90,7 +90,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         bridge.onOpenOfflineComic = { [weak self] path in self?.openOfflineComic(path: path) ?? false }
 
         // Only the tab the app launched into shows the native launch overlay.
-        if tab == AppRouter.shared.launchTab {
+        if appTab == AppRouter.shared.launchTab {
             setupLaunchOverlay(background: launchBg)
         }
 
@@ -108,7 +108,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         // AppRouter took the launch route out of AppNavigationRouter; if it was aimed at
         // this tab, it becomes this tab's first load. Warm routes (Quick Actions,
         // Spotlight, push) arrive through AppRouter registration below.
-        let launchRoute = AppRouter.shared.takeInitialRoute(for: tab)
+        let launchRoute = AppRouter.shared.takeInitialRoute(for: appTab)
         if let route = launchRoute, case .comicPath(let path) = route, OfflineComicStore.shared.has(path) {
             // Spotlight only indexes downloaded comics: open the local file in the
             // native reader (presented in viewDidAppear) over a home page base,
@@ -123,14 +123,14 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         } else {
             load(startURL)
         }
-        AppRouter.shared.register(tab: tab) { [weak self] route in
+        AppRouter.shared.register(tab: appTab) { [weak self] route in
             self?.applyTabRoute(route)
         }
     }
 
     /// The page this tab opens at when no launch route overrides it.
     private var startURL: URL {
-        switch tab {
+        switch appTab {
         case .home:
             return ComicsSite.home
         case .library:
@@ -169,7 +169,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         BackgroundDownloadManager.shared.refreshCookies()
         AppNavigationRouter.shared.flushPending()
         // The Search tab brings up the search field (and keyboard) the first time it appears.
-        if tab == .search && !didAutoFocusSearch {
+        if appTab == .search && !didAutoFocusSearch {
             didAutoFocusSearch = true
             beginSearchKeyboardFocus()
         }
