@@ -180,7 +180,9 @@ extension ExploreModelTests {
 
 final class GsHelperTests: XCTestCase {
     func testGsRank() {
-        XCTAssertEqual(khGsRank("Spider-Man", "spider-man"), 0)
+        // qn arrives pre-normalized (the parsed query terms
+        // joined with spaces), as in the web's gsRank calls.
+        XCTAssertEqual(khGsRank("Spider-Man", "spider man"), 0)
         XCTAssertEqual(khGsRank("Spider-Gwen", "spider"), 1)
         XCTAssertEqual(khGsRank("The Amazing Spider-Man", "spider"), 2)
         XCTAssertEqual(khGsRank("Hulk", "spider"), 3)
