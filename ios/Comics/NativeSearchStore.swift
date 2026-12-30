@@ -80,6 +80,13 @@ final class NativeSearchStore: ObservableObject {
     private(set) var kdCreators: [(name: String, ids: [String])] = []
     private(set) var r9New: [KHNamedRx] = []
     private(set) var r9Locations: [KHLocation] = []
+    /// R9.CO curated reading orders by hero name, R9.XO chapters
+    /// by id, and R9.TEAMS rosters (character page, §10).
+    private(set) var r9Curated: [String: KHCuratedDef] = [:]
+    private(set) var r9XO: [String: KHCuratedChapter] = [:]
+    private(set) var r9Teams: [String: [(String, [String])]] = [:]
+    /// years.json "l" entries: [dir: (latest date, latest path)].
+    private(set) var yrsLatest: [String: (date: String, path: String)] = [:]
     private(set) var readsDone: Set<String> = []
     private(set) var charImages: [String: String] = [:]
 
@@ -342,7 +349,12 @@ final class NativeSearchStore: ObservableObject {
         guard let data = await fetchVersioned("years.json"), let text = gunzipToString(data),
               let obj = parseJSON(text) as? [String: Any] else { return }
         var map: [String: [String: (a: String, z: String)]] = [:]
+        var latest: [String: (date: String, path: String)] = [:]
         for (dir, v) in obj {
+            let l = khJArr(khJDict(v)["l"])
+            if l.count > 1, let ld = khJStr(l[0]), let lp = khJStr(l[1]) {
+                latest[dir] = (date: ld, path: lp)
+            }
             let ymap = khJDict(khJDict(v)["y"])
             var inner: [String: (a: String, z: String)] = [:]
             for (year, rawEntry) in ymap {
@@ -353,6 +365,7 @@ final class NativeSearchStore: ObservableObject {
             map[dir] = inner
         }
         yrs = map
+        yrsLatest = latest
         bump()
     }
 
@@ -459,7 +472,31 @@ final class NativeSearchStore: ObservableObject {
         r9Locations = khJArr(obj["L"]).compactMap { raw -> KHLocation? in
             let l = khJDict(raw)
             guard let id = khJStr(l["id"]), let rx = khJStr(l["rx"]) else { return nil }
-            return KHLocation(id: id, n: khJStr(l["n"]) ?? "", g: khJStr(l["g"]) ?? "", rx: rx)
+            return KHLocation(id: id, n: khJStr(l["n"]) ?? "", g: khJStr(l["g"]) ?? "", rx: rx,
+                              ch: khJArr(l["ch"]).compactMap { khJStr($0) },
+                              ev: khJArr(l["ev"]).compactMap { khJStr($0) },
+                              i: khJStr(l["i"]) ?? "",
+                              src: khJStr(l["src"]))
+        }
+        r9Curated = Self.parseCurated(obj["CO"])
+        if let xoArr = obj["XO"] as? [Any] {
+            var xo: [String: KHCuratedChapter] = [:]
+            for raw in xoArr {
+                if let ch = Self.parseCuratedChapter(raw) { xo[ch.id] = ch }
+            }
+            r9XO = xo
+        }
+        if let teams = obj["TEAMS"] as? [String: Any] {
+            var parsed: [String: [(String, [String])]] = [:]
+            for (name, raw) in teams {
+                let groups = khJArr(khJDict(raw)["groups"]).map { graw -> (String, [String]) in
+                    let g = khJArr(graw)
+                    return (khJStr(g.count > 0 ? g[0] : nil) ?? "",
+                            khJArr(g.count > 1 ? g[1] : nil).compactMap { khJStr($0) })
+                }
+                parsed[name] = groups
+            }
+            r9Teams = parsed
         }
         if let c = obj["C"] as? [String: Any] {
             var imgs: [String: String] = [:]
@@ -507,6 +544,84 @@ final class NativeSearchStore: ObservableObject {
     func locArtURL(id: String) -> String? {
         guard let ver = assetVersion else { return nil }
         return khSiteOrigin + "/v/" + ver + "/loc-" + id + ".webp"
+    }
+
+    /// The web's faArt(): the debut art at
+    /// /v/<version>/debut-<slug>.jpg for FA-table names.
+    func debutArtURL(name: String) -> String? {
+        guard let d = khDebutFor(name), let slug = d.art,
+              let ver = assetVersion else { return nil }
+        return khSiteOrigin + "/v/" + ver + "/debut-" + slug + ".jpg"
+    }
+
+    /// curatedOrderDef: R9.CO[hero], or the X-Men chapter list
+    /// wrapped as a definition.
+    func curatedDef(for hero: String) -> KHCuratedDef? {
+        if let def = r9Curated[hero] { return def }
+        if hero == "X-Men" && !r9XO.isEmpty {
+            return KHCuratedDef(ch: r9XO.values.sorted { $0.id < $1.id })
+        }
+        return nil
+    }
+
+    static func parseCuratedChapter(_ raw: Any) -> KHCuratedChapter? {
+        let c = khJDict(raw)
+        guard let id = khJStr(c["id"]) else { return nil }
+        var arcs: [KHCuratedArc] = []
+        for araw in khJArr(c["arcs"]) {
+            let a = khJDict(araw)
+            var arc = KHCuratedArc(n: khJStr(a["n"]) ?? "")
+            for iraw in khJArr(a["it"]) {
+                let it = khJArr(iraw)
+                guard let rel = khJStr(it.count > 0 ? it[0] : nil) else { continue }
+                arc.items.append(KHCuratedItem(
+                    rel: rel,
+                    tie: (it.count > 1 ? khJInt(it[1]) : nil) ?? 0,
+                    lab: khJStr(it.count > 2 ? it[2] : nil) ?? ""))
+            }
+            for rraw in khJArr(a["rules"]) {
+                let r = khJDict(rraw)
+                var rule = KHCuratedRule()
+                rule.xo = khJStr(r["xo"])
+                rule.file = khJStr(r["file"])
+                rule.ord = khJStr(r["ord"])
+                rule.dir = khJStr(r["dir"])
+                rule.rx = khJStr(r["rx"])
+                let nums = khJArr(r["nums"])
+                if nums.count > 1, let n0 = khJInt(nums[0]), let n1 = khJInt(nums[1]) {
+                    rule.nums = (n0, n1)
+                }
+                rule.fexcl = khJStr(r["fexcl"])
+                rule.fmatch = khJStr(r["fmatch"])
+                rule.forder = khJBool(r["forder"])
+                rule.excl = khJStr(r["excl"])
+                rule.tie = khJInt(r["tie"]) ?? 0
+                rule.lab = khJStr(r["lab"]) ?? ""
+                arc.rules.append(rule)
+            }
+            arcs.append(arc)
+        }
+        return KHCuratedChapter(id: id, k: khJStr(c["k"]) ?? "",
+                                t: khJStr(c["t"]) ?? "",
+                                y: khJStr(c["y"]) ?? "",
+                                b: khJStr(c["b"]) ?? "",
+                                track: khJStr(c["track"]) ?? "main",
+                                arcs: arcs)
+    }
+
+    static func parseCurated(_ raw: Any?) -> [String: KHCuratedDef] {
+        guard let raw else { return [:] }
+        var out: [String: KHCuratedDef] = [:]
+        for (hero, draw) in khJDict(raw) {
+            let d = khJDict(draw)
+            var def = KHCuratedDef()
+            def.src = khJStr(d["src"])
+            def.start = khJStr(d["start"])
+            def.startLabel = khJStr(d["startLabel"])
+            def.ch = khJArr(d["ch"]).compactMap { parseCuratedChapter($0) }
+            out[hero] = def
+        }
+        return out
     }
 
     /// variant-artists.json: { artists: { name: { default,

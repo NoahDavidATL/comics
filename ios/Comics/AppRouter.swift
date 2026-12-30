@@ -563,7 +563,12 @@ final class AppRouter: ObservableObject {
                let presenter = nativeCreatorPresenter {
                 return presenter(name)
             }
-        case "char", "topic":
+        case "char":
+            if let name = spec["name"] as? String,
+               let rx = spec["rx"] as? String {
+                return presentShelfModal(name: name, rx: rx, kind: "char")
+            }
+        case "topic":
             if let name = spec["name"] as? String,
                let rx = spec["rx"] as? String,
                let presenter = nativeShelfPresenter {
@@ -928,10 +933,10 @@ final class AppRouter: ObservableObject {
 
     /// Present a character/topic shelf page (Phase 5).
     @discardableResult
-    func presentShelfModal(name: String, rx: String) -> Bool {
+    func presentShelfModal(name: String, rx: String, kind: String = "topic") -> Bool {
         guard let top = khTopViewController() else { return false }
         var host: UIHostingController<NativeShelfRootView>!
-        host = UIHostingController(rootView: NativeShelfRootView(name: name, rx: rx) {
+        host = UIHostingController(rootView: NativeShelfRootView(name: name, rx: rx, kind: kind) {
             host.dismiss(animated: true)
         })
         host.modalPresentationStyle = .fullScreen

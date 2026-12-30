@@ -22,6 +22,13 @@ struct KHCoverFlowItem: Identifiable, Equatable {
     var imageURL: String? = nil
     /// Event items open the event page on selection.
     var eventId: String? = nil
+    /// Reading-order child-group items open that group's page.
+    var orderGroupIndex: Int? = nil
+    /// Topic items open the topic page with this pattern.
+    var topicRx: String? = nil
+    /// Chapter items carry their curated chapter id (the
+    /// character page scrolls to the chapter on selection).
+    var chapterId: String? = nil
 }
 
 struct KHCoverFlowView: View {

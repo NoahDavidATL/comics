@@ -103,6 +103,10 @@ struct KHLocation: Equatable {
     var n: String
     var g: String
     var rx: String
+    var ch: [String] = []
+    var ev: [String] = []
+    var i: String = ""
+    var src: String? = nil
 }
 
 func khEventProgress(resolved: [String?], reads: [String: KHReadState]) -> KHEventProgress {
@@ -758,4 +762,652 @@ func khYearCountText(_ s: KHSeriesLite) -> String {
         return n(nb, "Book", "Books") + " \u{00B7} " + n(ni, "Issue", "Issues")
     }
     return ni > 0 ? n(ni, "Issue", "Issues") : n(nb, "Book", "Books")
+}
+
+// MARK: - Character / Location / Topic pages (§10/§16, openChar / openLoc / openTopic)
+//
+// Pure logic ported from home.js: the FA debut table (var FA /
+// FAART, home.js ~8720), seriesIssuesText, latestPath,
+// charOrderFrom (the merged reading-order merge), the curated
+// order engine (curatedOrderDef / coResolve / coOwnedPaths),
+// buildCharTimelineData / buildKidTimelineData /
+// cfEventsForApps, and the location event resolution
+// (locEvents / locEvKey).
+
+struct KHDebut: Equatable {
+    var name: String
+    var title: String
+    var year: Int
+    var keys: [String]
+    var num: Int
+    var art: String?
+}
+
+/// The web's FA table, transcribed verbatim from home.js
+/// (generated from source, not retyped).
+let khDebuts: [KHDebut] = [
+    KHDebut(name: "Spider-Man", title: "Amazing Fantasy #15", year: 1962, keys: ["amazingfantasy"], num: 15, art: "spider-man"),
+    KHDebut(name: "Fantastic Four", title: "The Fantastic Four #1", year: 1961, keys: ["fantasticfour"], num: 1, art: "fantastic-four"),
+    KHDebut(name: "Hulk", title: "The Incredible Hulk #1", year: 1962, keys: ["incrediblehulk"], num: 1, art: "hulk"),
+    KHDebut(name: "Thor", title: "Journey into Mystery #83", year: 1962, keys: ["journeyintomystery"], num: 83, art: "thor"),
+    KHDebut(name: "Ant-Man (Hank Pym)", title: "Tales to Astonish #27", year: 1962, keys: ["talestoastonish"], num: 27, art: nil),
+    KHDebut(name: "Iron Man", title: "Tales of Suspense #39", year: 1962, keys: ["talesofsuspense"], num: 39, art: "iron-man"),
+    KHDebut(name: "Doctor Doom", title: "The Fantastic Four #5", year: 1962, keys: ["fantasticfour"], num: 5, art: nil),
+    KHDebut(name: "Doctor Strange", title: "Strange Tales #110", year: 1963, keys: ["strangetales"], num: 110, art: nil),
+    KHDebut(name: "X-Men", title: "The X-Men #1", year: 1963, keys: ["xmen", "uncannyxmen"], num: 1, art: "x-men"),
+    KHDebut(name: "Avengers", title: "The Avengers #1", year: 1963, keys: ["avengers"], num: 1, art: "avengers"),
+    KHDebut(name: "Scarlet Witch", title: "The X-Men #4", year: 1964, keys: ["xmen", "uncannyxmen"], num: 4, art: nil),
+    KHDebut(name: "Daredevil", title: "Daredevil #1", year: 1964, keys: ["daredevil"], num: 1, art: "daredevil"),
+    KHDebut(name: "Black Widow", title: "Tales of Suspense #52", year: 1964, keys: ["talesofsuspense"], num: 52, art: "black-widow"),
+    KHDebut(name: "Hawkeye", title: "Tales of Suspense #57", year: 1964, keys: ["talesofsuspense"], num: 57, art: nil),
+    KHDebut(name: "Kraven the Hunter", title: "The Amazing Spider-Man #15", year: 1964, keys: ["amazingspiderman"], num: 15, art: nil),
+    KHDebut(name: "Silver Surfer", title: "The Fantastic Four #48", year: 1966, keys: ["fantasticfour"], num: 48, art: "silver-surfer"),
+    KHDebut(name: "Black Panther", title: "Fantastic Four #52", year: 1966, keys: ["fantasticfour"], num: 52, art: "black-panther"),
+    KHDebut(name: "Captain Marvel", title: "Marvel Super-Heroes #13", year: 1968, keys: ["marvelsuperheroes"], num: 13, art: "captain-marvel"),
+    KHDebut(name: "Vision", title: "Avengers #57", year: 1968, keys: ["avengers"], num: 57, art: "vision"),
+    KHDebut(name: "Luke Cage", title: "Luke Cage, Hero for Hire #1", year: 1972, keys: ["lukecageheroforhire", "heroforhire"], num: 1, art: "luke-cage"),
+    KHDebut(name: "Ghost Rider", title: "Marvel Spotlight #5", year: 1972, keys: ["marvelspotlight"], num: 5, art: nil),
+    KHDebut(name: "Thanos", title: "The Invincible Iron Man #55", year: 1973, keys: ["ironman", "invincibleironman"], num: 55, art: nil),
+    KHDebut(name: "Punisher", title: "The Amazing Spider-Man #129", year: 1974, keys: ["amazingspiderman"], num: 129, art: "punisher"),
+    KHDebut(name: "Wolverine", title: "The Incredible Hulk #181", year: 1974, keys: ["incrediblehulk"], num: 181, art: "wolverine"),
+    KHDebut(name: "Storm", title: "Giant-Size X-Men #1", year: 1975, keys: ["giantsizexmen"], num: 1, art: "storm"),
+    KHDebut(name: "Moon Knight", title: "Werewolf by Night #32", year: 1975, keys: ["werewolfbynight"], num: 32, art: nil),
+    KHDebut(name: "Rocket Raccoon", title: "Marvel Preview #7", year: 1976, keys: ["marvelpreview"], num: 7, art: nil),
+    KHDebut(name: "Black Cat", title: "The Amazing Spider-Man #194", year: 1979, keys: ["amazingspiderman"], num: 194, art: nil),
+    KHDebut(name: "Venom", title: "The Amazing Spider-Man #300", year: 1988, keys: ["amazingspiderman"], num: 300, art: nil),
+    KHDebut(name: "Deadpool", title: "The New Mutants #98", year: 1991, keys: ["newmutants"], num: 98, art: nil),
+    KHDebut(name: "Carnage", title: "The Amazing Spider-Man #361", year: 1992, keys: ["amazingspiderman"], num: 361, art: nil),
+    KHDebut(name: "Miles Morales", title: "Ultimate Fallout #4", year: 2011, keys: ["ultimatefallout"], num: 4, art: nil),
+    KHDebut(name: "Ms. Marvel (Kamala Khan)", title: "All-New Marvel Now! Point One #1", year: 2014, keys: ["allnewmarvelnowpointone"], num: 1, art: nil),
+    KHDebut(name: "Human Torch (Jim Hammond)", title: "Marvel Comics #1", year: 1939, keys: ["marvelcomics"], num: 1, art: nil),
+    KHDebut(name: "Captain America", title: "Captain America Comics #1", year: 1941, keys: ["captainamericacomics"], num: 1, art: "captain-america"),
+    KHDebut(name: "Loki", title: "Journey into Mystery #85", year: 1962, keys: ["journeyintomystery"], num: 85, art: nil),
+    KHDebut(name: "Groot", title: "Tales to Astonish #13", year: 1960, keys: ["talestoastonish"], num: 13, art: nil),
+    KHDebut(name: "Wasp", title: "Tales to Astonish #44", year: 1963, keys: ["talestoastonish"], num: 44, art: nil),
+    KHDebut(name: "Kang the Conqueror", title: "The Avengers #8", year: 1964, keys: ["avengers"], num: 8, art: nil),
+    KHDebut(name: "Ultron", title: "The Avengers #54", year: 1968, keys: ["avengers"], num: 54, art: nil),
+    KHDebut(name: "Falcon", title: "Captain America #117", year: 1969, keys: ["captainamerica"], num: 117, art: nil),
+    KHDebut(name: "Blade", title: "The Tomb of Dracula #10", year: 1973, keys: ["tombofdracula"], num: 10, art: nil),
+    KHDebut(name: "Phoenix (Jean Grey)", title: "The X-Men #101", year: 1976, keys: ["xmen", "uncannyxmen"], num: 101, art: nil),
+    KHDebut(name: "Star-Lord", title: "Marvel Preview #4", year: 1976, keys: ["marvelpreview"], num: 4, art: nil),
+    KHDebut(name: "Nova (Richard Rider)", title: "Nova #1", year: 1976, keys: ["nova"], num: 1, art: "nova-richard-rider"),
+    KHDebut(name: "Elektra", title: "Daredevil #168", year: 1981, keys: ["daredevil"], num: 168, art: "elektra"),
+    KHDebut(name: "Kitty Pryde", title: "The X-Men #129", year: 1980, keys: ["xmen", "uncannyxmen"], num: 129, art: nil),
+    KHDebut(name: "Apocalypse", title: "X-Factor #5", year: 1986, keys: ["xfactor"], num: 5, art: nil),
+    KHDebut(name: "Cable", title: "The New Mutants #87", year: 1990, keys: ["newmutants"], num: 87, art: nil),
+    KHDebut(name: "Gambit", title: "Uncanny X-Men #266", year: 1990, keys: ["uncannyxmen"], num: 266, art: nil),
+]
+
+func khDebutFor(_ name: String) -> KHDebut? {
+    khDebuts.first { $0.name == name }
+}
+
+/// titleKey (home.js): lowercase, (year) groups removed, a
+/// leading "the" removed, non [a-z0-9#] stripped.
+func khTitleKey(_ x: String) -> String {
+    var s = x.lowercased()
+    s = s.replacingOccurrences(of: "\\((?:19|20)\\d\\d[^)]*\\)",
+                               with: "", options: .regularExpression)
+    if s.hasPrefix("the ") { s = String(s.dropFirst(4)) }
+    return s.filter { ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || $0 == "#" }
+}
+
+/// resolveSpec's book match: `#0*n` not followed by a digit or
+/// '.' (the exact variant also excludes '-').
+func khIssReMatch(_ text: String, num: Int, exact: Bool) -> Bool {
+    let pat = "#0*\(num)" + (exact ? "(?![0-9.\\-])" : "(?![0-9.])")
+    return text.range(of: pat, options: .regularExpression) != nil
+}
+
+/// faResolve + specSeries: candidate series are Marvel series
+/// whose titleKey is one of the debut's keys and whose year is
+/// not after the debut year, newest first; the first candidate
+/// with a book matching the exact issue regex (against the book
+/// name) or the loose one (against title or path) wins.
+func khResolveDebut(_ debut: KHDebut,
+                    series: [(dir: String, name: String, year: Int,
+                              books: [String])]) -> String? {
+    let cands = series.filter {
+        debut.keys.contains(khTitleKey($0.name))
+            && ($0.year == 0 || $0.year <= debut.year)
+    }.sorted { $0.year > $1.year }
+    for c in cands {
+        if let hit = c.books.first(where: {
+            khIssReMatch(khBookName($0), num: debut.num, exact: true)
+        }) { return hit }
+        if let hit = c.books.first(where: {
+            khIssReMatch($0, num: debut.num, exact: false)
+        }) { return hit }
+    }
+    return nil
+}
+
+/// seriesIssuesText: "N Series · M Issues · K Books" (the
+/// Books segment only when nonzero; singular forms at 1).
+func khSeriesIssuesText(_ m: [KHSeriesLite]) -> String {
+    var ni = 0, nb = 0
+    for s in m {
+        let i = s.ni ?? s.c
+        ni += i
+        nb += s.nb ?? max(0, s.c - i)
+    }
+    func fmt(_ n: Int) -> String {
+        n.formatted(.number.grouping(.automatic))
+    }
+    var out = "\(fmt(m.count)) Series \u{00B7} \(fmt(ni)) "
+        + (ni == 1 ? "Issue" : "Issues")
+    if nb > 0 {
+        out += " \u{00B7} \(fmt(nb)) " + (nb == 1 ? "Book" : "Books")
+    }
+    return out
+}
+
+/// latestPath: the series with the newest years-index latest
+/// entry wins; otherwise the newest-year series' first book.
+func khLatestPath(_ m: [KHSeriesLite],
+                  yrsLatest: [String: (date: String, path: String)],
+                  yearOf: (KHSeriesLite) -> Int) -> String? {
+    var best: (date: String, path: String)? = nil
+    for s in m {
+        if let l = yrsLatest[s.d], best == nil || l.date > best!.date {
+            best = l
+        }
+    }
+    if let best { return best.path }
+    return m.sorted { yearOf($0) < yearOf($1) }.last?.f
+}
+
+/// coBookKey: the curated engine's dedupe key for a path.
+func khCoBookKey(_ p: String) -> String {
+    var base = (p as NSString).lastPathComponent.lowercased()
+    base = base.replacingOccurrences(of: "\u{2026}", with: "...")
+    base = base.replacingOccurrences(of: "&", with: " and ")
+    return base.filter {
+        ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9")
+            || $0 == "#" || $0 == "."
+    }
+}
+
+/// charOrderFrom: the character page's merged reading order.
+/// Base = the order group's owned paths; each matched series'
+/// books that are not already present (by path or book key)
+/// form an "add" block, sorted naturally, and blocks are
+/// inserted in release-date order — backing off so an event's
+/// books are never split and a same-series run is not divided.
+func khCharOrderFrom(base: [String],
+                     adds: [(rel: String, year: Int, name: String,
+                            books: [String])],
+                     evOf: [String: Int],
+                     itemRel: (String) -> String) -> [String] {
+    var have = Set<String>()
+    var haveK = Set<String>()
+    for p in base { have.insert(p); haveK.insert("k:" + khCoBookKey(p)) }
+    var blocks: [(rel: String, year: Int, name: String, books: [String])] = []
+    for a in adds {
+        var bs = a.books.filter { !have.contains($0) && !haveK.contains("k:" + khCoBookKey($0)) }
+        bs = Array(Set(bs)).sorted { khNatCmp($0, $1) }
+        for p in bs { have.insert(p); haveK.insert("k:" + khCoBookKey(p)) }
+        if !bs.isEmpty {
+            blocks.append((rel: a.rel, year: a.year, name: a.name, books: bs))
+        }
+    }
+    blocks.sort {
+        if $0.rel != $1.rel { return $0.rel < $1.rel }
+        if $0.year != $1.year { return $0.year < $1.year }
+        return khNatCmp($0.name, $1.name)
+    }
+    var out = base
+    for a in blocks {
+        var at = out.count
+        for i in out.indices where itemRel(out[i]) > a.rel { at = i; break }
+        if at > 0 && at < out.count {
+            if let evk = evOf[out[at]], evOf[out[at - 1]] == evk {
+                while at > 0 && evOf[out[at - 1]] == evk { at -= 1 }
+            }
+            let d = khDirOf(out[at])
+            while at > 0 && khDirOf(out[at - 1]) == d
+                    && itemRel(out[at - 1]) > a.rel { at -= 1 }
+        }
+        out.insert(contentsOf: a.books, at: at)
+    }
+    return out
+}
+
+// MARK: Curated orders (R9.CO / R9.XO)
+
+struct KHCuratedItem: Equatable {
+    var rel: String
+    var tie: Int = 0
+    var lab: String = ""
+}
+
+struct KHCuratedRule: Equatable {
+    var xo: String? = nil
+    var file: String? = nil
+    var ord: String? = nil
+    var dir: String? = nil
+    var rx: String? = nil
+    var nums: (Int, Int)? = nil
+    var fexcl: String? = nil
+    var fmatch: String? = nil
+    var forder: Bool = false
+    var excl: String? = nil
+    var tie: Int = 0
+    var lab: String = ""
+
+    static func == (a: KHCuratedRule, b: KHCuratedRule) -> Bool {
+        a.xo == b.xo && a.file == b.file && a.ord == b.ord
+            && a.dir == b.dir && a.rx == b.rx
+            && a.nums?.0 == b.nums?.0 && a.nums?.1 == b.nums?.1
+            && a.fexcl == b.fexcl && a.fmatch == b.fmatch
+            && a.forder == b.forder && a.excl == b.excl
+            && a.tie == b.tie && a.lab == b.lab
+    }
+}
+
+struct KHCuratedArc: Equatable {
+    var n: String = ""
+    var items: [KHCuratedItem] = []
+    var rules: [KHCuratedRule] = []
+}
+
+struct KHCuratedChapter: Equatable {
+    var id: String
+    var k: String = ""
+    var t: String = ""
+    var y: String = ""
+    var b: String = ""
+    var track: String = "main"
+    var arcs: [KHCuratedArc] = []
+}
+
+struct KHCuratedDef: Equatable {
+    var ch: [KHCuratedChapter] = []
+    var src: String? = nil
+    var start: String? = nil
+    var startLabel: String? = nil
+}
+
+struct KHCoRow: Equatable {
+    var chId: String
+    var arc: String
+    var path: String
+    var tie: Int
+    var lab: String
+    var n: Int
+}
+
+struct KHCoChapter: Equatable {
+    var id: String
+    var k: String
+    var t: String
+    var y: String
+    var b: String
+    var track: String
+    var items: [KHCoRow]
+    var read: Int
+    var done: Bool
+    var cover: String?
+    var paths: [String] { items.map { $0.path } }
+}
+
+/// coIssNum: the first # number in a file name.
+func khCoIssNum(_ p: String) -> Double? {
+    let base = (p as NSString).lastPathComponent
+    guard let r = base.range(of: "#\\s*(\\d+(?:\\.\\d+)?)",
+                             options: .regularExpression) else { return nil }
+    return Double(base[r].dropFirst().trimmingCharacters(in: .whitespaces))
+}
+
+/// coResolve: expand a curated definition into chapters of
+/// owned rows. `owned` works on REL paths; dirFiles returns a
+/// directory's REL file paths; ordPaths returns an order
+/// group's owned FULL paths; rxDirs returns REL series dirs
+/// matching a regex. Dedupe is by full path and by book key,
+/// and — as on web — a side-story row consumes its dedupe keys
+/// even when side stories are hidden.
+func khCoResolve(_ def: KHCuratedDef?,
+                 xo: [String: KHCuratedChapter],
+                 incSide: Bool,
+                 owned: (String) -> Bool,
+                 dirFiles: (String) -> [String],
+                 ordPaths: (String) -> [String],
+                 rxDirs: (String) -> [String],
+                 isDone: (String) -> Bool) -> (chs: [KHCoChapter], items: [KHCoRow]) {
+    guard let def else { return ([], []) }
+    var seen = Set<String>(), seenK = Set<String>()
+    var chs: [KHCoChapter] = []
+    var items: [KHCoRow] = []
+    var step = 0
+    for c in def.ch {
+        var chItems: [KHCoRow] = []
+        func push(rel: String, tie: Int, lab: String, arc: String) {
+            guard owned(rel) else { return }
+            let fp = khFullPath(rel)
+            let k = khCoBookKey(rel)
+            if seen.contains(fp) || seenK.contains(k) { return }
+            seen.insert(fp); seenK.insert(k)
+            if tie != 0 && !incSide { return }
+            step += 1
+            let row = KHCoRow(chId: c.id, arc: arc, path: fp,
+                              tie: tie, lab: lab, n: step)
+            chItems.append(row); items.append(row)
+        }
+        for a in c.arcs {
+            if !a.items.isEmpty && a.rules.isEmpty {
+                for it in a.items {
+                    push(rel: it.rel, tie: it.tie, lab: it.lab, arc: a.n)
+                }
+            } else {
+                for r in a.rules {
+                    var got: [(rel: String, tie: Int, lab: String, arc: String)] = []
+                    if let xid = r.xo, let xc = xo[xid] {
+                        for xa in xc.arcs {
+                            for it in xa.items {
+                                if owned(it.rel) {
+                                    got.append((rel: it.rel,
+                                                tie: it.tie != 0 ? it.tie : r.tie,
+                                                lab: it.lab, arc: xa.n.isEmpty ? a.n : xa.n))
+                                }
+                            }
+                        }
+                    } else if let f = r.file {
+                        if owned(f) {
+                            got.append((rel: f, tie: r.tie, lab: r.lab, arc: a.n))
+                        }
+                    } else if let ordName = r.ord {
+                        let exRe = r.excl
+                        for op in ordPaths(ordName) {
+                            let rel = op.hasPrefix(khComicsRoot)
+                                ? String(op.dropFirst(khComicsRoot.count)) : op
+                            if let exRe, rel.range(of: exRe, options: [.regularExpression, .caseInsensitive]) != nil { continue }
+                            got.append((rel: rel, tie: r.tie, lab: "", arc: a.n))
+                        }
+                    } else if let d = r.dir {
+                        var fs = dirFiles(d)
+                        if let nums = r.nums {
+                            fs = fs.filter {
+                                guard let n = khCoIssNum($0) else { return false }
+                                let f = n.rounded(.down)
+                                return f >= Double(nums.0) && f <= Double(nums.1)
+                            }
+                        }
+                        if let fx = r.fexcl {
+                            fs = fs.filter {
+                                ($0 as NSString).lastPathComponent.range(
+                                    of: fx, options: [.regularExpression, .caseInsensitive]) == nil
+                            }
+                        }
+                        if let fm = r.fmatch {
+                            fs = fs.filter {
+                                ($0 as NSString).lastPathComponent.range(
+                                    of: fm, options: [.regularExpression, .caseInsensitive]) != nil
+                            }
+                            if r.forder {
+                                let alts = fm.components(separatedBy: "|")
+                                fs.sort { x, y in
+                                    let fx = (x as NSString).lastPathComponent
+                                    let fy = (y as NSString).lastPathComponent
+                                    let ix = alts.firstIndex {
+                                        fx.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil
+                                    } ?? -1
+                                    let iy = alts.firstIndex {
+                                        fy.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil
+                                    } ?? -1
+                                    return ix != iy ? ix < iy : khNatCmp(x, y)
+                                }
+                            } else {
+                                fs.sort { khNatCmp($0, $1) }
+                            }
+                        } else {
+                            fs.sort { khNatCmp($0, $1) }
+                        }
+                        for rp in fs {
+                            got.append((rel: rp, tie: r.tie, lab: r.lab, arc: a.n))
+                        }
+                    } else if let rx = r.rx {
+                        for rd in rxDirs(rx).sorted(by: khNatCmp) {
+                            for rp in dirFiles(rd).sorted(by: khNatCmp) {
+                                got.append((rel: rp, tie: r.tie, lab: "", arc: a.n))
+                            }
+                        }
+                    }
+                    for g in got {
+                        push(rel: g.rel, tie: g.tie, lab: g.lab, arc: g.arc)
+                    }
+                }
+            }
+        }
+        if chItems.isEmpty { continue }
+        let paths = chItems.map { $0.path }
+        let rd = paths.filter { isDone($0) }.count
+        chs.append(KHCoChapter(
+            id: c.id, k: c.k, t: c.t,
+            y: c.y.isEmpty ? khCfYearRange(paths, iss: [:], yrs: nil) : c.y,
+            b: c.b, track: c.track, items: chItems, read: rd,
+            done: rd >= paths.count, cover: paths.first))
+    }
+    return (chs, items)
+}
+
+/// coCta: the curated sheet's primary action — the def's start
+/// book when set, else the first unfinished row (or the first
+/// row, labelled Read Again, when all are done).
+func khCoCta(_ def: KHCuratedDef?, items: [KHCoRow],
+             isDone: (String) -> Bool)
+    -> (path: String, label: String)? {
+    guard !items.isEmpty else { return nil }
+    if let start = def?.start, !start.isEmpty {
+        let p = khFullPath(start)
+        return (p, def?.startLabel ?? "")
+    }
+    if let next = items.first(where: { !isDone($0.path) }) {
+        let started = items.contains { isDone($0.path) }
+        return (next.path, (started ? "Continue Reading: " : "Start Reading: ")
+                + khBookName(next.path))
+    }
+    return (items[0].path, "Read Again")
+}
+
+// MARK: Character events timeline
+
+struct KHCharTlPart: Equatable {
+    var n: Int
+    var name: String
+    var role: String
+    var year: Int
+    var path: String
+    var read: Bool
+    var next: Bool
+}
+
+struct KHCharTlItem: Equatable {
+    var id: String
+    var kid: Int? = nil
+    var title: String
+    var years: String
+    var year: Int
+    var era: String
+    var hook: String
+    var cover: String?
+    var total: Int
+    var read: Int
+    var done: Bool
+    var nextPath: String?
+    var nextName: String
+    var parts: [KHCharTlPart]
+}
+
+/// buildCharTimelineData: events sorted chronologically, each
+/// with its owned parts in order (role/year from the part
+/// record), progress, and next-unread pointer.
+func khBuildCharTimelineData(
+    _ evs: [KHEvent],
+    state: (KHEvent) -> (paths: [String?], own: [String]),
+    isDone: (String) -> Bool,
+    leadCover: (KHEvent) -> String?) -> [KHCharTlItem] {
+    let ordered = evs.sorted { a, b in
+        let a1 = a.y.count > 1 ? a.y[1] : a.y[0]
+        let b1 = b.y.count > 1 ? b.y[1] : b.y[0]
+        if a.y[0] != b.y[0] { return a.y[0] < b.y[0] }
+        if a1 != b1 { return a1 < b1 }
+        return (a.sn ?? a.n).localizedStandardCompare(b.sn ?? b.n) == .orderedAscending
+    }
+    return ordered.map { ev in
+        let st = state(ev)
+        let own = st.own
+        let rd = own.filter { isDone($0) }.count
+        let nextPath = own.first { !isDone($0) } ?? own.first
+        var parts: [KHCharTlPart] = []
+        for (i, it) in ev.o.enumerated() {
+            guard i < st.paths.count, let p = st.paths[i] else { continue }
+            parts.append(KHCharTlPart(
+                n: parts.count + 1, name: khBookName(p),
+                role: it.kind == "c" ? "Core" : "Tie-In",
+                year: it.year > 0 ? it.year : ev.y[0], path: p,
+                read: isDone(p), next: p == nextPath))
+        }
+        return KHCharTlItem(
+            id: ev.id, title: ev.sn ?? ev.n,
+            years: khEvYearRangeText(ev.y), year: ev.y[0],
+            era: khEvDecade(ev.y[0]), hook: ev.h,
+            cover: leadCover(ev), total: own.count, read: rd,
+            done: !own.isEmpty && rd >= own.count,
+            nextPath: nextPath,
+            nextName: nextPath.map { khBookName($0) } ?? (ev.sn ?? ev.n),
+            parts: parts)
+    }
+}
+
+/// buildKidTimelineData: the same card shape for reading-order
+/// child groups (all parts Core).
+func khBuildKidTimelineData(
+    _ kids: [(index: Int, group: KHOrderGroup, own: [String])],
+    isDone: (String) -> Bool,
+    extractYear: (String) -> Int,
+    yearRange: ([String]) -> String) -> [KHCharTlItem] {
+    kids.map { ki in
+        let own = ki.own
+        let rd = own.filter { isDone($0) }.count
+        let nextPath = own.first { !isDone($0) } ?? own.first
+        let yr = own.lazy.map { extractYear($0) }.first { $0 > 0 } ?? 0
+        return KHCharTlItem(
+            id: "ord-\(ki.index)", kid: ki.index, title: ki.group.n,
+            years: yearRange(own), year: yr, era: khEvDecade(yr),
+            hook: ki.group.b ?? "", cover: own.first,
+            total: own.count, read: rd,
+            done: !own.isEmpty && rd >= own.count,
+            nextPath: nextPath,
+            nextName: nextPath.map { khBookName($0) } ?? ki.group.n,
+            parts: own.enumerated().map { i, p in
+                KHCharTlPart(n: i + 1, name: khBookName(p), role: "Core",
+                             year: extractYear(p) > 0 ? extractYear(p) : yr,
+                             path: p, read: isDone(p), next: p == nextPath)
+            })
+    }.sorted {
+        if $0.year != $1.year { return $0.year < $1.year }
+        return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+    }
+}
+
+/// cfIssueKey / cfSameIssue: same series + same issue number,
+/// across volumes.
+func khCfIssueKey(_ p: String) -> (series: String, num: String) {
+    let n = khBookName(p)
+    var num = ""
+    if let r = n.range(of: "#\\s*(\\d+(?:\\.\\d+)?)",
+                       options: .regularExpression) {
+        let raw = n[r].dropFirst().trimmingCharacters(in: .whitespaces)
+        if let d = Double(raw) { num = String(d) }
+    }
+    let head = n.components(separatedBy: "#").first ?? n
+    return (khTitleKey(head), num)
+}
+
+func khCfSameIssue(_ a: String?, _ b: String?) -> Bool {
+    guard let a, let b else { return false }
+    if a == b { return true }
+    let ka = khCfIssueKey(a), kb = khCfIssueKey(b)
+    return !ka.num.isEmpty && ka.num == kb.num
+        && !ka.series.isEmpty && ka.series == kb.series
+}
+
+/// cfMatchesFirstAppearance: the path is the character's debut
+/// issue (by resolved book, or by series key / title + number).
+func khCfMatchesFirstAppearance(_ f: KHDebut, _ p: String,
+                                resolved: String?) -> Bool {
+    if let resolved, khCfSameIssue(resolved, p) { return true }
+    let k = khCfIssueKey(p)
+    if k.num.isEmpty || k.num != String(Double(f.num)) { return false }
+    let faSeries = khTitleKey(f.title.components(separatedBy: "#").first ?? f.title)
+    return k.series == faSeries || f.keys.contains(k.series)
+}
+
+/// cfEventsForApps: drop a 1-issue event from the appearances
+/// Cover Flow when its only issue is already the pinned First
+/// Appearance or Latest Appearance (the Events tab keeps it).
+func khCfEventsForApps(_ items: [KHCharTlItem], debut: KHDebut?,
+                       debutResolved: String?, latest: String?)
+    -> [KHCharTlItem] {
+    items.filter { it in
+        let paths = it.parts.map { $0.path }
+        if it.total != 1 || paths.count != 1 { return true }
+        let p = paths[0]
+        if let latest, khCfSameIssue(latest, p) { return false }
+        if let debut, khCfMatchesFirstAppearance(debut, p, resolved: debutResolved) { return false }
+        return true
+    }
+}
+
+// MARK: Location events
+
+/// The event year-range label ("2010" / "2010–2012").
+func khEvYearRangeText(_ y: [Int]) -> String {
+    guard let first = y.first else { return "" }
+    if y.count > 1 && y[1] != first { return "\(first)\u{2013}\(y[1])" }
+    return "\(first)"
+}
+
+/// locEvKey: lowercase, non-alphanumeric runs to one space.
+func khLocEvKey(_ s: String) -> String {
+    var out = ""
+    var lastSpace = true
+    for ch in s.lowercased() {
+        if ch.isLetter || ch.isNumber {
+            out.append(ch); lastSpace = false
+        } else if !lastSpace {
+            out.append(" "); lastSpace = true
+        }
+    }
+    return out.trimmingCharacters(in: .whitespaces)
+}
+
+/// evMatchesRx (share default 4): the event name matches, or
+/// at least 3 part labels match and they make up at least a
+/// quarter of the parts. (The web's publisher-strict variant
+/// applies when the pattern carries a publisher prefix; the
+/// character patterns are name patterns, matched here as-is.)
+func khEvMatchesRx(_ ev: KHEvent, rx: String, share: Int = 4) -> Bool {
+    guard let re = try? NSRegularExpression(pattern: rx, options: [.caseInsensitive]) else {
+        return false
+    }
+    func test(_ s: String) -> Bool {
+        re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+    if test(ev.n) { return true }
+    let hit = ev.o.filter { test($0.label) }.count
+    return hit >= 3 && hit * share >= ev.o.count
+}
+
+/// evsForChar: events matching the character pattern (or, when
+/// none match, events badged with the character), most-owned
+/// first, capped at the limit.
+func khEvsForChar(_ events: [KHEvent], name: String, rx: String,
+                  limit: Int = 30,
+                  ownCount: (KHEvent) -> Int) -> [KHEvent] {
+    var list = events.filter { khEvMatchesRx($0, rx: rx) }
+    if list.isEmpty {
+        list = events.filter { $0.b.contains(name) }
+    }
+    return list.sorted { ownCount($0) > ownCount($1) }.prefix(limit).map { $0 }
 }
