@@ -1768,7 +1768,7 @@ func khCreatorIndex(issues: [String: KHIssueCredits],
         for n in artists {
             m[n, default: KHCreatorCredit()].artistDirs.insert(dir)
         }
-        for n in khSplitCreditNames(e.cover) {
+        for n in khSplitCreditNames(e.c) {
             m[n, default: KHCreatorCredit()].dirs.insert(dir)
             m[n, default: KHCreatorCredit()].coverPaths.append(path)
         }
@@ -2479,7 +2479,7 @@ extension KHHomeComposer {
         case .creator(let pattern, let specs):
             var seen = Set<String>()
             for sp in specs {
-                if let p = khResolveSpec(sp, series: series, issuePaths: issuePaths), !seen.contains(p) {
+                if let p = khResolveSpec(sp, series: series, issuePaths: Array(issuePaths)), !seen.contains(p) {
                     seen.insert(p)
                     cards.append(bookCard(p))
                 }
@@ -2497,7 +2497,7 @@ extension KHHomeComposer {
             var seen = Set<String>()
             var tiles: [KHHomeCard] = []
             for sp in khMillerSpecs + khMillerBatSpecs {
-                if let p = khResolveSpec(sp, series: series, issuePaths: issuePaths), !seen.contains(p) {
+                if let p = khResolveSpec(sp, series: series, issuePaths: Array(issuePaths)), !seen.contains(p) {
                     seen.insert(p)
                     tiles.append(bookCard(p))
                 }
@@ -2512,7 +2512,7 @@ extension KHHomeComposer {
             cards = tiles + ms.map { card($0) }
         case .firstAppearances:
             for f in khFirstAppearances {
-                if let p = khResolveSpec(f.spec, series: series, issuePaths: issuePaths) {
+                if let p = khResolveSpec(f.spec, series: series, issuePaths: Array(issuePaths)) {
                     var c = bookCard(p)
                     c.subtitle = "First Appearance: " + f.name
                     cards.append(c)
@@ -2521,7 +2521,7 @@ extension KHHomeComposer {
             total = cards.count
         case .spiderAges:
             for x in khSpiderAges {
-                if let p = khResolveSpec(x.spec, series: series, issuePaths: issuePaths) {
+                if let p = khResolveSpec(x.spec, series: series, issuePaths: Array(issuePaths)) {
                     var c = bookCard(p)
                     c.subtitle = x.label
                     cards.append(c)
@@ -2531,7 +2531,7 @@ extension KHHomeComposer {
         case .hellfireGala:
             var seen = Set<String>()
             for sp in khHellfireSpecs {
-                if let p = khResolveSpec(sp, series: series, issuePaths: issuePaths), !seen.contains(p) {
+                if let p = khResolveSpec(sp, series: series, issuePaths: Array(issuePaths)), !seen.contains(p) {
                     seen.insert(p)
                     cards.append(bookCard(p))
                 }
