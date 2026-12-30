@@ -1,5 +1,4 @@
 import XCTest
-@testable import Comics
 
 /// Item §1 (audit): heroCta / seriesCur / ratingsHome ports
 /// from home.js, pinned against the web functions' semantics.
