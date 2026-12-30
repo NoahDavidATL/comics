@@ -95,6 +95,48 @@ final class SeriesModelTests: XCTestCase {
         XCTAssertEqual(r.list.first, "/new")
     }
 
+    // MARK: Books payload (the issues-not-loading fix, Dec 30)
+
+    /// The verbatim live response for Spider-Man & Wolverine
+    /// (2003) — the series in Noah's screenshot. Before the
+    /// fix, the app's request truncated the dir at its raw
+    /// "&" and the backend answered {"books":[]}.
+    func testDecodeBooksRealPayload() {
+        let json = #"{"books":[{"path":"/Documents/Fun & Games/Comics/Marvel/Spider-Man & Wolverine (2003)/Spider-Man & Wolverine (2003) #1.pdf","t":"Spider-Man & Wolverine (2003) #1","k":"sm56u7wa9a","v":"mxx2fm49"},{"path":"/Documents/Fun & Games/Comics/Marvel/Spider-Man & Wolverine (2003)/Spider-Man & Wolverine (2003) #2.pdf","t":"Spider-Man & Wolverine (2003) #2","k":"1pzg1arceci","v":"mxx4jjq2"},{"path":"/Documents/Fun & Games/Comics/Marvel/Spider-Man & Wolverine (2003)/Spider-Man & Wolverine (2003) #3.pdf","t":"Spider-Man & Wolverine (2003) #3","k":"278urcxr4ry","v":"mxx8mnwf"},{"path":"/Documents/Fun & Games/Comics/Marvel/Spider-Man & Wolverine (2003)/Spider-Man & Wolverine (2003) #4.pdf","t":"Spider-Man & Wolverine (2003) #4","k":"24vrzimodgp","v":"mxxfkpl2"}]}"#
+        let obj = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+        let books = khDecodeBooks(obj)
+        XCTAssertEqual(books.count, 4)
+        XCTAssertEqual(books.first?.t, "Spider-Man & Wolverine (2003) #1")
+        XCTAssertEqual(books.first?.k, "sm56u7wa9a")
+        XCTAssertEqual(books.last?.v, "mxxfkpl2")
+        XCTAssertTrue(books.allSatisfy { $0.path.hasSuffix(".pdf") })
+    }
+
+    func testDecodeBooksEmptyAndMalformed() {
+        XCTAssertEqual(khDecodeBooks(["books": []]).count, 0)
+        XCTAssertEqual(khDecodeBooks([:]).count, 0)
+        XCTAssertEqual(khDecodeBooks(["books": [["t": "no path"]]]).count, 0)
+    }
+
+    func testBooksURLEncodesAmpersand() {
+        let dir = "/Documents/Fun & Games/Comics/Marvel/Spider-Man & Wolverine (2003)"
+        let url = khBooksURLString(origin: "https://example.com", dir: dir)!
+        XCTAssertTrue(url.hasPrefix("https://example.com/api/discover/books?d="), url)
+        XCTAssertTrue(url.contains("Fun%20%26%20Games"), url)
+        XCTAssertFalse(url.contains("Fun & Games"), url)
+        // Exactly one query item: the encoded dir.
+        let comps = URLComponents(string: url)
+        XCTAssertEqual(comps?.queryItems?.count, 1)
+        XCTAssertEqual(comps?.queryItems?.first?.value, dir)
+    }
+
+    func testSeriesCoverFlowPreservesOrder() {
+        let books = [book("/3.pdf"), book("/1.pdf"), book("/2.pdf")]
+        let flow = khSeriesCoverFlow(books)
+        XCTAssertEqual(flow.map { $0.path }, ["/3.pdf", "/1.pdf", "/2.pdf"])
+        XCTAssertEqual(flow.map { $0.title }, ["/3.pdf", "/1.pdf", "/2.pdf"])
+    }
+
     // MARK: Labels and state text
 
     func testIssueLabelStripsSeriesPrefix() {

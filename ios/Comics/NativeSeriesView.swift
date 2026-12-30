@@ -53,6 +53,8 @@ struct NativeSeriesView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var books: [KHBookRow]? = nil
     @State private var loadFailed = false
+    @State private var loadToken = 0
+    @State private var flowStart: Int? = nil
 
     private var series: KHSeriesRow? { store.byDir[dir] }
     private var pitch: KHPitch? { store.pitchesFull.first { $0.dir == dir } }
@@ -75,11 +77,39 @@ struct NativeSeriesView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle(series?.n ?? pitch?.name ?? "Series")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: loadToken) {
             if books == nil {
-                let loaded = await store.loadBooks(dir: dir)
-                books = loaded
-                loadFailed = loaded.isEmpty && (series?.c ?? 0) > 0
+                // Retry with backoff before the error state: a
+                // transient failure must not strand the page
+                // (the Dec 29 hero-retry pattern). loadBooks
+                // returns nil on fetch failure, [] for a series
+                // the backend says has no books.
+                var loaded: [KHBookRow]? = nil
+                let delays: [UInt64] = [0, 1_000_000_000, 2_500_000_000]
+                for delay in delays {
+                    if delay > 0 {
+                        try? await Task.sleep(nanoseconds: delay)
+                        if Task.isCancelled { return }
+                    }
+                    loaded = await store.loadBooks(dir: dir)
+                    if loaded != nil { break }
+                }
+                books = loaded ?? []
+                loadFailed = loaded == nil || (loaded!.isEmpty && (series?.c ?? 0) > 0)
+            }
+        }
+        .fullScreenCover(item: Binding(
+            get: { flowStart.map { KHFlowRequest(start: $0) } },
+            set: { flowStart = $0?.start }
+        )) { req in
+            KHCoverFlowView(
+                items: khSeriesCoverFlow(books ?? []).map {
+                    KHCoverFlowItem(path: $0.path, title: $0.title)
+                },
+                startIndex: req.start
+            ) { item in
+                flowStart = nil
+                khOpenIssue(item.path, router: router) { dismiss() }
             }
         }
     }
@@ -177,6 +207,8 @@ struct NativeSeriesView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.title3)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("More Actions")
             }
@@ -189,12 +221,13 @@ struct NativeSeriesView: View {
             Task { await store.setRating(key: ratingKey, value: rating == value ? 0 : value) }
         } label: {
             Label(label, systemImage: icon)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
                 .background(rating == value ? Color.white : Color.white.opacity(0.14),
                             in: Capsule())
                 .foregroundStyle(rating == value ? .black : .white)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -202,19 +235,43 @@ struct NativeSeriesView: View {
 
     private var issueList: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Issues")
-                .font(.title3.bold())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
+            HStack {
+                Text("Issues")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                Spacer()
+                if let books, books.count > 1 {
+                    Button {
+                        flowStart = 0
+                    } label: {
+                        Label("Cover Flow", systemImage: "rectangle.stack")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .padding(.horizontal, 16)
             if books == nil {
                 ProgressView().tint(.white.opacity(0.75))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
             } else if loadFailed {
-                Text("Couldn't load this series. Check your connection and try again.")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(.horizontal, 16)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Couldn't load this series. Check your connection and try again.")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.7))
+                    Button("Retry") {
+                        books = nil
+                        loadFailed = false
+                        loadToken += 1
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+                .padding(.horizontal, 16)
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(books ?? [], id: \.path) { book in
@@ -263,9 +320,16 @@ struct NativeSeriesView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
     }
+}
+
+/// Identifiable wrapper for presenting the cover flow at a
+/// chosen start index.
+struct KHFlowRequest: Identifiable {
+    let start: Int
+    var id: Int { start }
 }
 
 // MARK: - Issue page
@@ -277,6 +341,8 @@ struct NativeIssueView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var flowBooks: [KHBookRow]? = nil
+    @State private var showFlow = false
 
     private var meta: KHIssueMeta? { store.iss?[book.path] }
     private var state: KHReadState? { store.readsBooks[book.path] }
@@ -290,6 +356,15 @@ struct NativeIssueView: View {
                         ?? store.cardCoverURL(k: book.k, v: book.v))
                         .frame(width: 150, height: 225)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            Task {
+                                if flowBooks == nil {
+                                    flowBooks = await store.loadBooks(dir: dir) ?? [book]
+                                }
+                                showFlow = true
+                            }
+                        }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(book.t)
                             .font(.title3.bold())
@@ -345,6 +420,20 @@ struct NativeIssueView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle(khIssueLabel(title: book.t, seriesName: seriesName))
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $showFlow) {
+            let list = flowBooks ?? [book]
+            KHCoverFlowView(
+                items: khSeriesCoverFlow(list).map {
+                    KHCoverFlowItem(path: $0.path, title: $0.title)
+                },
+                startIndex: list.firstIndex { $0.path == book.path } ?? 0
+            ) { item in
+                showFlow = false
+                if item.path != book.path {
+                    khOpenIssue(item.path, router: router) { dismiss() }
+                }
+            }
+        }
     }
 
     private var credits: some View {

@@ -86,6 +86,7 @@ targets:
       - path: ComicsTests
       - path: Comics/ChromeGeometry.swift
       - path: Comics/HomeModel.swift
+      - path: Comics/HomeData.swift
       - path: Comics/SeriesModel.swift
       - path: Comics/ReaderModel.swift
       - path: Comics/LibraryModel.swift

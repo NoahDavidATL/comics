@@ -78,6 +78,55 @@ func khPublisherGroups(_ series: [KHSeriesLite], format: KHLibraryFormat) -> [KH
     }
 }
 
+// MARK: Series view mode (List / Cover toggle, Dec 30 2026)
+//
+// Noah: "I liked the way the a-z comics looked before. Covers
+// side by side. I could see more. So I want that to be a toggle.
+// List view row by row like you have now. Or cover view." The
+// mode is shared by every native series listing (Library A–Z,
+// Publishers' series lists, My List), persists on device, and
+// defaults to COVER — the presentation he said he liked.
+
+enum KHLibraryViewMode: String, CaseIterable {
+    case list = "List"
+    case cover = "Cover"
+
+    static let defaultsKey = "kh.libraryViewMode"
+
+    /// The persisted mode; COVER when nothing was ever stored
+    /// (or the stored value is unrecognized).
+    static func stored(in defaults: UserDefaults = .standard) -> KHLibraryViewMode {
+        guard let raw = defaults.string(forKey: defaultsKey),
+              let mode = KHLibraryViewMode(rawValue: raw) else { return .cover }
+        return mode
+    }
+
+    func store(in defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
+    }
+}
+
+// MARK: Downloaded-cover resolution
+//
+// A download's stored coverUrl comes from whoever queued it.
+// The web layer stores the web's own cover() URL — root-relative
+// ("/api/cover?k=...&v=..."), because the page's base is "" —
+// which the native image loader cannot fetch (no host), so
+// web-queued downloads showed blank covers on native Home and
+// in Library Downloads (Noah's build 38 screenshot). Native
+// downloads store absolute URLs. Resolution: absolute URLs pass
+// through, relative ones resolve against the site origin, and
+// an empty/unusable value falls back to the path's cover from
+// the covers map (the art every other row uses).
+
+func khDownloadCoverURL(entryCoverUrl: String, origin: String, fallback: String?) -> String? {
+    let raw = entryCoverUrl.trimmingCharacters(in: .whitespaces)
+    if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return raw }
+    if raw.hasPrefix("/") { return origin + raw }
+    if raw.hasPrefix("api/") { return origin + "/" + raw }
+    return fallback
+}
+
 // MARK: Following (upcoming-release follows from /api/reads prefs)
 
 struct KHPrefFollow: Equatable {

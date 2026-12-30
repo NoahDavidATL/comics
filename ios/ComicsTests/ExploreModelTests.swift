@@ -38,6 +38,39 @@ final class ExploreModelTests: XCTestCase {
                        ["/lib/Series A (2020)", "/lib/Series B (2021)"])
     }
 
+    // MARK: Web parity structure (Dec 30)
+
+    func testExploreTabsMatchWebOrder() {
+        XCTAssertEqual(khExploreTabs,
+                       ["Events", "Characters", "Locations", "Creators", "Reading Orders", "Years"])
+    }
+
+    func testCharImageSlugs() {
+        XCTAssertEqual(khCharImageSlug("Spider-Man"), "spider-man")
+        XCTAssertEqual(khCharImageSlug("Guardians of the Galaxy"), "guardians")
+        XCTAssertNil(khCharImageSlug("No Such Character"))
+    }
+
+    private func event(_ id: String, _ name: String, _ years: [Int]) -> KHEvent {
+        KHEvent(id: id, n: name, sn: nil, y: years, b: [], o: [], app: nil, pub: "Marvel")
+    }
+
+    func testEventsByDecadeGroupingAndLabels() {
+        let evs = [event("a", "Alpha", [2021]),
+                   event("b", "Beta", [2024, 2025]),
+                   event("c", "Gamma", [1998]),
+                   event("d", "Delta", [1985])]
+        let groups = khEventsByDecade(evs, sort: .newest)
+        XCTAssertEqual(groups.map { $0.decade }, [2020, 1990, 1980])
+        XCTAssertEqual(groups.first?.events.map { $0.id }, ["b", "a"]) // newest first inside
+        XCTAssertEqual(khDecadeLabel(2020), "2020s")
+        XCTAssertEqual(khDecadeLabel(1980), "Before 1990")
+        XCTAssertEqual(khEventYearsText(evs[1]), "2024–2025")
+        XCTAssertEqual(khEventYearsText(evs[0]), "2021")
+        let az = khEventsByDecade(evs, sort: .az)
+        XCTAssertEqual(az.first?.events.map { $0.id }, ["a", "b"])
+    }
+
     func testVariantLibraryPath() {
         XCTAssertEqual(khLibraryPath(forVariantRel: "Marvel/X (2020)/X (2020) #1.pdf"),
                        "/Documents/Fun & Games/Comics/Marvel/X (2020)/X (2020) #1.pdf")

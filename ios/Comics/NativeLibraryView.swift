@@ -49,6 +49,7 @@ enum KHLibraryTab: String, CaseIterable {
 
 struct NativeLibraryView: View {
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
     @State private var tab: KHLibraryTab = .az
 
     var body: some View {
@@ -76,6 +77,140 @@ struct NativeLibraryView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
+        // The Home Screen Downloads Quick Action lands here.
+        .onChange(of: router.downloadsShortcutToken) { _, _ in
+            tab = .downloads
+        }
+        .onAppear {
+            if router.downloadsShortcutToken > 0 { tab = .downloads }
+        }
+    }
+}
+
+/// The List / Cover view-mode toggle (Noah, Dec 30): a
+/// standard segmented control bound to the persisted mode —
+/// the same @AppStorage key in every series listing, so the
+/// choice sticks across launches and across sections. Default
+/// is Cover, the presentation Noah said he liked.
+private struct KHLibraryModePicker: View {
+    @Binding var mode: KHLibraryViewMode
+
+    var body: some View {
+        Picker("View Mode", selection: $mode) {
+            Text("List").tag(KHLibraryViewMode.list)
+            Text("Cover").tag(KHLibraryViewMode.cover)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+}
+
+/// The persisted-mode accessors every series listing shares:
+/// @AppStorage on the shared key, decoded with Cover as the
+/// default. Hosts declare the stored property themselves:
+///
+///     @AppStorage(KHLibraryViewMode.defaultsKey)
+///     var modeRaw: String = KHLibraryViewMode.cover.rawValue
+///
+/// and use `mode` / `modeBinding` from this extension.
+private protocol KHLibraryModeHost {
+    var modeRaw: String { get set }
+}
+
+extension KHLibraryModeHost {
+    var mode: KHLibraryViewMode {
+        KHLibraryViewMode(rawValue: modeRaw) ?? .cover
+    }
+    var modeBinding: Binding<KHLibraryViewMode> {
+        Binding(get: { KHLibraryViewMode(rawValue: self.modeRaw) ?? .cover },
+                set: { self.modeRaw = $0.rawValue })
+    }
+}
+
+/// One cover tile in Cover mode: the series cover with its
+/// name and count under it, tapping through to the same
+/// series page as List mode.
+private struct KHLibraryCoverTile: View {
+    let lite: KHSeriesLite
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        Button {
+            if !router.presentNativeSeries(lite.d) {
+                router.openFromNativeLibrary(["kind": "series", "dir": lite.d]) { _ in }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                Text(lite.n)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(khCountText(lite))
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A cover grid over A–Z sections: same section data as the
+/// indexed list, covers side by side, several per row.
+private struct KHLibraryCoverGrid: View {
+    let sections: [KHAZSection]
+
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 20) {
+                ForEach(sections, id: \.letter) { section in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(section.letter)
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+                            ForEach(section.rows, id: \.d) { lite in
+                                KHLibraryCoverTile(lite: lite)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+            }
+            .padding(.vertical, 12)
+        }
+    }
+}
+
+/// A cover grid over one flat series list (Publishers, My
+/// List): same items, same order as the list presentation.
+private struct KHLibraryFlatCoverGrid: View {
+    let series: [KHSeriesLite]
+
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+                ForEach(series, id: \.d) { lite in
+                    KHLibraryCoverTile(lite: lite)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
     }
 }
 
@@ -118,25 +253,34 @@ private struct LibrarySeriesRowView: View {
     }
 }
 
-private struct LibraryAZView: View {
+private struct LibraryAZView: View, KHLibraryModeHost {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+    @AppStorage(KHLibraryViewMode.defaultsKey) var modeRaw: String = KHLibraryViewMode.cover.rawValue
 
     var body: some View {
         if !store.coreLoaded {
             ProgressView().tint(.white.opacity(0.75))
         } else {
             let sections = khAZSections(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) })
-            // A section index is a UITableView affordance —
-            // SwiftUI's List has no API for one — so the A–Z view
-            // is a genuine UITableView (the standard component for
-            // an indexed list) hosted in the SwiftUI hierarchy.
-            KHIndexedSeriesList(sections: sections) { dir in
-                if !router.presentNativeSeries(dir) {
-                    router.openFromNativeLibrary(["kind": "series", "dir": dir]) { _ in }
+            VStack(spacing: 0) {
+                KHLibraryModePicker(mode: modeBinding)
+                if mode == .cover {
+                    KHLibraryCoverGrid(sections: sections)
+                } else {
+                    // A section index is a UITableView affordance —
+                    // SwiftUI's List has no API for one — so the A–Z
+                    // list is a genuine UITableView (the standard
+                    // component for an indexed list) hosted in the
+                    // SwiftUI hierarchy.
+                    KHIndexedSeriesList(sections: sections) { dir in
+                        if !router.presentNativeSeries(dir) {
+                            router.openFromNativeLibrary(["kind": "series", "dir": dir]) { _ in }
+                        }
+                    }
+                    .ignoresSafeArea(edges: .bottom)
                 }
             }
-            .ignoresSafeArea(edges: .bottom)
         }
     }
 }
@@ -279,25 +423,35 @@ private struct LibraryPublishersView: View {
     }
 }
 
-private struct PublisherSeriesView: View {
+private struct PublisherSeriesView: View, KHLibraryModeHost {
     let group: KHPublisherGroup
+    @AppStorage(KHLibraryViewMode.defaultsKey) var modeRaw: String = KHLibraryViewMode.cover.rawValue
 
     var body: some View {
-        List {
-            ForEach(group.series, id: \.d) { lite in
-                LibrarySeriesRowView(lite: lite)
+        VStack(spacing: 0) {
+            KHLibraryModePicker(mode: modeBinding)
+                .padding(.top, 8)
+            if mode == .cover {
+                KHLibraryFlatCoverGrid(series: group.series)
+            } else {
+                List {
+                    ForEach(group.series, id: \.d) { lite in
+                        LibrarySeriesRowView(lite: lite)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle(group.name)
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-private struct LibraryMyListView: View {
+private struct LibraryMyListView: View, KHLibraryModeHost {
     @ObservedObject private var store = NativeSearchStore.shared
+    @AppStorage(KHLibraryViewMode.defaultsKey) var modeRaw: String = KHLibraryViewMode.cover.rawValue
 
     var body: some View {
         if store.savedDirs.isEmpty {
@@ -306,20 +460,29 @@ private struct LibraryMyListView: View {
                                    description: Text("Series you add to My List from a series page will show up here."))
                 .foregroundStyle(.white)
         } else {
-            List {
-                ForEach(store.savedDirs, id: \.self) { dir in
-                    if let row = store.byDir[dir] {
-                        LibrarySeriesRowView(lite: khLiteOf(row, store: store))
+            VStack(spacing: 0) {
+                KHLibraryModePicker(mode: modeBinding)
+                if mode == .cover {
+                    KHLibraryFlatCoverGrid(series: store.savedDirs.compactMap { dir in
+                        store.byDir[dir].map { khLiteOf($0, store: store) }
+                    })
+                } else {
+                    List {
+                        ForEach(store.savedDirs, id: \.self) { dir in
+                            if let row = store.byDir[dir] {
+                                LibrarySeriesRowView(lite: khLiteOf(row, store: store))
+                            }
+                        }
+                        .onDelete { idx in
+                            for i in idx {
+                                store.toggleSaved(dir: store.savedDirs[i])
+                            }
+                        }
                     }
-                }
-                .onDelete { idx in
-                    for i in idx {
-                        store.toggleSaved(dir: store.savedDirs[i])
-                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
         }
     }
 }
@@ -379,6 +542,7 @@ private struct LibraryFollowingView: View {
 
 private struct LibraryDownloadsView: View {
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var store = NativeSearchStore.shared
     @State private var entries: [OfflineComicStore.Entry] = []
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<String>()
@@ -480,7 +644,7 @@ private struct LibraryDownloadsView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                KHRemoteImage(urlString: entry?.coverUrl)
+                KHRemoteImage(urlString: entry.flatMap { store.downloadCoverURL(for: $0) })
                     .frame(width: 44, height: 66)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
                 VStack(alignment: .leading, spacing: 3) {

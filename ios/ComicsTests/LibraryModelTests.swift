@@ -55,6 +55,55 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(khFollowStatus(owned: false, fri: "junk", today: today), "")
     }
 
+    // MARK: View mode toggle (Dec 30)
+
+    func testViewModeDefaultsToCover() {
+        let defaults = UserDefaults(suiteName: "kh-test-viewmode-default")!
+        defaults.removeObject(forKey: KHLibraryViewMode.defaultsKey)
+        XCTAssertEqual(KHLibraryViewMode.stored(in: defaults), .cover)
+    }
+
+    func testViewModePersistsAndRejectsGarbage() {
+        let defaults = UserDefaults(suiteName: "kh-test-viewmode-persist")!
+        KHLibraryViewMode.list.store(in: defaults)
+        XCTAssertEqual(KHLibraryViewMode.stored(in: defaults), .list)
+        KHLibraryViewMode.cover.store(in: defaults)
+        XCTAssertEqual(KHLibraryViewMode.stored(in: defaults), .cover)
+        defaults.set("Sideways", forKey: KHLibraryViewMode.defaultsKey)
+        XCTAssertEqual(KHLibraryViewMode.stored(in: defaults), .cover)
+    }
+
+    /// Both A–Z presentations are fed by the same section
+    /// data: the sections the indexed list renders are the
+    /// sections the cover grid renders.
+    func testAZSectionsFeedBothModes() {
+        let sections = khAZSections([lite("Saga"), lite("Batman"), lite("Aquaman")])
+        XCTAssertEqual(sections.map { $0.letter }, ["A", "B", "S"])
+        XCTAssertEqual(sections.flatMap { $0.rows }.count, 3)
+    }
+
+    // MARK: Downloaded cover resolution (Dec 30)
+
+    func testDownloadCoverURLResolution() {
+        let origin = "https://example.com"
+        // Absolute URLs pass through untouched.
+        XCTAssertEqual(khDownloadCoverURL(entryCoverUrl: "https://cdn.example.com/c.jpg",
+                                          origin: origin, fallback: "fb"),
+                       "https://cdn.example.com/c.jpg")
+        // The web layer's root-relative URLs resolve against
+        // the site origin (the blank-downloaded-covers fix).
+        XCTAssertEqual(khDownloadCoverURL(entryCoverUrl: "/api/cover?k=a&v=b",
+                                          origin: origin, fallback: "fb"),
+                       "https://example.com/api/cover?k=a&v=b")
+        XCTAssertEqual(khDownloadCoverURL(entryCoverUrl: "api/cover?k=a&v=b",
+                                          origin: origin, fallback: "fb"),
+                       "https://example.com/api/cover?k=a&v=b")
+        // Empty / unusable values fall back.
+        XCTAssertEqual(khDownloadCoverURL(entryCoverUrl: "", origin: origin, fallback: "fb"), "fb")
+        XCTAssertEqual(khDownloadCoverURL(entryCoverUrl: "notaurl", origin: origin, fallback: "fb"), "fb")
+        XCTAssertNil(khDownloadCoverURL(entryCoverUrl: "", origin: origin, fallback: nil))
+    }
+
     func testDownloadGroupsAndByteText() {
         let items: [(path: String, seriesDir: String, series: String, size: Int64, savedAt: Double)] = [
             (path: "/s1/a.pdf", seriesDir: "/s1", series: "S1", size: 100, savedAt: 10),

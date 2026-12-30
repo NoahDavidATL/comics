@@ -65,31 +65,14 @@ struct KHIssueMeta {
     var fieldCount: Int = 0
 }
 
-struct KHEventPart {
-    var key: String        // o[i][0]
-    var label: String      // o[i][1]
-    var volYear: Int       // o[i][2]
-    var issue: String      // o[i][3]
-    var kind: String       // o[i][4] — "c" core / "t" tie-in
-    var year: Int          // o[i][5]
-    var explicit: String?  // o[i][6] — explicit rel path when present
-}
-
-struct KHEvent {
-    var id: String
-    var n: String
-    var sn: String?
-    var y: [Int]
-    var b: [String]
-    var o: [KHEventPart]
-    var app: String?
-    var pub: String
-}
-
 struct KHOrderGroup {
     var n: String
     var p: [String]
     var of: Int?
+    /// The web ORD groups' d flag: d == 0 marks the story-arc
+    /// groups (split at the "everything else" group); the main
+    /// orders list skips d-flagged and "everything else" groups.
+    var d: Int?
 }
 
 struct KHPitchRef {
@@ -99,13 +82,6 @@ struct KHPitchRef {
 
 struct KHNamedRx {
     var name: String
-    var rx: String
-}
-
-struct KHLocation {
-    var id: String
-    var n: String
-    var g: String
     var rx: String
 }
 
@@ -176,6 +152,17 @@ final class NativeSearchStore: ObservableObject {
     /// Variant-cover artists (variant-artists.json): artist name ->
     /// their variant issues (library-relative path + cover image).
     private(set) var variantArtists: [String: [KHVariantIssue]] = [:]
+    /// Marvel drops (/api/marvel-drops): the raw latest/soon week
+    /// buckets behind Home's Latest Comics / Coming Soon rows.
+    /// khSplitDrops (HomeModel) does the web's re-bucketing.
+    private(set) var dropsLatest: [KHDropWeek] = []
+    private(set) var dropsSoon: [KHDropWeek] = []
+    /// r9 EIS: [series rel dir, award, winner text, source URL].
+    private(set) var r9Eisner: [KHEisnerEntry] = []
+    /// r9 C intros (the "i" field) by character name — the
+    /// Character Spotlight row's intro text.
+    private(set) var charIntros: [String: String] = [:]
+    private(set) var r9CharNames: Set<String> = []
     /// The xl cover versions from /api/covers (hero art source).
     private(set) var coversXL: [String: String] = [:]
 
@@ -272,7 +259,53 @@ final class NativeSearchStore: ObservableObject {
             group.addTask { await self.loadLast() }
             group.addTask { await self.loadRatings() }
             group.addTask { await self.loadVariantArtists() }
+            group.addTask { await self.loadDrops() }
         }
+        // Home's hero, Three Picks and pitch rows all come from
+        // the pitches dataset; one transient failure there left
+        // build 38's Home with series rows but no showcase
+        // (Noah's screenshot). Retry the version resolution and
+        // the pitches load once before settling.
+        if pitchesFull.isEmpty {
+            if assetVersion == nil,
+               let html = await fetchText(khSiteOrigin + "/home"),
+               let m = KHRegexes.shared.groups(#"/v/([A-Za-z0-9_-]+)/"#, html),
+               let ver = m[1] {
+                assetVersion = ver
+            }
+            await loadPitches()
+        }
+    }
+
+    /// /api/marvel-drops: { today, latest: [{fri, issues: [...]}],
+    /// soon: [...] } — the payload home.js useDrops stores.
+    private func loadDrops() async {
+        guard let data = await fetchData(khSiteOrigin + "/api/marvel-drops"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        func weeks(_ raw: Any?) -> [KHDropWeek] {
+            khJArr(raw).map { wraw in
+                let w = khJDict(wraw)
+                let issues = khJArr(w["issues"]).map { iraw -> KHDropIssue in
+                    let i = khJDict(iraw)
+                    return KHDropIssue(id: khJInt(i["id"]) ?? 0,
+                                       t: khJStr(i["t"]) ?? "",
+                                       y: khJInt(i["y"]),
+                                       no: khJStr(i["no"]) ?? "",
+                                       print: khJStr(i["print"]) ?? "",
+                                       avail: khJStr(i["avail"]) ?? "",
+                                       img: khJStr(i["img"]) ?? "",
+                                       readable: i["readable"] as? Bool,
+                                       available: i["available"] as? Bool,
+                                       inLibrary: i["inLibrary"] as? Bool,
+                                       hasPathKey: i.keys.contains("path"),
+                                       pathEmpty: khJStr(i["path"])?.isEmpty ?? true)
+                }
+                return KHDropWeek(fri: khJStr(w["fri"]) ?? "", issues: issues)
+            }
+        }
+        dropsLatest = weeks(obj["latest"])
+        dropsSoon = weeks(obj["soon"])
+        bump()
     }
 
     private func loadIssuesDirs() async {
@@ -293,7 +326,8 @@ final class NativeSearchStore: ObservableObject {
             let g = khJDict(raw)
             return KHOrderGroup(n: khJStr(g["n"]) ?? "",
                                 p: khJArr(g["p"]).compactMap { khJStr($0) },
-                                of: khJInt(g["of"]))
+                                of: khJInt(g["of"]),
+                                d: khJInt(g["d"]))
         }
         bump()
     }
@@ -433,12 +467,42 @@ final class NativeSearchStore: ObservableObject {
         }
         if let c = obj["C"] as? [String: Any] {
             var imgs: [String: String] = [:]
+            var intros: [String: String] = [:]
             for (k, v) in c {
-                if let url = khJDict(v)["img"] as? String { imgs[k] = url }
+                let fact = khJDict(v)
+                if let url = fact["img"] as? String { imgs[k] = url }
+                if let intro = khJStr(fact["i"]), !intro.isEmpty { intros[k] = intro }
             }
             charImages = imgs
+            charIntros = intros
+            r9CharNames = Set(c.keys)
+        }
+        r9Eisner = khJArr(obj["EIS"]).compactMap { raw -> KHEisnerEntry? in
+            let e = khJArr(raw)
+            guard let dir = khJStr(e.count > 0 ? e[0] : nil),
+                  let award = khJStr(e.count > 1 ? e[1] : nil) else { return nil }
+            return KHEisnerEntry(relDir: dir, award: award,
+                                 text: khJStr(e.count > 2 ? e[2] : nil) ?? "",
+                                 src: khJStr(e.count > 3 ? e[3] : nil))
         }
         bump()
+    }
+
+    /// The web's charImg(): the curated character portrait
+    /// (/v/<version>/char-<slug>.jpg) for the names in CHAR_IMG,
+    /// else nil (the caller falls back to cover art, as charCover
+    /// does). Needs the asset version, so it lives here.
+    func charArtURL(name: String) -> String? {
+        guard let slug = khCharImageSlug(name), let ver = assetVersion else { return nil }
+        return khSiteOrigin + "/v/" + ver + "/char-" + slug + ".jpg"
+    }
+
+    /// The web's locImg(): the curated location art at
+    /// /v/<version>/loc-<id>.webp, nil without a version (the
+    /// caller falls back to a cover fan, as the web does).
+    func locArtURL(id: String) -> String? {
+        guard let ver = assetVersion else { return nil }
+        return khSiteOrigin + "/v/" + ver + "/loc-" + id + ".webp"
     }
 
     /// variant-artists.json: { artists: { name: { issues:
@@ -551,16 +615,20 @@ final class NativeSearchStore: ObservableObject {
 
     /// The books of one series folder, in the server's own order
     /// (/api/discover/books?d= — the call home.js booksOf makes).
-    func loadBooks(dir: String) async -> [KHBookRow] {
-        let q = dir.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? dir
-        guard let data = await fetchData(khSiteOrigin + "/api/discover/books?d=" + q),
-              let obj = parseJSON(data) as? [String: Any] else { return [] }
-        return khJArr(obj["books"]).compactMap { raw in
-            let b = khJDict(raw)
-            guard let path = khJStr(b["path"]) else { return nil }
-            return KHBookRow(path: path, t: khJStr(b["t"]) ?? "",
-                             k: khJStr(b["k"]) ?? "", v: khJStr(b["v"]))
-        }
+    /// Returns nil when the fetch itself failed (network, non-200,
+    /// undecodable payload) so the series page can retry with
+    /// backoff and only then show its error state; an empty array
+    /// is a genuine answer (a series with no books). The URL is
+    /// built with URLComponents (khBooksURLString): the previous
+    /// .urlQueryAllowed encoding left "&" raw, and since every
+    /// series dir contains "Fun & Games" the server truncated the
+    /// value at the first "&" and answered {"books":[]} for every
+    /// series — build 38's dead Issues sections.
+    func loadBooks(dir: String) async -> [KHBookRow]? {
+        guard let url = khBooksURLString(origin: khSiteOrigin, dir: dir),
+              let data = await fetchData(url),
+              let obj = parseJSON(data) as? [String: Any] else { return nil }
+        return khDecodeBooks(obj)
     }
 
     /// POST a JSON body with the store's cookies; true on 2xx.
@@ -858,6 +926,25 @@ final class NativeSearchStore: ObservableObject {
     /// savedCoverOf(path): the offline file's cover, when downloaded.
     func savedCoverURL(path: String) -> String? {
         if let entry = OfflineComicStore.shared.entry(for: path) { return entry.coverUrl }
+        return nil
+    }
+
+    /// The cover to DISPLAY for a downloaded book: the entry's
+    /// stored coverUrl resolved against the site origin when it
+    /// is one of the web layer's root-relative URLs (see
+    /// khDownloadCoverURL), then the covers-map art for the path,
+    /// then the local Spotlight thumbnail file the store keeps
+    /// (a file:// URL — KHImageLoader reads those from disk).
+    func downloadCoverURL(for entry: OfflineComicStore.Entry) -> String? {
+        if let resolved = khDownloadCoverURL(entryCoverUrl: entry.coverUrl,
+                                              origin: khSiteOrigin,
+                                              fallback: coverCardURL(path: entry.path) ?? coverURL(path: entry.path)) {
+            return resolved
+        }
+        let thumb = OfflineComicStore.shared.thumbURL(entry.path)
+        if FileManager.default.fileExists(atPath: thumb.path) {
+            return thumb.absoluteString
+        }
         return nil
     }
 

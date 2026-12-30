@@ -13,11 +13,21 @@ import UIKit
 // of the web Home's own logic over the same data, so the native
 // Home deals what the web Home deals.
 //
-// Not ported in v1 (still web-only, noted in the phase report):
-// the Saved row (its data is the web layer's localStorage), the
-// Frank Miller tribute + New Series Trio pin block, Milestones,
-// seasonal/villain/star-tier rows, connecting-variant rows, and
-// the Marvel drops rows.
+// Dec 30 parity build: the full web Home catalog is ported —
+// showcase hero first, Continue, Downloaded, My List (Saved),
+// the New Series Trio pinned above the Frank Miller Tribute,
+// Milestones, the rotating generators (seasonal rows first,
+// Because after them, then the shuffled generator list incl.
+// connecting variants, one-shots, decades, storylines,
+// writer/interior/cover-artist spotlights, franchise events,
+// This Year in Comics, locations, hidden gems, historical /
+// time travel / multiverse, villain spotlights), the Marvel
+// drops rows spliced into the rotation, the second showcase,
+// and the More tail (Followed Issues, Eisner Winner,
+// Character Spotlights, theme sections). Two Saved-row pieces
+// have no native or server source and stay web-only: the
+// individually saved BOOKS and the saved upcoming releases
+// (both live only in the web layer's localStorage).
 
 struct HomeTabRootView: View {
     @ObservedObject private var router = AppRouter.shared
@@ -59,6 +69,17 @@ struct KHHomeSnapshot {
     var downloads: [OfflineComicStore.Entry]
     var byDir: [String: KHSeriesLite]
     var eventNames: Set<String>
+    // Full-parity sections (Dec 30), in web order.
+    var savedRow: KHHomeRow?
+    var newSeriesRow: KHHomeRow?
+    var millerRow: KHHomeRow?
+    var milestonesRow: KHHomeRow?
+    var dropsRows: [KHHomeRow]
+    var followedRow: KHHomeRow?
+    var eisnerEntry: KHEisnerEntry?
+    var eisnerSeries: KHSeriesLite?
+    var spotlightRows: [KHHomeRow]
+    var themeRows: [KHHomeRow]
 }
 
 struct NativeHomeView: View {
@@ -78,8 +99,28 @@ struct NativeHomeView: View {
             }
         }
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
-        .onAppear { rebuildIfNeeded() }
+        .onAppear { rebuildIfNeeded(); consumeContinueShortcut() }
         .onChange(of: store.generation) { _, _ in rebuildIfNeeded() }
+        .onChange(of: router.continueShortcutToken) { _, _ in consumeContinueShortcut() }
+    }
+
+    /// The Home Screen Continue Reading Quick Action: open the
+    /// top Continue Reading item (the offline reader when the
+    /// issue is downloaded, else the native issue page). The
+    /// token stays unconsumed until a snapshot exists, so a
+    /// cold-launch tap is honored once data lands.
+    @State private var consumedContinueToken = 0
+    private func consumeContinueShortcut() {
+        let token = router.continueShortcutToken
+        guard token != consumedContinueToken, let snap = snapshot else { return }
+        consumedContinueToken = token
+        guard let item = snap.continueItems.first else { return }
+        if OfflineComicStore.shared.has(item.path), router.openOfflineFromHome(item.path) {
+            return
+        }
+        if !router.presentNativeIssue(item.path) {
+            router.openFromNativeHome(["kind": "issue", "path": item.path]) { _ in }
+        }
     }
 
     private var loadingView: some View {
@@ -131,27 +172,118 @@ struct NativeHomeView: View {
                     downloadsRow(snap)
                 }
 
-                if !snap.newSeries.isEmpty {
-                    pitchRow(title: "New Series", subtitle: "Just landed in your library",
-                             pitches: snap.newSeries, snapshot: snap)
+                if let saved = snap.savedRow {
+                    seriesRow(saved, snapshot: snap)
                 }
 
+                // The pinned block (through Jan 5): New Series
+                // directly above the Frank Miller Tribute.
+                if let nr = snap.newSeriesRow {
+                    seriesRow(nr, snapshot: snap)
+                }
+                if let miller = snap.millerRow {
+                    seriesRow(miller, snapshot: snap)
+                }
+
+                if let milestones = snap.milestonesRow {
+                    seriesRow(milestones, snapshot: snap)
+                }
+
+                // The rotation, with the web's splices: Three
+                // Picks after the 1st row, the drops rows after
+                // the 2nd, the second showcase after the 3rd.
                 ForEach(Array(snap.rows.enumerated()), id: \.offset) { idx, row in
                     seriesRow(row, snapshot: snap)
                     if idx == 0, !snap.three.isEmpty {
                         threeRow(snap)
                     }
+                    if idx == 1 {
+                        ForEach(Array(snap.dropsRows.enumerated()), id: \.offset) { _, drow in
+                            seriesRow(drow, snapshot: snap)
+                        }
+                    }
+                    if idx == 2, let hero2 = snap.hero2 {
+                        HeroCardView(pitch: hero2, snapshot: snap)
+                            .padding(.horizontal, 12)
+                    }
                 }
                 if snap.rows.isEmpty, !snap.three.isEmpty {
                     threeRow(snap)
                 }
-
-                if let hero2 = snap.hero2 {
+                if snap.rows.count == 1 {
+                    ForEach(Array(snap.dropsRows.enumerated()), id: \.offset) { _, drow in
+                        seriesRow(drow, snapshot: snap)
+                    }
+                }
+                if snap.rows.count < 3, let hero2 = snap.hero2 {
                     HeroCardView(pitch: hero2, snapshot: snap)
                         .padding(.horizontal, 12)
                 }
+
+                // The More tail: Followed Issues, Eisner Winner,
+                // Character Spotlights, theme sections.
+                if let followed = snap.followedRow {
+                    seriesRow(followed, snapshot: snap)
+                }
+                if snap.eisnerEntry != nil, snap.eisnerSeries != nil {
+                    eisnerRow(snap)
+                }
+                ForEach(Array(snap.spotlightRows.enumerated()), id: \.offset) { _, row in
+                    seriesRow(row, snapshot: snap)
+                }
+                ForEach(Array(snap.themeRows.enumerated()), id: \.offset) { _, row in
+                    seriesRow(row, snapshot: snap)
+                }
             }
             .padding(.bottom, 32)
+        }
+    }
+
+    private func eisnerRow(_ snap: KHHomeSnapshot) -> some View {
+        let entry = snap.eisnerEntry!
+        let s = snap.eisnerSeries!
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Eisner Winner")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                Text(entry.award)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .padding(.horizontal, 16)
+            HStack(alignment: .top, spacing: 14) {
+                SeriesCardView(card: KHHomeCard(
+                    seriesDir: s.d, title: s.n, subtitle: khCountText(s), badge: nil,
+                    coverKey: s.k, coverVersion: s.v, hasLargeCover: s.lg,
+                    done: khDirDone(s, reads: store.readsBooks)))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(s.n)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text(entry.text + " won the " + entry.award + ".")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                    Text(khCountText(s))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                    if let src = entry.src, let url = URL(string: src) {
+                        Link("Source", destination: url)
+                            .font(.caption.weight(.semibold))
+                    }
+                    Button {
+                        if !router.presentNativeSeries(s.d) {
+                            router.openFromNativeHome(["kind": "series", "dir": s.d]) { _ in }
+                        }
+                    } label: {
+                        Text("Open Series")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
         }
     }
 
@@ -185,7 +317,7 @@ struct NativeHomeView: View {
                             _ = router.openOfflineFromHome(entry.path)
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                KHRemoteImage(urlString: entry.coverUrl)
+                                KHRemoteImage(urlString: store.downloadCoverURL(for: entry))
                                     .frame(width: 108, height: 162)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                                 Text(entry.title.isEmpty ? (entry.path as NSString).lastPathComponent : entry.title)
@@ -224,6 +356,8 @@ struct NativeHomeView: View {
                     rerollThree()
                 } label: {
                     Image(systemName: "arrow.clockwise")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Reroll These Picks")
             }
@@ -274,9 +408,16 @@ struct NativeHomeView: View {
     private func seriesRow(_ row: KHHomeRow, snapshot snap: KHHomeSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.title)
-                    .font(.title3.bold())
-                    .foregroundStyle(.white)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(row.title)
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                    if let count = row.countLabel {
+                        Text(count)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                }
                 if !row.subtitle.isEmpty {
                     Text(row.subtitle)
                         .font(.caption)
@@ -286,8 +427,8 @@ struct NativeHomeView: View {
             .padding(.horizontal, 16)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
-                    ForEach(row.cards, id: \.seriesDir) { card in
-                        SeriesCardView(card: card)
+                    ForEach(Array(row.cards.enumerated()), id: \.offset) { _, card in
+                        HomeCardView(card: card, siblings: row.cards)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -384,15 +525,77 @@ struct NativeHomeView: View {
         // Rows.
         var nbr: [String: String] = [:]
         for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
+        let issuePaths = Set(credits.keys)
+        let coverPaths = Set(credits.keys.filter {
+            store.coverCardURL(path: $0) != nil || store.coverURL(path: $0) != nil
+        })
+        let engine2 = KHSearchEngine(store: store)
+        var eventOwned: [String: [String]] = [:]
+        for ev in store.events {
+            eventOwned[ev.id] = ev.o.compactMap { engine2.evPartPath($0) }
+        }
         let composer = KHHomeComposer(
             series: liteSeries, byDir: byDir, reads: store.readsBooks, pitches: pitches,
             chars: store.kdChars.map { (name: $0.name, rx: $0.rx) },
             creators: store.kdCreators,
             eventsNamed: store.kdEvents.map { (name: $0.name, rx: $0.rx) },
-            ratings: engine, edition: edition, heroDir: hero?.dir, nameByRegex: nbr)
+            ratings: engine, edition: edition, heroDir: hero?.dir, nameByRegex: nbr,
+            iss: credits, eisner: store.r9Eisner, r9CharNames: store.r9CharNames,
+            charIntros: store.charIntros,
+            creatorIndex: khCreatorIndex(issues: credits, validDirs: Set(byDir.keys)),
+            issuePaths: issuePaths, coverPaths: coverPaths,
+            yrs: store.yrs ?? [:], events: store.events,
+            eventOwned: eventOwned, locations: store.r9Locations)
         var rows = composer.rotatingRows()
+        // Because You Liked/Loved deals right after the
+        // seasonal rows, before the shuffled generators.
         if let because = composer.becauseRow(), rows.count < KHHomeComposer.homeCap {
-            rows.insert(because, at: min(2, rows.count))
+            rows.insert(because, at: min(composer.seasonalRowCount, rows.count))
+        }
+
+        // Fixed + More-tail sections.
+        let pinned = khMillerPinned(day: edition.day)
+        let newSeriesRow = composer.newSeriesRow()
+        var millerRow: KHHomeRow? = nil
+        if pinned, let millerTheme = khThemes.first(where: { $0.id == "miller" }) {
+            millerRow = composer.themeRow(millerTheme)
+        }
+        var moreR = KHRNG(seed: "kh-more-" + edition.day + edition.slot)
+        let eisner = composer.eisnerPick(using: &moreR)
+        let spotlights = composer.spotlightRows(using: &moreR)
+        var themeR = KHRNG(seed: "kh-themes-" + edition.day)
+        var rotIds = khThemeRotation
+        if !pinned { rotIds.append("miller") }
+        var themeRows: [KHHomeRow] = []
+        for id in khShuffle(rotIds, using: &themeR) {
+            if !pinned, id == "miller", let nr = newSeriesRow {
+                themeRows.append(nr)
+            }
+            guard let th = khThemes.first(where: { $0.id == id }) else { continue }
+            if let row = composer.themeRow(th) { themeRows.append(row) }
+        }
+        var followedRow: KHHomeRow? = nil
+        if !store.follows.isEmpty {
+            let cards = store.follows.map { f -> KHHomeCard in
+                let ownedF = liteSeries.contains { s in
+                    var name = s.n.lowercased()
+                    var year = ""
+                    if let range = name.range(of: #"\(\d{4}[^)]*\)\s*$"#, options: .regularExpression) {
+                        year = String(name[range.lowerBound...].dropFirst().prefix(4))
+                        name = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                    }
+                    return name == f.t.lowercased() && (f.y.isEmpty || year == f.y)
+                }
+                return KHHomeCard(
+                    seriesDir: "", title: f.t + (f.y.isEmpty ? "" : " (\(f.y))") + (f.no.isEmpty ? "" : " " + f.no),
+                    subtitle: khFollowStatus(owned: ownedF, fri: f.fri, today: Date()),
+                    badge: khInDays(fri: f.fri), coverKey: "", coverVersion: nil,
+                    hasLargeCover: false, done: false,
+                    imageURL: f.img.isEmpty ? nil : f.img,
+                    dropId: Int(f.id), follow: f)
+            }
+            followedRow = KHHomeRow(title: "Followed Issues",
+                                    subtitle: "\(store.follows.count) followed", cards: cards)
         }
 
         let downloads = OfflineComicStore.shared.entries().sorted { $0.savedAt > $1.savedAt }
@@ -400,7 +603,15 @@ struct NativeHomeView: View {
             edition: edition, hero: hero, hero2: hero2, three: three, threeN: threeN,
             continueItems: KHContinue.items(recent: store.lastItems, last: store.lastSingle),
             rows: rows, newSeries: newAct, downloads: downloads, byDir: byDir,
-            eventNames: Set(store.kdEvents.map { $0.name.lowercased() }))
+            eventNames: Set(store.kdEvents.map { $0.name.lowercased() }),
+            savedRow: composer.savedRow(dirs: store.savedDirs),
+            newSeriesRow: pinned ? newSeriesRow : nil,
+            millerRow: millerRow,
+            milestonesRow: composer.milestonesRow(),
+            dropsRows: composer.dropsRows(latest: store.dropsLatest, soon: store.dropsSoon),
+            followedRow: followedRow,
+            eisnerEntry: eisner?.entry, eisnerSeries: eisner?.series,
+            spotlightRows: spotlights, themeRows: themeRows)
     }
 
     private func rerollThree() {
@@ -637,6 +848,221 @@ struct HeroCardView: View {
                 router.openFromNativeHome(["kind": "event", "id": evid]) { _ in }
             } else {
                 router.openFromNativeHome(["kind": "series", "dir": pitch.dir]) { _ in }
+            }
+        }
+    }
+}
+
+// MARK: - Row card dispatch
+
+/// One card in a Home row, dispatched by what the card opens:
+/// event cards to the native event page, issue cards to the
+/// issue (offline reader when downloaded), drops cards to
+/// their follow toggle / detail behavior, everything else to
+/// the series page.
+struct HomeCardView: View {
+    let card: KHHomeCard
+    var siblings: [KHHomeCard] = []
+    @State private var showFlow = false
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        Group {
+            if card.eventId != nil {
+                EventCardView(card: card)
+            } else if card.dropId != nil || card.follow != nil {
+                DropCardView(card: card)
+            } else if card.issuePath != nil {
+                IssueCardView(card: card, onOpen: card.opensCoverFlow ? { showFlow = true } : nil)
+            } else {
+                SeriesCardView(card: card)
+            }
+        }
+        .fullScreenCover(isPresented: $showFlow) {
+            let flowCards = siblings.filter { $0.issuePath != nil }
+            KHCoverFlowView(
+                items: flowCards.map {
+                    KHCoverFlowItem(path: $0.issuePath ?? "", title: $0.title, imageURL: $0.imageURL)
+                },
+                startIndex: flowCards.firstIndex { $0.issuePath == card.issuePath } ?? 0
+            ) { item in
+                showFlow = false
+                if !router.presentNativeIssue(item.path) {
+                    router.openFromNativeHome(["kind": "issue", "path": item.path]) { _ in }
+                }
+            }
+        }
+    }
+}
+
+struct IssueCardView: View {
+    let card: KHHomeCard
+    var onOpen: (() -> Void)? = nil
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        Button {
+            if let onOpen { onOpen(); return }
+            guard let path = card.issuePath else { return }
+            if OfflineComicStore.shared.has(path), router.openOfflineFromHome(path) {
+                return
+            }
+            if !router.presentNativeIssue(path) {
+                router.openFromNativeHome(["kind": "issue", "path": path]) { _ in }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    KHRemoteImage(urlString: card.imageURL
+                        ?? (card.issuePath.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) }))
+                        .frame(width: 108, height: 162)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    if let badge = card.badge {
+                        Text(badge)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.65), in: Capsule())
+                            .padding(5)
+                    }
+                }
+                HStack(spacing: 4) {
+                    Text(card.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    if card.done {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                }
+                .frame(width: 108, alignment: .leading)
+                if !card.subtitle.isEmpty {
+                    Text(card.subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .frame(width: 108, alignment: .leading)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct EventCardView: View {
+    let card: KHHomeCard
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        Button {
+            guard let id = card.eventId else { return }
+            if !router.presentNativeEvent(id) {
+                router.openFromNativeHome(["kind": "event", "id": id]) { _ in }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                KHRemoteImage(urlString: card.imageURL
+                    ?? (card.issuePath.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) }))
+                    .frame(width: 108, height: 162)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                Text(card.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .frame(width: 108, alignment: .leading)
+                if !card.subtitle.isEmpty {
+                    Text(card.subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .frame(width: 108, alignment: .leading)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A Marvel-drops card (Latest Comics / Coming Soon / Followed
+/// Issues). Coming Soon and Followed cards carry the web
+/// upCard's follow bell (44pt), writing the same shared
+/// follows doc the Library's Following section reads.
+struct DropCardView: View {
+    let card: KHHomeCard
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    private var followed: Bool {
+        guard let f = card.follow else { return false }
+        return store.follows.contains { $0.id == f.id }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                KHRemoteImage(urlString: card.imageURL)
+                    .frame(width: 108, height: 162)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                if let badge = card.badge {
+                    Text(badge)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.65), in: Capsule())
+                        .padding(5)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                if !card.subtitle.isEmpty {
+                    Text(card.subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: 108, alignment: .leading)
+        }
+        .overlay(alignment: .topTrailing) {
+            if let f = card.follow {
+                Button {
+                    var next = store.follows
+                    if followed {
+                        next.removeAll { $0.id == f.id }
+                    } else {
+                        next.append(f)
+                    }
+                    Task { await store.setFollows(next) }
+                } label: {
+                    Image(systemName: followed ? "bell.fill" : "bell")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(followed ? Color.yellow : Color.white)
+                        .frame(width: 32, height: 32)
+                        .background(Color.black.opacity(0.65), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(followed ? "Unfollow \(card.title)" : "Follow \(card.title)")
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            // Latest cards for owned series open the series;
+            // unowned drops have no native detail surface yet.
+            if !card.seriesDir.isEmpty {
+                if !router.presentNativeSeries(card.seriesDir) {
+                    router.openFromNativeHome(["kind": "series", "dir": card.seriesDir]) { _ in }
+                }
             }
         }
     }

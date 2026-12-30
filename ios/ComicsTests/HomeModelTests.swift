@@ -325,8 +325,203 @@ final class HomeModelTests: XCTestCase {
                                       edition: KHEdition(day: "2026-12-30", slot: "pm", dayNumber: 20817),
                                       heroDir: "/hero", nameByRegex: [:])
         let out = composer.enforceHome([rowWith(["/hero", "/a", "/b"]), rowWith(["/b", "/c"]), rowWith(["/a"])])
-        XCTAssertEqual(out.count, 2)
+        // The web's enforceHome also removes a unit left with
+        // fewer than 2 cards after dedupe: row 2 keeps only
+        // "/c" and row 3 keeps nothing, so both go.
+        XCTAssertEqual(out.count, 1)
         XCTAssertEqual(out[0].cards.map { $0.seriesDir }, ["/a", "/b"])
-        XCTAssertEqual(out[1].cards.map { $0.seriesDir }, ["/c"])
+        // A row that keeps 2+ cards survives with them.
+        let out2 = composer.enforceHome([rowWith(["/a", "/b"]), rowWith(["/b", "/c", "/d"])])
+        XCTAssertEqual(out2.count, 2)
+        XCTAssertEqual(out2[1].cards.map { $0.seriesDir }, ["/c", "/d"])
+        // Event cards are keyless in the web's cardKey: never
+        // deduped, even with an empty series dir.
+        var evRow = rowWith(["", ""])
+        evRow.cards[0].eventId = "e1"
+        evRow.cards[1].eventId = "e2"
+        let out3 = composer.enforceHome([evRow])
+        XCTAssertEqual(out3.count, 1)
+        XCTAssertEqual(out3[0].cards.count, 2)
+    }
+
+    // MARK: Full-parity sections (Dec 30)
+
+    private func composer(series: [KHSeriesLite] = [], pitches: [KHPitch] = [],
+                          day: String = "2026-12-30",
+                          extra: (inout KHHomeComposer) -> Void = { _ in }) -> KHHomeComposer {
+        var byDir: [String: KHSeriesLite] = [:]
+        for s in series { byDir[s.d] = s }
+        var c = KHHomeComposer(series: series, byDir: byDir, reads: [:], pitches: pitches,
+                               chars: [], creators: [], eventsNamed: [],
+                               ratings: KHRatingsEngine(ratings: [:], series: series, chars: [], events: [], issues: [:]),
+                               edition: KHEdition(day: day, slot: "pm", dayNumber: khDayNumber(day)),
+                               heroDir: nil, nameByRegex: [:])
+        extra(&c)
+        return c
+    }
+
+    func testSeasonalRowDealsFirstInDecember() {
+        let pool = (0..<4).map { series("/lib/christmas\($0)", "Christmas Special (202\($0))", c: 3) }
+        let c = composer(series: pool)
+        let rows = c.rotatingRows()
+        XCTAssertEqual(rows.first?.title, "Christmas Comics")
+        XCTAssertEqual(c.seasonalRowCount, 1)
+    }
+
+    func testSeasonalRowAbsentOutOfMonth() {
+        let pool = (0..<4).map { series("/lib/christmas\($0)", "Christmas Special (202\($0))", c: 3) }
+        let c = composer(series: pool, day: "2026-07-04")
+        XCTAssertFalse(c.rotatingRows().contains { $0.title == "Christmas Comics" })
+        XCTAssertEqual(c.seasonalRowCount, 0)
+    }
+
+    func testMilestoneOfRules() {
+        XCTAssertEqual(khMilestoneOf(rel: "Marvel/X-Men (2019)/X-Men (2019) #100.pdf")?.n, 100)
+        XCTAssertEqual(khMilestoneOf(rel: "Marvel/X-Men (2019)/X-Men (2019) #750.pdf")?.n, 750)
+        XCTAssertNil(khMilestoneOf(rel: "Marvel/X-Men (2019)/X-Men (2019) #99.pdf"))
+        // Annuals and specials never count.
+        XCTAssertNil(khMilestoneOf(rel: "Marvel/X-Men Annual (2020)/X-Men Annual (2020) #100.pdf"))
+        // LGY: Amazing Spider-Man (1999) #50 maps to legacy 800.
+        let lgy = khMilestoneOf(rel: "Marvel/Amazing Spider-Man (1999)/Amazing Spider-Man (1999) #50.pdf")
+        XCTAssertEqual(lgy?.n, 800)
+        XCTAssertEqual(lgy?.legacy, true)
+    }
+
+    func testMilestonesRowCardsDedupeByPath() {
+        let dir = "/Documents/Fun & Games/Comics/Marvel/X-Men (2019)"
+        let s1 = series(dir, "X-Men (2019)", c: 300)
+        let paths = ["#100", "#200", "#300"].map { dir + "/X-Men (2019) \($0).pdf" }
+        let c = composer(series: [s1]) { comp in
+            comp.issuePaths = Set(paths)
+            comp.coverPaths = Set(paths)
+        }
+        let row = c.milestonesRow()
+        XCTAssertEqual(row?.title, "Comic Milestones")
+        XCTAssertEqual(row?.cards.count, 3)
+        XCTAssertTrue(row?.cards.allSatisfy { $0.dedupeByPath } ?? false)
+    }
+
+    func testSplitDropsBucketsDedupesAndDropsUnreadable() {
+        func issue(_ id: Int, _ avail: String, readable: Bool? = nil) -> KHDropIssue {
+            KHDropIssue(id: id, t: "Title \(id)", y: 2026, no: "#1", print: avail, avail: avail,
+                        img: "", readable: readable, available: nil, inLibrary: nil,
+                        hasPathKey: false, pathEmpty: true)
+        }
+        let latest = [KHDropWeek(fri: "2026-12-25", issues: [issue(1, "2026-12-25"), issue(2, "2026-12-25")])]
+        let soon = [KHDropWeek(fri: "2027-01-01", issues: [issue(2, "2027-01-01"), issue(3, "2027-01-01"),
+                                                           issue(4, "2026-12-20", readable: false)])]
+        let out = khSplitDrops(latest: latest, soon: soon, today: "2026-12-30")
+        // id 2 deduped across weeks; id 4 is released but
+        // unreadable, so Latest holds only ids 1 and 2.
+        XCTAssertEqual(out.latest.flatMap { $0.issues }.map { $0.id }, [1, 2])
+        XCTAssertEqual(out.soon.flatMap { $0.issues }.map { $0.id }, [3])
+        XCTAssertEqual(out.soon.first?.fri, "2027-01-01")
+    }
+
+    func testNewSeriesRowWindow() {
+        var p = pitch("new1", "Marvel")
+        p.new = "2026-12-29"
+        let dir = "/d/new1"
+        var c = composer(series: [series(dir)], pitches: [p]) { _ in }
+        c.byDir[dir] = c.series.first
+        XCTAssertEqual(c.newSeriesRow()?.title, "New Series")
+        XCTAssertEqual(c.newSeriesRow()?.cards.first?.title, "new1")
+        // 28+ days old: no longer active.
+        var old = pitch("old1", "Marvel")
+        old.new = "2026-11-01"
+        var c2 = composer(series: [series(dir)], pitches: [old]) { _ in }
+        c2.byDir[dir] = c2.series.first
+        XCTAssertNil(c2.newSeriesRow())
+        XCTAssertEqual(khDayDiff(from: "2026-12-01", to: "2026-12-30"), 29)
+        XCTAssertEqual(khDayDiff(from: "2026-12-30", to: "2026-12-30"), 0)
+    }
+
+    func testSavedRowUsesSavedOrder() {
+        let a = series("/d/a", "A (2020)")
+        let b = series("/d/b", "B (2021)")
+        let c = composer(series: [a, b])
+        let row = c.savedRow(dirs: ["/d/b", "/d/a", "/d/missing"])
+        XCTAssertEqual(row?.title, "My List")
+        XCTAssertEqual(row?.subtitle, "2 on My List")
+        XCTAssertEqual(row?.cards.map { $0.seriesDir }, ["/d/b", "/d/a"])
+        XCTAssertNil(c.savedRow(dirs: []))
+    }
+
+    func testThemeRowSeriesKind() {
+        let pool = (0..<3).map { series("/lib/whatif\($0)", "What If...? (202\($0))", c: 5) }
+        let c = composer(series: pool)
+        let theme = khThemes.first { $0.id == "whatif" }!
+        let row = c.themeRow(theme)
+        XCTAssertEqual(row?.title, "What If…?")
+        XCTAssertEqual(row?.cards.count, 3)
+        XCTAssertEqual(row?.countLabel, "15 issues")
+        // Below the minimum: nothing.
+        let c2 = composer(series: [series("/lib/whatif0", "What If...? (2020)", c: 1)])
+        XCTAssertNil(c2.themeRow(theme))
+    }
+
+    func testVillainSpotlightNeedsFourCards() {
+        let pool = (0..<4).map { series("/lib/thanos\($0)", "Thanos (201\($0))", c: 6) }
+        let c = composer(series: pool)
+        let rows = c.rotatingRows()
+        XCTAssertTrue(rows.contains { $0.title == "Villain Spotlight: Thanos" })
+        let few = composer(series: Array(pool.prefix(2)))
+        XCTAssertFalse(few.rotatingRows().contains { $0.title.hasPrefix("Villain Spotlight") })
+    }
+
+    func testCXOwnedPathAndVariantList() {
+        let sets = khCXSets()
+        let first = sets.lazy.flatMap { e in e.sets.map { (artist: e.artist, set: $0) } }
+            .first { !$0.set.theme && $0.set.items.count >= 3 }!
+        var byDir: [String: KHSeriesLite] = [:]
+        var paths = Set<String>()
+        for item in first.set.items {
+            let full = khComicsRoot + item.relPath
+            paths.insert(full)
+            byDir[(full as NSString).deletingLastPathComponent] =
+                series((full as NSString).deletingLastPathComponent)
+        }
+        XCTAssertEqual(khCXOwnedPath(rel: first.set.items[0].relPath, byDir: byDir, issuePaths: paths),
+                       khComicsRoot + first.set.items[0].relPath)
+        XCTAssertNil(khCXOwnedPath(rel: first.set.items[0].relPath, byDir: [:], issuePaths: paths))
+        XCTAssertNil(khCXOwnedPath(rel: first.set.items[0].relPath, byDir: byDir, issuePaths: []))
+        let list = khCXVariantList(artist: first.artist, byDir: byDir, issuePaths: paths)
+        XCTAssertFalse(list.isEmpty)
+        XCTAssertEqual(Set(list.map { $0.path }).count, list.count) // deduped
+    }
+
+    func testDropsRowsAttachFollowRecords() {
+        func issue(_ id: Int, _ t: String, _ avail: String) -> KHDropIssue {
+            KHDropIssue(id: id, t: t, y: 2027, no: "#1", print: avail, avail: avail,
+                        img: "https://img/\(id).jpg", readable: nil, available: nil,
+                        inLibrary: nil, hasPathKey: false, pathEmpty: true)
+        }
+        let c = composer(series: [series("/lib/xmen", "X-Men (2027)", c: 1)])
+        let rows = c.dropsRows(
+            latest: [KHDropWeek(fri: "2026-12-25", issues: [issue(1, "X-Men", "2026-12-25")])],
+            soon: [KHDropWeek(fri: "2027-01-08", issues: [issue(9, "x-men", "2027-01-08")])])
+        XCTAssertEqual(rows.map { $0.title }, ["Latest Comics", "Coming Soon"])
+        XCTAssertEqual(rows[0].cards.first?.subtitle, "In your library")
+        XCTAssertEqual(rows[1].cards.first?.title, "X-Men #1")
+        XCTAssertEqual(rows[1].cards.first?.follow?.id, "9")
+        XCTAssertEqual(rows[1].cards.first?.follow?.fri, "2027-01-08")
+    }
+
+    func testEisnerPickRequiresOwned() {
+        let s = series("/Documents/Fun & Games/Comics/Marvel/Daredevil (2011)", "Daredevil (2011)")
+        var r = KHRNG(seed: "kh-more-test")
+        let c = composer(series: [s]) { comp in
+            comp.eisner = [
+                KHEisnerEntry(relDir: "Marvel/Not Owned (2020)", award: "A", text: "T", src: nil),
+                KHEisnerEntry(relDir: "Marvel/Daredevil (2011)", award: "2012 Eisner Award for Best Continuing Series",
+                              text: "Mark Waid's Daredevil", src: "https://example.com"),
+            ]
+        }
+        let pick = c.eisnerPick(using: &r)
+        XCTAssertEqual(pick?.series.d, s.d)
+        XCTAssertEqual(pick?.entry.text, "Mark Waid's Daredevil")
+        let empty = composer(series: [])
+        var r2 = KHRNG(seed: "kh-more-test")
+        XCTAssertNil(empty.eisnerPick(using: &r2))
     }
 }

@@ -45,73 +45,109 @@ private let khBG = Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255)
 
 struct NativeExploreView: View {
     @ObservedObject private var store = NativeSearchStore.shared
+    @State private var tab = "Events"
 
     var body: some View {
-        List {
-            Section {
-                NavigationLink {
-                    EventsListView()
-                } label: {
-                    browseRow("Events", detail: "\(store.events.count) reading orders and events",
-                              systemImage: "sparkles")
-                }
-                NavigationLink {
-                    NamedShelfListView(title: "Characters", entries: store.kdChars)
-                } label: {
-                    browseRow("Characters", detail: "\(store.kdChars.count) character shelves",
-                              systemImage: "person.2")
-                }
-                NavigationLink {
-                    CreatorsListView()
-                } label: {
-                    browseRow("Creators", detail: "\(store.kdCreators.count) writers and artists",
-                              systemImage: "pencil.and.outline")
-                }
-                NavigationLink {
-                    NamedShelfListView(title: "Topics", entries: store.kdEvents)
-                } label: {
-                    browseRow("Topics", detail: "\(store.kdEvents.count) topics and themes",
-                              systemImage: "tag")
-                }
-                NavigationLink {
-                    LocationsListView()
-                } label: {
-                    browseRow("Locations", detail: "\(store.r9Locations.count) places",
-                              systemImage: "mappin.and.ellipse")
+        VStack(spacing: 0) {
+            Picker("Explore Section", selection: $tab) {
+                ForEach(khExploreTabs, id: \.self) { t in
+                    Text(t == "Reading Orders" ? "Orders" : t).tag(t)
                 }
             }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Group {
+                switch tab {
+                case "Characters": ExploreCharactersView()
+                case "Locations": ExploreLocationsView()
+                case "Creators": ExploreCreatorsView()
+                case "Reading Orders": ExploreOrdersView()
+                case "Years": ExploreYearsView()
+                default: ExploreEventsView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
         .background(khBG)
         .navigationTitle("Explore")
         .navigationBarTitleDisplayMode(.inline)
     }
+}
 
-    private func browseRow(_ title: String, detail: String, systemImage: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(.white.opacity(0.85))
-                .frame(width: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.6))
+// MARK: - Big tiles (the web Explore's tile look)
+
+private func khExploreLite(_ row: KHSeriesRow, store: NativeSearchStore) -> KHSeriesLite {
+    KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
+                 lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni, nb: row.nb,
+                 dup: row.dup, deep: row.deep,
+                 hasCover: store.covers[row.k] != nil || (row.v != nil && row.v != "0"))
+}
+
+private let khTileColumns = [GridItem(.adaptive(minimum: 158), spacing: 16)]
+
+/// One big Explore tile: a fan of up to three covers (or one
+/// curated image), the name in bold, and its count line —
+/// dimmed when nothing in it is owned, as the web dims.
+private struct KHExploreTile: View {
+    let title: String
+    let detail: String
+    let imageURL: String?
+    let fanURLs: [String]
+    let dimmed: Bool
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack {
+                Color.white.opacity(0.05)
+                if let imageURL {
+                    KHRemoteImage(urlString: imageURL)
+                } else {
+                    fan
+                }
+            }
+            .frame(height: 168)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.6))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .opacity(dimmed ? 0.55 : 1)
+        .contentShape(Rectangle())
+    }
+
+    private var fan: some View {
+        HStack(spacing: -26) {
+            ForEach(Array(fanURLs.prefix(3).enumerated()), id: \.offset) { i, url in
+                KHRemoteImage(urlString: url)
+                    .frame(width: 104, height: 156)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .rotationEffect(.degrees(Double(i - 1) * 6))
+                    .zIndex(i == 1 ? 2 : 1)
+                    .shadow(color: .black.opacity(0.45), radius: 4, x: 0, y: 2)
             }
         }
-        .padding(.vertical, 4)
     }
 }
 
-// MARK: - Events
+// MARK: - Events tab
 
-private struct EventsListView: View {
+private struct ExploreEventsView: View {
     @ObservedObject private var store = NativeSearchStore.shared
-    @State private var counts: [String: KHEventProgress] = [:]
+    @State private var progress: [String: KHEventProgress] = [:]
+    @State private var leads: [String: [String]] = [:]
+    @State private var sort: KHEventSort = .newest
     @State private var query = ""
 
     private var shown: [KHEvent] {
@@ -120,51 +156,597 @@ private struct EventsListView: View {
         return store.events.filter { $0.n.lowercased().contains(q) }
     }
 
+    /// KD event topics with no r10 namesake — the web's
+    /// "More Events" section.
+    private var moreTopics: [(name: String, rx: String)] {
+        let r10 = Set(store.events.map { khNk($0.n) })
+        return store.kdEvents
+            .filter { !r10.contains(khNk($0.name)) }
+            .map { (name: $0.name, rx: $0.rx) }
+    }
+
+    private var lites: [KHSeriesLite] {
+        store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                HStack {
+                    Spacer()
+                    Menu {
+                        Picker("Sort", selection: $sort) {
+                            Text("Newest First").tag(KHEventSort.newest)
+                            Text("Oldest First").tag(KHEventSort.oldest)
+                            Text("A–Z").tag(KHEventSort.az)
+                        }
+                    } label: {
+                        Label(sort == .newest ? "Newest First" : (sort == .oldest ? "Oldest First" : "A–Z"),
+                              systemImage: "arrow.up.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(.horizontal, 16)
+
+                ForEach(khEventsByDecade(shown, sort: sort), id: \.decade) { section in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(khDecadeLabel(section.decade))
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                            ForEach(section.events, id: \.id) { ev in
+                                NavigationLink {
+                                    NativeEventView(id: ev.id)
+                                } label: {
+                                    KHExploreTile(
+                                        title: ev.n,
+                                        detail: khEventYearsText(ev) + " · \(ev.o.count) Issues",
+                                        imageURL: nil,
+                                        fanURLs: (leads[ev.id] ?? []).compactMap {
+                                            store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                                        },
+                                        dimmed: (progress[ev.id]?.owned ?? 0) == 0 && !progress.isEmpty)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+
+                if !moreTopics.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("More Events")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                            ForEach(moreTopics, id: \.name) { topic in
+                                let m = KHNameMatch.matchAll(rx: topic.rx, nameByRegex: nameByRegex, series: lites)
+                                NavigationLink {
+                                    NativeShelfView(name: topic.name, rx: topic.rx)
+                                } label: {
+                                    KHExploreTile(
+                                        title: topic.name,
+                                        detail: "\(m.count) Series",
+                                        imageURL: nil,
+                                        fanURLs: m.prefix(3).map { s in
+                                            store.cardCoverURL(k: s.k, v: s.v) ?? ""
+                                        },
+                                        dimmed: m.isEmpty)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .searchable(text: $query, prompt: "Search events")
+        .task {
+            if progress.isEmpty {
+                let engine = KHSearchEngine(store: store)
+                var p: [String: KHEventProgress] = [:]
+                var l: [String: [String]] = [:]
+                for event in store.events {
+                    let resolved = event.o.map { engine.evPartPath($0) }
+                    p[event.id] = khEventProgress(resolved: resolved, reads: store.readsBooks)
+                    l[event.id] = resolved.compactMap { $0 }
+                }
+                progress = p
+                leads = l
+            }
+        }
+    }
+
+    private var nameByRegex: [String: String] {
+        var nbr: [String: String] = [:]
+        for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
+        return nbr
+    }
+}
+
+// MARK: - Characters tab
+
+private struct ExploreCharactersView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    private var lites: [KHSeriesLite] {
+        store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
+    }
+    private var nameByRegex: [String: String] {
+        var nbr: [String: String] = [:]
+        for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
+        return nbr
+    }
+    private var engine: KHRatingsEngine {
+        let credits: [String: KHIssueCredits] = (store.iss ?? [:]).mapValues {
+            KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+        }
+        return KHRatingsEngine(
+            ratings: store.ratingsRaw, series: lites,
+            chars: store.kdChars.map { (name: $0.name, rx: $0.rx) },
+            events: store.kdEvents.map { (name: $0.name, rx: $0.rx) },
+            issues: credits)
+    }
+
+    private var entries: [(name: String, rx: String, matches: [KHSeriesLite])] {
+        let nbr = nameByRegex
+        let ls = lites
+        let eng = engine
+        return store.kdChars
+            .map { c in (name: c.name, rx: c.rx,
+                         matches: KHNameMatch.matchAll(rx: c.rx, nameByRegex: nbr, series: ls)) }
+            .filter { !$0.matches.isEmpty }
+            .sorted { a, b in
+                Double(b.matches.count) * eng.charFactor(b.name)
+                    > Double(a.matches.count) * eng.charFactor(a.name)
+            }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                ForEach(entries, id: \.name) { entry in
+                    NavigationLink {
+                        NativeShelfView(name: entry.name, rx: entry.rx)
+                    } label: {
+                        KHExploreTile(
+                            title: entry.name,
+                            detail: "\(entry.matches.count) series",
+                            imageURL: store.charArtURL(name: entry.name),
+                            fanURLs: entry.matches.prefix(3).map { s in
+                                store.cardCoverURL(k: s.k, v: s.v) ?? ""
+                            },
+                            dimmed: false)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+        }
+    }
+}
+
+// MARK: - Locations tab
+
+private struct ExploreLocationsView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    private var lites: [KHSeriesLite] {
+        store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
+    }
+    private var nameByRegex: [String: String] {
+        var nbr: [String: String] = [:]
+        for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
+        return nbr
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                ForEach(store.r9Locations, id: \.id) { loc in
+                    let m = KHNameMatch.matchAll(rx: loc.rx, nameByRegex: nameByRegex, series: lites)
+                    NavigationLink {
+                        NativeShelfView(name: loc.n, rx: loc.rx)
+                    } label: {
+                        KHExploreTile(
+                            title: loc.n,
+                            detail: "\(m.count) Series",
+                            imageURL: store.locArtURL(id: loc.id),
+                            fanURLs: m.sorted { $0.c > $1.c }.prefix(3).map { s in
+                                store.cardCoverURL(k: s.k, v: s.v) ?? ""
+                            },
+                            dimmed: m.isEmpty)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+        }
+    }
+}
+
+// MARK: - Creators tab
+
+private struct ExploreCreatorsView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    private var lites: [KHSeriesLite] {
+        store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
+    }
+    private var byDirLite: [String: KHSeriesLite] {
+        var out: [String: KHSeriesLite] = [:]
+        for row in store.byDir.values { out[row.d] = khExploreLite(row, store: store) }
+        return out
+    }
+    private var creditsMap: [String: KHIssueCredits] {
+        (store.iss ?? [:]).mapValues { KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover) }
+    }
+    private var engine: KHRatingsEngine {
+        KHRatingsEngine(
+            ratings: store.ratingsRaw, series: lites,
+            chars: store.kdChars.map { (name: $0.name, rx: $0.rx) },
+            events: store.kdEvents.map { (name: $0.name, rx: $0.rx) },
+            issues: creditsMap)
+    }
+
+    /// Dynamic creators from the issue credits (not in the
+    /// KD table), best first, then the variant artists, then
+    /// the KD creators with pitched series by affinity tier —
+    /// the web's dynCreatorsHtml + KD tiles order.
+    private var tiles: [(name: String, detail: String, fanDirs: [String])] {
+        let index = khCreatorIndex(issues: creditsMap, validDirs: Set(byDirLite.keys))
+        let eng = engine
+        var out: [(name: String, detail: String, fanDirs: [String])] = []
+        var seen = Set<String>()
+        let dyn = index
+            .map { (name: $0.key, credit: $0.value) }
+            .filter { !store.kdCreators.contains { $0.name == $0.name } }
+            .sorted { a, b in
+                Double(b.credit.dirs.count) * eng.creatorFactor(b.name)
+                    > Double(a.credit.dirs.count) * eng.creatorFactor(a.name)
+            }
+            .prefix(80)
+        for d in dyn {
+            seen.insert(d.name)
+            out.append((name: d.name, detail: "\(d.credit.dirs.count) series",
+                        fanDirs: d.credit.dirs.sorted().prefix(3).map { $0 }))
+        }
+        for name in store.variantArtists.keys.sorted() where !seen.contains(name) {
+            seen.insert(name)
+            out.append((name: name, detail: "\(store.variantArtists[name]?.count ?? 0) variant covers",
+                        fanDirs: []))
+        }
+        let kd = store.kdCreators
+            .map { c -> (name: String, dirs: [String]) in
+                let dirs = store.pitchesFull
+                    .filter { c.ids.contains($0.id) }
+                    .map { $0.dir }
+                    .filter { byDirLite[$0] != nil }
+                return (name: c.name, dirs: dirs)
+            }
+            .filter { !$0.dirs.isEmpty }
+            .sorted { eng.creatorFactor($0.name) > eng.creatorFactor($1.name) }
+        for c in kd where !seen.contains(c.name) {
+            seen.insert(c.name)
+            out.append((name: c.name, detail: "\(c.dirs.count) series",
+                        fanDirs: c.dirs.prefix(3).map { $0 }))
+        }
+        return out
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                ForEach(tiles, id: \.name) { tile in
+                    NavigationLink {
+                        NativeCreatorView(name: tile.name)
+                    } label: {
+                        KHExploreTile(
+                            title: tile.name,
+                            detail: tile.detail,
+                            imageURL: nil,
+                            fanURLs: tile.fanDirs.compactMap { d in
+                                byDirLite[d].flatMap { store.cardCoverURL(k: $0.k, v: $0.v) }
+                            },
+                            dimmed: false)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+        }
+    }
+}
+
+// MARK: - Reading Orders tab
+
+private struct ExploreOrdersView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    private var engine: KHSearchEngine { KHSearchEngine(store: store) }
+
+    private func tile(_ g: KHOrderGroup) -> some View {
+        let own = engine.ordOwned(g)
+        return NavigationLink {
+            NativeOrderView(group: g)
+        } label: {
+            KHExploreTile(
+                title: g.n,
+                detail: engine.ordCount(g, own),
+                imageURL: nil,
+                fanURLs: own.prefix(3).map { p in
+                    store.coverCardURL(path: khFullPath(p)) ?? ""
+                },
+                dimmed: false)
+        }
+        .buttonStyle(.plain)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                let groups = store.orders
+                let main = groups.filter { g in
+                    g.d == nil && g.n.range(of: "everything else", options: .caseInsensitive) == nil
+                        && !engine.ordOwned(g).isEmpty
+                }
+                if !main.isEmpty {
+                    LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                        ForEach(Array(main.enumerated()), id: \.offset) { _, g in
+                            tile(g)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                // Story arcs: the d == 0 groups, split at the
+                // "everything else" group (the web's storyArcs).
+                var arcs: [KHOrderGroup] = []
+                var more: [KHOrderGroup] = []
+                var inElse = false
+                for g in groups {
+                    if g.d == 0 { inElse = g.n.range(of: "everything else", options: .caseInsensitive) != nil }
+                    if g.d != 0 || engine.ordOwned(g).isEmpty { continue }
+                    if inElse { more.append(g) } else { arcs.append(g) }
+                }
+                if !arcs.isEmpty {
+                    Text("Story Arcs and Eras")
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                    LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                        ForEach(Array(arcs.enumerated()), id: \.offset) { _, g in
+                            tile(g)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                if !more.isEmpty {
+                    Text("More Reading Orders")
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                    LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                        ForEach(Array(more.enumerated()), id: \.offset) { _, g in
+                            tile(g)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                Button {
+                    router.selectTab(.library)
+                    router.showNativeLibraryRoot()
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Open in the Classic Library")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Text("The same reading orders with notes, in the classic view.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+            }
+            .padding(.vertical, 8)
+        }
+    }
+}
+
+struct NativeOrderView: View {
+    let group: KHOrderGroup
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    private var own: [String] { KHSearchEngine(store: store).ordOwned(group) }
+
     var body: some View {
         List {
-            ForEach(shown, id: \.id) { event in
-                NavigationLink {
-                    NativeEventView(id: event.id)
+            ForEach(Array(own.enumerated()), id: \.offset) { i, rel in
+                let path = khFullPath(rel)
+                Button {
+                    if !router.presentNativeIssue(path) {
+                        router.openFromNativeExplore(["kind": "issue", "path": path]) { _ in }
+                    }
                 } label: {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(event.n)
+                    HStack(spacing: 12) {
+                        KHRemoteImage(urlString: store.coverCardURL(path: path) ?? store.coverURL(path: path))
+                            .frame(width: 44, height: 66)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(khBookName(path))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                            Text(event.pub + " · " + event.y.map { String($0) }.joined(separator: ", "))
+                                .lineLimit(2)
+                            Text("\(i + 1) of \(own.count)")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.6))
                         }
                         Spacer()
-                        if let p = counts[event.id] {
-                            Text("\(p.owned)/\(p.total) in library")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
-                        } else {
-                            Text("\(event.o.count) parts")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
+                        if store.readsBooks[path]?.done == true {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
                         }
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(khBG)
-        .navigationTitle("Events")
+        .navigationTitle(group.n)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "Search events")
-        .task {
-            if counts.isEmpty {
-                let engine = KHSearchEngine(store: store)
-                var out: [String: KHEventProgress] = [:]
-                for event in store.events {
-                    out[event.id] = khEventProgress(
-                        resolved: event.o.map { engine.evPartPath($0) },
-                        reads: store.readsBooks)
+    }
+}
+
+// MARK: - Years tab
+
+private struct ExploreYearsView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+    @State private var selectedYear: Int? = nil
+    @State private var leads: [String: String] = [:]
+    @State private var showFlow = false
+
+    private var lites: [KHSeriesLite] {
+        store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
+    }
+    private var byYear: [Int: [KHYearEntry]] {
+        khYearsIndex(series: lites, yrs: store.yrs ?? [:])
+    }
+    private var years: [Int] {
+        byYear.filter { $0.key <= 2026 && !$0.value.isEmpty }.map { $0.key }.sorted(by: >)
+    }
+    private var year: Int? { selectedYear ?? years.first }
+    private var yearEvents: [KHEvent] {
+        guard let year else { return [] }
+        return store.events.filter { $0.y.contains(year) }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(years, id: \.self) { y in
+                            Button {
+                                selectedYear = y
+                            } label: {
+                                Text("\(y)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 44)
+                                    .background(year == y ? Color.white : Color.white.opacity(0.14),
+                                                in: Capsule())
+                                    .foregroundStyle(year == y ? .black : .white)
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
                 }
-                counts = out
+
+                if !yearEvents.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Events")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 12) {
+                                ForEach(yearEvents, id: \.id) { ev in
+                                    Button {
+                                        showFlow = true
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            KHRemoteImage(urlString: leads[ev.id].flatMap {
+                                                store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                                            })
+                                            .frame(width: 108, height: 162)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            Text(ev.n)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(2)
+                                                .frame(width: 108, alignment: .leading)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+
+                if let year {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Issues")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                            ForEach(byYear[year] ?? [], id: \.series.d) { entry in
+                                let raw = entry.z.isEmpty ? entry.a : entry.z
+                                let path = raw.hasPrefix("/") ? raw : khComicsRoot + raw
+                                Button {
+                                    if !router.presentNativeIssue(path) {
+                                        router.openFromNativeExplore(["kind": "issue", "path": path]) { _ in }
+                                    }
+                                } label: {
+                                    KHExploreTile(
+                                        title: entry.series.n,
+                                        detail: khBookName(path),
+                                        imageURL: nil,
+                                        fanURLs: [store.coverCardURL(path: path) ?? ""],
+                                        dimmed: false)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+        }
+        .task {
+            if leads.isEmpty {
+                let engine = KHSearchEngine(store: store)
+                var l: [String: String] = [:]
+                for event in store.events {
+                    if let first = event.o.compactMap({ engine.evPartPath($0) }).first {
+                        l[event.id] = first
+                    }
+                }
+                leads = l
+            }
+        }
+        .fullScreenCover(isPresented: $showFlow) {
+            KHCoverFlowView(
+                items: yearEvents.map { ev in
+                    KHCoverFlowItem(path: leads[ev.id] ?? "", title: ev.n, eventId: ev.id)
+                }
+            ) { item in
+                showFlow = false
+                if let id = item.eventId, !router.presentNativeEvent(id) {
+                    router.openFromNativeExplore(["kind": "event", "id": id]) { _ in }
+                }
             }
         }
     }
@@ -194,6 +776,7 @@ struct NativeEventView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @State private var resolved: [String?]? = nil
+    @State private var showFlow = false
 
     private var event: KHEvent? { store.events.first { $0.id == id } }
     private var pitch: KHPitch? { store.pitchesFull.first { $0.evid == id } }
@@ -216,6 +799,15 @@ struct NativeEventView: View {
             if resolved == nil, let event {
                 let engine = KHSearchEngine(store: store)
                 resolved = event.o.map { engine.evPartPath($0) }
+            }
+        }
+        .fullScreenCover(isPresented: $showFlow) {
+            let owned = (resolved ?? []).compactMap { $0 }
+            KHCoverFlowView(
+                items: owned.map { KHCoverFlowItem(path: $0, title: khBookName($0)) }
+            ) { item in
+                showFlow = false
+                _ = router.presentNativeIssue(item.path)
             }
         }
     }
@@ -257,11 +849,26 @@ struct NativeEventView: View {
 
     private var partsList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Parts")
-                .font(.title3.bold())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 6)
+            HStack {
+                Text("Parts")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                Spacer()
+                if let resolved, resolved.compactMap({ $0 }).count > 1 {
+                    Button {
+                        showFlow = true
+                    } label: {
+                        Label("Cover Flow", systemImage: "rectangle.stack")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
             if resolved == nil {
                 ProgressView().tint(.white.opacity(0.75))
                     .frame(maxWidth: .infinity)
@@ -311,7 +918,7 @@ struct NativeEventView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .padding(.vertical, 11)
         .contentShape(Rectangle())
         .onTapGesture {
             if let path { _ = router.presentNativeIssue(path) }
@@ -320,38 +927,6 @@ struct NativeEventView: View {
 }
 
 // MARK: - Characters / topics shelves
-
-private struct NamedShelfListView: View {
-    let title: String
-    let entries: [KHNamedRx]
-    @State private var query = ""
-
-    private var shown: [KHNamedRx] {
-        if query.isEmpty { return entries }
-        let q = query.lowercased()
-        return entries.filter { $0.name.lowercased().contains(q) }
-    }
-
-    var body: some View {
-        List {
-            ForEach(shown, id: \.name) { entry in
-                NavigationLink {
-                    NativeShelfView(name: entry.name, rx: entry.rx)
-                } label: {
-                    Text(entry.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                }
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(khBG)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "Search \(title.lowercased())")
-    }
-}
 
 struct NativeShelfRootView: View {
     let name: String
@@ -438,72 +1013,7 @@ struct NativeShelfView: View {
     }
 }
 
-private struct LocationsListView: View {
-    @ObservedObject private var store = NativeSearchStore.shared
-    @ObservedObject private var router = AppRouter.shared
-
-    var body: some View {
-        List {
-            ForEach(store.r9Locations, id: \.id) { loc in
-                Button {
-                    if !router.presentNativeShelf(name: loc.n, rx: loc.rx) {
-                        router.openFromNativeExplore(["kind": "loc", "name": loc.n]) { _ in }
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(loc.n)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                        if !loc.g.isEmpty {
-                            Text(loc.g)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(khBG)
-        .navigationTitle("Locations")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 // MARK: - Creators
-
-private struct CreatorsListView: View {
-    @ObservedObject private var store = NativeSearchStore.shared
-    @State private var query = ""
-
-    private var shown: [(name: String, ids: [String])] {
-        if query.isEmpty { return store.kdCreators }
-        let q = query.lowercased()
-        return store.kdCreators.filter { $0.name.lowercased().contains(q) }
-    }
-
-    var body: some View {
-        List {
-            ForEach(shown, id: \.name) { creator in
-                NavigationLink {
-                    NativeCreatorView(name: creator.name)
-                } label: {
-                    Text(creator.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                }
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(khBG)
-        .navigationTitle("Creators")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "Search creators")
-    }
-}
 
 struct NativeCreatorRootView: View {
     let name: String
@@ -528,6 +1038,8 @@ struct NativeCreatorView: View {
     let name: String
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+    @State private var flowItems: [KHCoverFlowItem]? = nil
+    @State private var flowStart = 0
 
     private var creditedDirs: [String] {
         guard let iss = store.iss else { return [] }
@@ -540,6 +1052,29 @@ struct NativeCreatorView: View {
     }
     private var variants: [KHVariantIssue] {
         store.variantArtists[name] ?? []
+    }
+    private var byDirLite: [String: KHSeriesLite] {
+        var out: [String: KHSeriesLite] = [:]
+        for row in store.byDir.values { out[row.d] = khExploreLite(row, store: store) }
+        return out
+    }
+    /// This artist's connecting-variant sets (CX_SETS), with
+    /// their owned items in set order.
+    private var cxSets: [(set: KHCXSet, owned: [(path: String, imageURL: String?)])] {
+        let bd = byDirLite
+        let paths = Set((store.iss ?? [:]).keys)
+        var out: [(set: KHCXSet, owned: [(path: String, imageURL: String?)])] = []
+        for entry in khCXSets() where entry.artist == name {
+            for set in entry.sets {
+                let owned = set.items.compactMap { item -> (path: String, imageURL: String?)? in
+                    guard let full = khCXOwnedPath(rel: item.relPath, byDir: bd, issuePaths: paths)
+                    else { return nil }
+                    return (path: full, imageURL: item.imageURL)
+                }
+                if owned.count >= 2 { out.append((set: set, owned: owned)) }
+            }
+        }
+        return out
     }
 
     var body: some View {
@@ -615,7 +1150,34 @@ struct NativeCreatorView: View {
                     Text("Variant Covers")
                 }
             }
-            if creditedDirs.isEmpty && pitches.isEmpty && variants.isEmpty {
+            ForEach(Array(cxSets.enumerated()), id: \.offset) { _, entry in
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 10) {
+                            ForEach(Array(entry.owned.enumerated()), id: \.offset) { i, item in
+                                Button {
+                                    flowItems = khCXVariantList(artist: name, byDir: byDirLite,
+                                                                issuePaths: Set((store.iss ?? [:]).keys))
+                                        .map { KHCoverFlowItem(path: $0.path, title: khBookName($0.path),
+                                                               imageURL: $0.imageURL) }
+                                    flowStart = flowItems?.firstIndex { $0.path == item.path } ?? 0
+                                } label: {
+                                    KHRemoteImage(urlString: item.imageURL
+                                        ?? store.coverCardURL(path: item.path)
+                                        ?? store.coverURL(path: item.path))
+                                        .frame(width: 84, height: 126)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                } header: {
+                    Text("Connecting Covers: " + entry.set.name)
+                }
+            }
+            if creditedDirs.isEmpty && pitches.isEmpty && variants.isEmpty && cxSets.isEmpty {
                 Text("Nothing in your library credits \(name) yet.")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.65))
@@ -626,13 +1188,28 @@ struct NativeCreatorView: View {
         .background(khBG)
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: Binding(
+            get: { flowItems.map { KHCreatorFlow(items: $0, start: flowStart) } },
+            set: { flowItems = $0?.items }
+        )) { req in
+            KHCoverFlowView(items: req.items, startIndex: req.start) { item in
+                flowItems = nil
+                if !item.path.isEmpty { _ = router.presentNativeIssue(item.path) }
+            }
+        }
     }
 
     private func variantCell(_ v: KHVariantIssue) -> some View {
         let path = khLibraryPath(forVariantRel: v.relPath)
         let owned = store.iss?[path] != nil
         return Button {
-            if owned { _ = router.presentNativeIssue(path) }
+            if owned {
+                flowItems = variants.map { vv in
+                    let p = khLibraryPath(forVariantRel: vv.relPath)
+                    return KHCoverFlowItem(path: p, title: khBookName(p), imageURL: vv.img)
+                }
+                flowStart = flowItems?.firstIndex { $0.path == path } ?? 0
+            }
         } label: {
             VStack(spacing: 4) {
                 KHRemoteImage(urlString: v.img)
@@ -650,4 +1227,13 @@ struct NativeCreatorView: View {
         .disabled(!owned)
         .opacity(owned ? 1 : 0.55)
     }
+}
+
+
+/// Identifiable wrapper for presenting a cover flow from the
+/// creator page at a chosen start index.
+struct KHCreatorFlow: Identifiable {
+    let items: [KHCoverFlowItem]
+    let start: Int
+    var id: String { items.first?.id ?? "flow" }
 }

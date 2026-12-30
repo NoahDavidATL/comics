@@ -709,12 +709,42 @@ struct KHHomeCard: Equatable {
     var coverVersion: String?
     var hasLargeCover: Bool
     var done: Bool
+    /// Issue-level cards (storyline rows, milestones, drops,
+    /// theme issue tiles): the book's full path. When set, the
+    /// card opens the issue, not the series.
+    var issuePath: String? = nil
+    /// Direct art URL when the card's art is not a library cover
+    /// (connecting-variant images, drop art). Wins over the
+    /// path/series cover lookups.
+    var imageURL: String? = nil
+    /// Event cards (franchise rows): the r10 event id the card
+    /// opens. When set, the card opens the event page.
+    var eventId: String? = nil
+    /// Milestone cards dedupe by full path in the web's
+    /// enforceHome (cardKey's 'ms' branch); every other card
+    /// dedupes by series dir.
+    var dedupeByPath: Bool = false
+    /// Marvel-drops cards: the drop issue id, so the view can
+    /// wire the follow/save buttons the web's upCard carries.
+    var dropId: Int? = nil
+    /// The follow record this card's bell toggles (Coming Soon
+    /// and Followed Issues cards), built from the drop issue
+    /// and its week, exactly the shape the web's upCard writes
+    /// into the shared follows doc.
+    var follow: KHPrefFollow? = nil
+    /// Cover Artist Spotlight cards open the cover flow over
+    /// the row's covers (the web's fillCas gallery), not the
+    /// issue directly.
+    var opensCoverFlow: Bool = false
 }
 
 struct KHHomeRow: Equatable {
     var title: String
     var subtitle: String
     var cards: [KHHomeCard]
+    /// Theme sections show their total next to the title in
+    /// the web ("N issues"); nil for ordinary rows.
+    var countLabel: String? = nil
     /// Pitch cards (Pitches We Think You'll Like, Three Picks, New
     /// Series) carry a pitch instead of a plain series card.
     var pitchIds: [String] = []
@@ -732,6 +762,22 @@ struct KHHomeComposer {
     var edition: KHEdition
     var heroDir: String?
     var nameByRegex: [String: String]
+    /// Parity inputs (Dec 30): the issue-credit index, the set
+    /// of indexed issue paths, the set of issue paths that have
+    /// a cover, the per-series year map, the r10 events with
+    /// their resolved owned-part paths, and the r9 locations.
+    /// Defaulted so older constructions keep working.
+    var iss: [String: KHIssueCredits] = [:]
+    var eisner: [KHEisnerEntry] = []
+    var r9CharNames: Set<String> = []
+    var charIntros: [String: String] = [:]
+    var creatorIndex: [String: KHCreatorCredit] = [:]
+    var issuePaths: Set<String> = []
+    var coverPaths: Set<String> = []
+    var yrs: [String: [String: (a: String, z: String)]] = [:]
+    var events: [KHEvent] = []
+    var eventOwned: [String: [String]] = [:]
+    var locations: [KHLocation] = []
 
     static let homeCap = 12
 
@@ -756,6 +802,29 @@ struct KHHomeComposer {
         series.filter { !$0.m && $0.hasCover && $0.d != heroDir }
     }
 
+    /// A book card for issue-level rows (the web's bookCardHtml):
+    /// art from the path's own cover, tap opens the issue.
+    private func bookCard(_ path: String, badge: String? = nil, subtitle: String = "") -> KHHomeCard {
+        KHHomeCard(seriesDir: (path as NSString).deletingLastPathComponent,
+                   title: khBookName(path), subtitle: subtitle, badge: badge,
+                   coverKey: "", coverVersion: nil, hasLargeCover: false,
+                   done: reads[path]?.done == true, issuePath: path)
+    }
+
+    /// An event card (the web's evCard): lead cover + name, tap
+    /// opens the event page.
+    private func eventCard(_ ev: KHEvent, leadPath: String?) -> KHHomeCard {
+        KHHomeCard(seriesDir: "", title: ev.sn ?? ev.n, subtitle: "",
+                   badge: nil, coverKey: "", coverVersion: nil, hasLargeCover: false,
+                   done: false, issuePath: leadPath, eventId: ev.id)
+    }
+
+    /// rotating(): the web deals its row generators from a
+    /// SHUFFLED generator list fed by one seeded RNG stream
+    /// (kh-rows-<day><slot>) — seasonal rows first, then Because
+    /// (inserted by the caller at the seasonal boundary), then
+    /// the shuffled generators until the cap. Each generator
+    /// yields 0, 1 or 2 rows, as the web's generator HTML does.
     func rotatingRows() -> [KHHomeRow] {
         var r = KHRNG(seed: "kh-rows-" + edition.day + edition.slot)
         var rows: [KHHomeRow] = []
@@ -764,147 +833,611 @@ struct KHHomeComposer {
         func wshuf(_ list: [KHSeriesLite]) -> [KHSeriesLite] {
             khWeightedShuffle(list, using: &r, hasAffinity: hasAff) { ratings.seriesFactor($0) }
         }
+        func row(_ title: String, _ subtitle: String, _ cards: [KHHomeCard],
+                 pitchIds: [String] = []) -> [KHHomeRow] {
+            cards.isEmpty ? [] : [KHHomeRow(title: title, subtitle: subtitle, cards: cards, pitchIds: pitchIds)]
+        }
+
+        // Seasonal rows deal first, in SEASONAL order, drawing
+        // from the same stream (home.js seasonalRows(r)).
+        rows.append(contentsOf: seasonalRows(using: &r))
+
+        var gens: [() -> [KHHomeRow]] = []
 
         // Try a #1 — first issues of series never opened.
-        do {
-            let picks = wshuf(pool.filter { $0.one && khUnreadSeries($0, reads: reads) }).prefix(14)
-            if !picks.isEmpty {
-                rows.append(KHHomeRow(title: "Try a #1", subtitle: "First issues you haven't opened",
-                                      cards: picks.map { card($0, badge: "#1") }))
-            }
+        gens.append {
+            let picks = wshuf(pool.filter { $0.one && khUnreadSeries($0, reads: self.reads) }).prefix(14)
+            return row("Try a #1", "First issues you haven't opened",
+                       picks.map { self.card($0, badge: "#1") })
         }
 
         // More from <publisher> — a non-Marvel/DC publisher with 5+.
-        do {
+        gens.append {
             var cnt: [String: Int] = [:]
             for s in pool where s.p != "Marvel" && s.p != "DC" { cnt[s.p, default: 0] += 1 }
             let pubs = cnt.filter { $0.value >= 5 }.map { $0.key }.sorted()
-            if !pubs.isEmpty {
-                let pub = pubs[Int(r.next() * Double(pubs.count))]
-                let picks = wshuf(pool.filter { $0.p == pub }).prefix(14)
-                rows.append(KHHomeRow(title: "More from " + pub,
-                                      subtitle: "\(cnt[pub] ?? 0) series in your library",
-                                      cards: picks.map { card($0) }))
-            }
+            if pubs.isEmpty { return [] }
+            let pub = pubs[Int(r.next() * Double(pubs.count))]
+            let picks = wshuf(pool.filter { $0.p == pub }).prefix(14)
+            return row("More from " + pub, "\(cnt[pub] ?? 0) series in your library",
+                       picks.map { self.card($0) })
         }
 
         // Long runs — 40+ issues, unopened.
-        do {
-            let picks = wshuf(pool.filter { $0.c >= 40 && khUnreadSeries($0, reads: reads) }).prefix(14)
-            if !picks.isEmpty {
-                rows.append(KHHomeRow(title: "Long runs", subtitle: "40+ issues, settle in",
-                                      cards: picks.map { card($0, badge: "\($0.c)") }))
-            }
+        gens.append {
+            let picks = wshuf(pool.filter { $0.c >= 40 && khUnreadSeries($0, reads: self.reads) }).prefix(14)
+            return row("Long runs", "40+ issues, settle in",
+                       picks.map { self.card($0, badge: "\($0.c)") })
         }
 
         // Character shelves — one shuffled pick + one cycle pick.
-        do {
+        gens.append {
             var used = Set<String>()
             func shelf(_ c: (name: String, rx: String)) -> KHHomeRow? {
                 if used.contains(c.name) { return nil }
-                let m = KHNameMatch.matchAll(rx: c.rx, nameByRegex: nameByRegex, series: series)
+                let m = KHNameMatch.matchAll(rx: c.rx, nameByRegex: self.nameByRegex, series: self.series)
                     .filter { pool.contains($0) }
                 if m.count < 8 { return nil }
                 used.insert(c.name)
-                let picks = khWeightedShuffle(m, using: &r, hasAffinity: hasAff) { ratings.seriesFactor($0) }.prefix(14)
+                let picks = khWeightedShuffle(m, using: &r, hasAffinity: hasAff) {
+                    self.ratings.seriesFactor($0)
+                }.prefix(14)
                 return KHHomeRow(title: c.name == "Star Trek" ? "Star Trek: Boldly Going…" : c.name + " shelf",
-                                 subtitle: "\(m.count) series", cards: picks.map { card($0) })
+                                 subtitle: "\(m.count) series", cards: picks.map { self.card($0) })
             }
             var made: [KHHomeRow] = []
-            for c in khShuffle(chars, using: &r) {
-                if ratings.charFactor(c.name) < 0.45 { continue }
-                if let row = shelf(c) { made.append(row); break }
+            for c in khShuffle(self.chars, using: &r) {
+                if self.ratings.charFactor(c.name) < 0.45 { continue }
+                if let rw = shelf(c) { made.append(rw); break }
             }
-            for c in khCyc(chars, key: "shelf", dayNumber: edition.dayNumber, slot: edition.slot) {
-                if let row = shelf(c) { made.append(row); break }
+            for c in khCyc(self.chars, key: "shelf", dayNumber: self.edition.dayNumber, slot: self.edition.slot) {
+                if let rw = shelf(c) { made.append(rw); break }
             }
-            rows.append(contentsOf: made)
+            return made
         }
 
         // Pitches We Think You'll Like.
-        do {
-            let heroPool = KHHero.pool(pitches: pitches, byDir: byDir, reads: reads, ratings: ratings)
+        gens.append {
+            let heroPool = KHHero.pool(pitches: self.pitches, byDir: self.byDir,
+                                       reads: self.reads, ratings: self.ratings)
             let picks = khWeightedShuffle(heroPool, using: &r, hasAffinity: hasAff) {
-                ratings.pitchFactor($0, byDir: byDir)
+                self.ratings.pitchFactor($0, byDir: self.byDir)
             }.prefix(10)
-            let cards = picks.compactMap { pitchCard($0) }
-            if !cards.isEmpty {
-                rows.append(KHHomeRow(title: "Pitches We Think You'll Like",
-                                      subtitle: "Hand-written, no spoilers",
-                                      cards: cards, pitchIds: picks.map { $0.id }))
-            }
+            let cards = picks.compactMap { self.pitchCard($0) }
+            return row("Pitches We Think You'll Like", "Hand-written, no spoilers",
+                       cards, pitchIds: picks.map { $0.id })
         }
 
         // Creator spotlight — one shuffled + one cycle pick.
-        do {
+        gens.append {
             var used = Set<String>()
             func deal(_ c: (name: String, ids: [String])) -> KHHomeRow? {
                 if used.contains(c.name) { return nil }
-                let ps = pitches.filter { c.ids.contains($0.id) && byDir[$0.dir] != nil }
+                let ps = self.pitches.filter { c.ids.contains($0.id) && self.byDir[$0.dir] != nil }
                 if ps.count < 3 { return nil }
                 used.insert(c.name)
                 return KHHomeRow(title: "Creator spotlight: " + c.name,
                                  subtitle: "\(ps.count) series in your library",
-                                 cards: ps.compactMap { pitchCard($0) }, pitchIds: ps.map { $0.id })
+                                 cards: ps.compactMap { self.pitchCard($0) },
+                                 pitchIds: ps.map { $0.id })
             }
             var made: [KHHomeRow] = []
-            let gated = creators.filter { $0.ids.count >= 3 && ratings.creatorFactor($0.name) >= 0.45 }
+            let gated = self.creators.filter { $0.ids.count >= 3 && self.ratings.creatorFactor($0.name) >= 0.45 }
             for c in khShuffle(gated, using: &r) {
-                if let row = deal(c) { made.append(row); break }
+                if let rw = deal(c) { made.append(rw); break }
             }
-            let open = creators.filter { $0.ids.count >= 3 }
-            for c in khCyc(open, key: "creator", dayNumber: edition.dayNumber, slot: edition.slot) {
-                if let row = deal(c) { made.append(row); break }
+            let open = self.creators.filter { $0.ids.count >= 3 }
+            for c in khCyc(open, key: "creator", dayNumber: self.edition.dayNumber, slot: self.edition.slot) {
+                if let rw = deal(c) { made.append(rw); break }
             }
-            rows.append(contentsOf: made)
+            return made
         }
 
         // Magazines.
-        do {
-            let mags = series.filter { $0.m && $0.hasCover }
+        gens.append {
+            let mags = self.series.filter { $0.m && $0.hasCover }
             let picks = khShuffle(mags, using: &r).prefix(14)
-            if !picks.isEmpty {
-                rows.append(KHHomeRow(title: "Magazines", subtitle: "From your magazine rack",
-                                      cards: picks.map { card($0, subtitle: "\($0.c) issue\($0.c == 1 ? "" : "s")") }))
-            }
+            return row("Magazines", "From your magazine rack",
+                       picks.map { self.card($0, subtitle: "\($0.c) issue\($0.c == 1 ? "" : "s")") })
         }
 
         // Event rows — one shuffled + one cycle pick.
-        do {
+        gens.append {
             var used = Set<String>()
             func deal(_ e: (name: String, rx: String)) -> KHHomeRow? {
                 if used.contains(e.name) { return nil }
-                let m = KHNameMatch.matchAll(rx: e.rx, nameByRegex: nameByRegex, series: series)
+                let m = KHNameMatch.matchAll(rx: e.rx, nameByRegex: self.nameByRegex, series: self.series)
                     .filter { pool.contains($0) }
                 if m.count < 3 { return nil }
                 used.insert(e.name)
                 return KHHomeRow(title: "Event: " + e.name,
                                  subtitle: "\(m.count) series and tie-ins",
-                                 cards: m.prefix(14).map { card($0) })
+                                 cards: m.prefix(14).map { self.card($0) })
             }
             var made: [KHHomeRow] = []
-            for e in khShuffle(eventsNamed, using: &r) {
-                if ratings.eventFactor(e.name) < 0.45 { continue }
-                if let row = deal(e) { made.append(row); break }
+            for e in khShuffle(self.eventsNamed, using: &r) {
+                if self.ratings.eventFactor(e.name) < 0.45 { continue }
+                if let rw = deal(e) { made.append(rw); break }
             }
-            for e in khCyc(eventsNamed, key: "event", dayNumber: edition.dayNumber, slot: edition.slot) {
-                if let row = deal(e) { made.append(row); break }
+            for e in khCyc(self.eventsNamed, key: "event", dayNumber: self.edition.dayNumber, slot: self.edition.slot) {
+                if let rw = deal(e) { made.append(rw); break }
             }
-            rows.append(contentsOf: made)
+            return made
         }
 
-        // Complete in an evening — 2–6 books, unopened preferred.
-        do {
+        // Connecting Variants — one cycle pick over the
+        // non-theme sets; the row is the set's owned issues in
+        // order, art from the variant images.
+        gens.append {
+            var all: [(artist: String, set: KHCXSet)] = []
+            for entry in khCXSets() {
+                for set in entry.sets where !set.theme {
+                    all.append((artist: entry.artist, set: set))
+                }
+            }
+            for c in khCyc(all, key: "cx", dayNumber: self.edition.dayNumber, slot: self.edition.slot) {
+                let owned = c.set.items.compactMap { item -> (item: KHCXItem, path: String)? in
+                    guard let full = khCXOwnedPath(rel: item.relPath, byDir: self.byDir,
+                                                   issuePaths: self.issuePaths) else { return nil }
+                    return (item, full)
+                }
+                if owned.count < 3 { continue }
+                let cards = owned.map { o in
+                    KHHomeCard(seriesDir: (o.path as NSString).deletingLastPathComponent,
+                               title: o.item.label, subtitle: "", badge: nil,
+                               coverKey: "", coverVersion: nil, hasLargeCover: false,
+                               done: self.reads[o.path]?.done == true,
+                               issuePath: o.path, imageURL: o.item.imageURL)
+                }
+                return row("Connecting Variants: " + c.set.name,
+                           "\(c.set.items.count)-part connecting \(c.set.suffix != nil ? "covers" : "variants") by \(c.artist) — read them in order",
+                           cards)
+            }
+            return []
+        }
+
+        // Complete in an Evening — 2–6 books, unopened preferred.
+        gens.append {
             let pool2 = pool.filter { $0.c >= 2 && $0.c <= 6 }
-            let un = pool2.filter { khUnreadSeries($0, reads: reads) }
+            let un = pool2.filter { khUnreadSeries($0, reads: self.reads) }
             let picks = wshuf(un.count >= 3 ? un : pool2).prefix(14)
-            if picks.count >= 3 {
-                rows.append(KHHomeRow(title: "Complete in an Evening", subtitle: "Whole runs, one sitting",
-                                      cards: picks.map { card($0) }))
-            }
+            if picks.count < 3 { return [] }
+            return row("Complete in an Evening", "Short runs you can finish tonight",
+                       picks.map { self.card($0, badge: "\($0.c)") })
         }
 
+        // One-Shots & Single Stories.
+        gens.append {
+            let picks = wshuf(pool.filter { $0.one || $0.c == 1 }).prefix(14)
+            if picks.count < 3 { return [] }
+            return row("One-Shots & Single Stories", "One and done — a complete story in a single issue",
+                       picks.map { self.card($0) })
+        }
+
+        // Deep Dive: The <decade>s.
+        gens.append {
+            var byDec: [Int: [KHSeriesLite]] = [:]
+            for s in pool {
+                let y = khYearOf(s.n)
+                if y == 9999 { continue }
+                byDec[(y / 10) * 10, default: []].append(s)
+            }
+            let decs = byDec.filter { $0.value.count >= 3 }.map { $0.key }.sorted()
+            if decs.isEmpty { return [] }
+            let d = decs[Int(r.next() * Double(decs.count))]
+            let picks = wshuf(byDec[d] ?? []).prefix(14)
+            if picks.count < 3 { return [] }
+            return row("Deep Dive: The \(d)s",
+                       "\(byDec[d]?.count ?? 0) series that started in the \(d)s",
+                       picks.map { self.card($0) })
+        }
+
+        // Start a Storyline (pitch evparts) — up to two rows.
+        gens.append {
+            let ps = khShuffle(self.pitches.filter {
+                $0.ev && $0.evparts.count >= 3 && $0.dir != self.heroDir
+            }, using: &r)
+            var made: [KHHomeRow] = []
+            for p in ps {
+                if made.count >= 2 { break }
+                let paths = p.evparts.map { khComicsRoot + $0 }
+                    .filter { self.byDir[($0 as NSString).deletingLastPathComponent] != nil }
+                if paths.count < 3 { continue }
+                let nm = p.head.isEmpty ? p.name : p.head
+                made.append(KHHomeRow(
+                    title: "Start a Storyline: " + nm,
+                    subtitle: "\(nm) — the first \(min(10, paths.count)) parts, in reading order",
+                    cards: paths.prefix(10).map { self.bookCard($0) }))
+            }
+            return made
+        }
+
+        // Writer Spotlight — up to two rows.
+        gens.append {
+            self.writerSpotlights(using: &r)
+        }
+
+        // Artist Spotlight — interior artists, tier-ordered.
+        gens.append {
+            let cand = self.creatorIndex.filter { $0.value.artistDirs.count >= 3 }.map { $0.key }
+            let pick = khTierOrder(cand, key: "artist", tailEvery: 4,
+                                   dayNumber: self.edition.dayNumber, slot: self.edition.slot) { $0 }
+            for name in pick {
+                guard let x = khCreatorLookup(self.creatorIndex, name) else { continue }
+                let list = x.artistDirs.compactMap { self.byDir[$0] }
+                    .filter { s in !s.m && pool.contains(s) }
+                if list.count < 3 { continue }
+                let sorted = list.sorted { a, b in
+                    if a.one != b.one { return a.one }
+                    return khYearOf(a.n) < khYearOf(b.n)
+                }
+                let top = list.sorted { $0.c > $1.c }.prefix(2).map { $0.n }
+                return row("Artist Spotlight: " + name,
+                           "Interior art on " + top.joined(separator: " and ")
+                               + " — \(list.count) series in your library",
+                           sorted.prefix(14).map { self.card($0, badge: $0.one ? "#1" : nil) })
+            }
+            return []
+        }
+
+        // Cover Artist Spotlight — the tier-first cover artist;
+        // the row is their covers (tap opens the cover flow).
+        gens.append {
+            let artists = khCoverArtists(self.creatorIndex)
+                .filter { x in x.paths.contains { self.coverPaths.contains($0) } }
+            let cand = khTierOrder(artists, key: "coverartist", tailEvery: 4,
+                                   dayNumber: self.edition.dayNumber, slot: self.edition.slot) { $0.name }
+            guard let pick = cand.first else { return [] }
+            let cards = pick.paths.map { path in
+                KHHomeCard(seriesDir: (path as NSString).deletingLastPathComponent,
+                           title: khBookName(path), subtitle: "", badge: nil,
+                           coverKey: "", coverVersion: nil, hasLargeCover: false,
+                           done: self.reads[path]?.done == true, issuePath: path,
+                           opensCoverFlow: true)
+            }
+            return row("Cover Artist Spotlight: " + pick.name,
+                       "\(pick.paths.count) Covers", cards)
+        }
+
+        // Franchise Events — r10 events grouped by badge, one
+        // cycle pick, event cards.
+        gens.append {
+            var byB: [String: [KHEvent]] = [:]
+            for ev in self.events where self.eventOwned[ev.id]?.isEmpty == false {
+                for b in ev.b where !["DC", "Marvel", "Archie", "Disney", "Marvel UK"].contains(b) {
+                    byB[b, default: []].append(ev)
+                }
+            }
+            let names = byB.filter { $0.value.count >= 3 }.map { $0.key }
+            for name in khCyc(names, key: "franchise", dayNumber: self.edition.dayNumber, slot: self.edition.slot) {
+                let evs = (byB[name] ?? []).sorted { a, b in (a.y.last ?? 0) > (b.y.last ?? 0) }
+                if evs.count < 3 { continue }
+                return row(name + " Events",
+                           "\(evs.count) storylines and events — tap one to open its reading order",
+                           evs.prefix(14).map { self.eventCard($0, leadPath: self.eventOwned[$0.id]?.first) })
+            }
+            return []
+        }
+
+        // Start a Storyline (r10 event version).
+        gens.append {
+            let visible = self.events.filter { self.eventOwned[$0.id]?.isEmpty == false }
+            for ev in khCyc(visible, key: "storyline", dayNumber: self.edition.dayNumber, slot: self.edition.slot) {
+                let own = self.eventOwned[ev.id] ?? []
+                if own.count < 3 { continue }
+                let nm = ev.sn ?? ev.n
+                return row("Start a Storyline: " + nm,
+                           "\(nm) — the first \(min(10, own.count)) parts, in reading order",
+                           own.prefix(10).map { self.bookCard($0) })
+            }
+            return []
+        }
+
+        // This Year in Comics: <year>.
+        gens.append {
+            let by = khYearsIndex(series: self.series, yrs: self.yrs)
+            let ys = by.filter { $0.key <= 2026 && $0.value.count >= 8 }.map { $0.key }.sorted()
+            if ys.isEmpty { return [] }
+            guard let y = khCyc(ys, key: "year", dayNumber: self.edition.dayNumber,
+                                slot: self.edition.slot).first else { return [] }
+            var seen = Set<String>()
+            var list: [KHSeriesLite] = []
+            for e in by[y] ?? [] {
+                if seen.contains(e.series.d) { continue }
+                seen.insert(e.series.d)
+                if pool.contains(e.series) { list.append(e.series) }
+            }
+            if list.count < 3 { return [] }
+            let picks = wshuf(list).prefix(14)
+            return row("This Year in Comics: \(y)",
+                       "\(list.count) series from \(y) in your library",
+                       picks.map { self.card($0) })
+        }
+
+        // Location shelf.
+        gens.append {
+            for loc in khCyc(self.locations, key: "loc", dayNumber: self.edition.dayNumber, slot: self.edition.slot) {
+                let m = KHNameMatch.matchAll(rx: loc.rx, nameByRegex: self.nameByRegex, series: self.series)
+                    .filter { pool.contains($0) }
+                if m.count < 3 { continue }
+                let picks = wshuf(m).prefix(14)
+                return row(loc.n + " shelf",
+                           "\(m.count) series set in and around " + loc.n,
+                           picks.map { self.card($0) })
+            }
+            return []
+        }
+
+        // Hidden Gems (50% edition gate).
+        gens.append {
+            var gate = KHRNG(seed: "kh-gems-" + self.edition.day + self.edition.slot)
+            if gate.next() >= 0.5 { return [] }
+            var rg = KHRNG(seed: "kh-gems-mix-" + self.edition.day + self.edition.slot)
+            var gems: [KHSeriesLite] = []
+            var seen = Set<String>()
+            func add(_ s: KHSeriesLite) {
+                if !seen.contains(s.d) { seen.insert(s.d); gems.append(s) }
+            }
+            pool.filter { $0.p != "Marvel" && $0.p != "DC" }.forEach(add)
+            let marq: Set<String> = ["Spider-Man", "Batman", "X-Men", "Wolverine", "Superman",
+                                     "Avengers", "Iron Man", "Captain America", "Thor", "Hulk",
+                                     "Deadpool", "Wonder Woman", "Justice League", "Fantastic Four",
+                                     "Daredevil", "Punisher", "Green Lantern", "The Flash", "Aquaman",
+                                     "Star Wars"]
+            for c in khShuffle(self.chars.filter { !marq.contains($0.name) }, using: &rg) {
+                let m = KHNameMatch.matchAll(rx: c.rx, nameByRegex: self.nameByRegex, series: self.series)
+                    .filter { pool.contains($0) }
+                if m.count >= 3 && m.count <= 10 { m.forEach(add); break }
+            }
+            pool.filter { $0.p != "Marvel" && $0.p != "DC" && $0.c >= 4 && $0.c <= 12 }.forEach(add)
+            let picks = khShuffle(gems, using: &rg).prefix(14)
+            if picks.count < 3 { return [] }
+            return row("Hidden Gems",
+                       "Lesser-known series and characters from your library — complete stories worth your time",
+                       picks.map { self.card($0) })
+        }
+
+        // A Year of Marvels (50% edition gate).
+        gens.append {
+            var gate = KHRNG(seed: "kh-yom-" + self.edition.day + self.edition.slot)
+            if gate.next() >= 0.5 { return [] }
+            let list = pool.filter {
+                $0.n.range(of: "a year of marvels", options: .caseInsensitive) != nil
+            }
+            if list.count < 3 { return [] }
+            let sorted = list.sorted { $0.n.localizedCaseInsensitiveCompare($1.n) == .orderedAscending }
+            return row("A Year of Marvels",
+                       "A year of monthly one-shot Infinite Comics — one for each month of 2016, each a standalone story spotlighting different heroes",
+                       sorted.map { self.card($0) })
+        }
+
+        // Historical & Alternate Eras.
+        gens.append {
+            let rx = #"\b1602\b|\b1776\b|\bnoir\b|invaders|kid colt|marvel westerns"#
+            let list = pool.filter {
+                $0.n.range(of: "facsimile", options: .caseInsensitive) == nil
+                    && $0.n.range(of: rx, options: [.regularExpression, .caseInsensitive]) != nil
+            }
+            if list.count < 3 { return [] }
+            let picks = wshuf(list).prefix(14)
+            return row("Historical & Alternate Eras",
+                       "Set in other centuries — 1602, 1776, the Noir line, WWII Invaders and the Old West",
+                       picks.map { self.card($0) })
+        }
+
+        // Time Travel Adventures.
+        gens.append {
+            let rx = #"avengers forever|\btimeless\b|kang the conqueror|^cable\b|bishop: the last x-man|days of future past"#
+            var dirs = Set<String>()
+            for s in pool where s.n.range(of: rx, options: [.regularExpression, .caseInsensitive]) != nil {
+                dirs.insert(s.d)
+            }
+            for p in self.pitches {
+                let text = p.name + " " + p.head + " " + p.hook
+                if text.range(of: #"time[- ]travel|through time|kang the conqueror"#,
+                              options: [.regularExpression, .caseInsensitive]) != nil {
+                    dirs.insert(p.dir)
+                }
+            }
+            let list = dirs.compactMap { self.byDir[$0] }.filter { pool.contains($0) }
+            if list.count < 3 { return [] }
+            let picks = wshuf(list).prefix(14)
+            return row("Time Travel Adventures",
+                       "Time-hopping heroes, Kang, Cable and futures that must not happen",
+                       picks.map { self.card($0) })
+        }
+
+        // Multiverse Adventures.
+        gens.append {
+            let rx = #"exiles|spider-verse|spider-geddon|earth x|paradise x|universe x|battleworld"#
+            var dirs = Set<String>()
+            for s in pool {
+                if s.n.range(of: #"official guide|handbook|role-playing"#,
+                             options: [.regularExpression, .caseInsensitive]) != nil { continue }
+                if s.n.range(of: rx, options: [.regularExpression, .caseInsensitive]) != nil
+                    || s.n.range(of: #"^ultimate\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                    dirs.insert(s.d)
+                }
+            }
+            for p in self.pitches {
+                let text = p.name + " " + p.head + " " + p.hook
+                if text.range(of: #"multiverse|alternate reality|parallel (earth|world|universe)"#,
+                              options: [.regularExpression, .caseInsensitive]) != nil {
+                    dirs.insert(p.dir)
+                }
+            }
+            let list = dirs.compactMap { self.byDir[$0] }.filter { pool.contains($0) }
+            if list.count < 3 { return [] }
+            let picks = wshuf(list).prefix(14)
+            return row("Multiverse Adventures",
+                       "Alternate realities, parallel worlds and the Exiles who hop between them",
+                       picks.map { self.card($0) })
+        }
+
+        // Villain Spotlight.
+        gens.append {
+            self.villainSpotlight().map { [$0] } ?? []
+        }
+
+        // The web shuffles the generator list with the shared
+        // stream, then deals until the row cap.
+        let shuffled = khShuffle(gens, using: &r)
+        for g in shuffled {
+            if rows.count >= Self.homeCap { break }
+            rows.append(contentsOf: g())
+        }
         return enforceHome(rows)
+    }
+
+    /// seasonalRows(r): the in-month seasonal rows, in SEASONAL
+    /// order, sharing the caller's RNG stream.
+    func seasonalRows(using r: inout KHRNG) -> [KHHomeRow] {
+        let month = Int(edition.day.dropFirst(5).prefix(2)) ?? 0
+        var out: [KHHomeRow] = []
+        for sd in khSeasonals where sd.months.contains(month) {
+            let list = series.filter { s in
+                !s.m && s.hasCover
+                    && s.n.range(of: sd.pattern, options: [.regularExpression, .caseInsensitive]) != nil
+            }
+            if list.count < 3 { continue }
+            let picks = khWeightedShuffle(list, using: &r, hasAffinity: ratings.hasAffinity) {
+                self.ratings.seriesFactor($0)
+            }.prefix(14)
+            out.append(KHHomeRow(title: sd.title, subtitle: sd.subtitle,
+                                 cards: picks.map { card($0) }))
+        }
+        return out
+    }
+
+    /// How many seasonal rows this edition deals (the Because
+    /// row's insertion point in the web's order: seasonal rows
+    /// first, then Because, then the shuffled generators).
+    var seasonalRowCount: Int {
+        let month = Int(edition.day.dropFirst(5).prefix(2)) ?? 0
+        return khSeasonals.filter { sd in
+            sd.months.contains(month) && series.filter { s in
+                !s.m && s.hasCover
+                    && s.n.range(of: sd.pattern, options: [.regularExpression, .caseInsensitive]) != nil
+            }.count >= 3
+        }.count
+    }
+
+    /// Writer Spotlights (home.js's writer generator): the
+    /// WRITERS table plus dynamic writers (3+ written series in
+    /// the creator index), star-weighted cycles (writer-star
+    /// step 2, writer-tail step 1); up to two rows.
+    private func writerSpotlights(using r: inout KHRNG) -> [KHHomeRow] {
+        var allW = khWriters
+        var seenW = Set(allW.map { $0.name.lowercased() })
+        for (name, credit) in creatorIndex where credit.writerDirs.count >= 3 {
+            if !seenW.contains(name.lowercased()) {
+                seenW.insert(name.lowercased())
+                allW.append((name: name, blurb: ""))
+            }
+        }
+        var wStars: [(name: String, blurb: String)] = []
+        var wTail: [(name: String, blurb: String)] = []
+        for w in allW {
+            let wt = khStarWeight(w.name)
+            if wt == 2 { wStars.append(w); wStars.append(w) }
+            else if wt == 1 { wStars.append(w) }
+            else { wTail.append(w) }
+        }
+        let wsc = khCyc(wStars, key: "writer-star", step: 2,
+                        dayNumber: edition.dayNumber, slot: edition.slot)
+        let wtc = khCyc(wTail, key: "writer-tail",
+                        dayNumber: edition.dayNumber, slot: edition.slot)
+        let edIxW = edition.dayNumber * 2 + (edition.slot == "pm" ? 1 : 0)
+        let cand: [(name: String, blurb: String)] = wtc.isEmpty ? wsc
+            : (edIxW % 2 == 0 ? wsc + wtc : (wsc.first.map { [$0] } ?? []) + wtc + Array(wsc.dropFirst()))
+        var dealt = Set<String>()
+        var made: [KHHomeRow] = []
+        for c in cand {
+            if made.count >= 2 { break }
+            if dealt.contains(c.name) { continue }
+            var dirs = Set<String>()
+            for cr in creators where cr.name.lowercased() == c.name.lowercased() {
+                for id in cr.ids {
+                    if let p = pitches.first(where: { $0.id == id }), byDir[p.dir] != nil {
+                        dirs.insert(p.dir)
+                    }
+                }
+            }
+            if let credit = khCreatorLookup(creatorIndex, c.name), credit.writerCount >= 2 {
+                dirs.formUnion(credit.writerDirs)
+            }
+            let list = dirs.compactMap { byDir[$0] }.filter { s in
+                !s.m && comics.contains(s)
+            }
+            if list.count < 3 { continue }
+            dealt.insert(c.name)
+            let sorted = list.sorted { a, b in
+                if a.one != b.one { return a.one }
+                return khYearOf(a.n) < khYearOf(b.n)
+            }
+            var sub = c.blurb
+            if sub.isEmpty {
+                let topW = list.sorted { $0.c > $1.c }.prefix(3).map { $0.n }
+                sub = "Writer of " + (topW.count > 1
+                    ? topW.dropLast().joined(separator: ", ") + " and " + (topW.last ?? "")
+                    : (topW.first ?? ""))
+            }
+            made.append(KHHomeRow(title: "Writer Spotlight: " + c.name, subtitle: sub,
+                                  cards: sorted.prefix(14).map { card($0, badge: $0.one ? "#1" : nil) }))
+        }
+        return made
+    }
+
+    /// Villain Spotlight (home.js's villain generator): one
+    /// cycle pick over VILLAINS; cards are headline series
+    /// (count desc), up to 3 event cards, then pitch cards,
+    /// dealing only at 4+ cards total.
+    private func villainSpotlight() -> KHHomeRow? {
+        for v in khCyc(khVillains, key: "villain", dayNumber: edition.dayNumber, slot: edition.slot) {
+            var seenDir = Set<String>()
+            var head: [KHSeriesLite] = []
+            for s in comics {
+                if s.n.range(of: v.seriesPattern, options: [.regularExpression, .caseInsensitive]) == nil { continue }
+                if let ex = v.excludePattern,
+                   (s.n + " " + s.p).range(of: ex, options: [.regularExpression, .caseInsensitive]) != nil { continue }
+                head.append(s)
+                seenDir.insert(s.d)
+            }
+            var evs: [KHEvent] = []
+            if let ep = v.eventPattern {
+                for ev in events where eventOwned[ev.id]?.isEmpty == false {
+                    let nm = ev.sn ?? ev.n
+                    if nm.range(of: ep, options: [.regularExpression, .caseInsensitive]) != nil {
+                        evs.append(ev)
+                    }
+                }
+            }
+            var ps: [KHPitch] = []
+            for p in pitches {
+                if p.dir.isEmpty || seenDir.contains(p.dir) { continue }
+                guard let s = byDir[p.dir], comics.contains(s) else { continue }
+                if let pub = v.pitchPublisher, p.pub != pub { continue }
+                let text = p.name + " " + p.head + " " + p.hook
+                if text.range(of: v.pitchPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+                    seenDir.insert(p.dir)
+                    ps.append(p)
+                }
+            }
+            if head.count + evs.count + ps.count < 4 { continue }
+            head.sort { a, b in
+                if a.c != b.c { return a.c > b.c }
+                return khYearOf(a.n) < khYearOf(b.n)
+            }
+            var cards = head.prefix(8).map { card($0) }
+            for ev in evs.prefix(3) {
+                cards.append(eventCard(ev, leadPath: eventOwned[ev.id]?.first))
+            }
+            for p in ps where cards.count < 14 {
+                if let c = pitchCard(p) { cards.append(c) }
+            }
+            return KHHomeRow(title: "Villain Spotlight: " + v.name, subtitle: v.subtitle, cards: cards)
+        }
+        return nil
     }
 
     /// Because You Liked/Loved — from the newest positive rating.
@@ -936,10 +1469,14 @@ struct KHHomeComposer {
                          cards: picks.map { card($0.s) })
     }
 
-    /// enforceHome: dedupe series across rows (hero's series counts
-    /// as seen), drop emptied rows, cap the row count.
-    func enforceHome(_ rows: [KHHomeRow]) -> [KHHomeRow] {
-        var seen = Set<String>()
+    /// enforceHome: the web's DOM pass — dedupe cards across
+    /// rows by cardKey (milestone cards by full path, other
+    /// cards by series dir, event cards keyless and never
+    /// deduped), drop rows left with fewer than 2 cards, cap
+    /// the row count. Continue/Saved/Downloads never pass
+    /// through here, as in the web.
+    func enforceHome(_ rows: [KHHomeRow], seedSeen: Set<String> = []) -> [KHHomeRow] {
+        var seen = seedSeen
         if let heroDir { seen.insert(heroDir) }
         var out: [KHHomeRow] = []
         for row in rows {
@@ -947,12 +1484,20 @@ struct KHHomeComposer {
             var kept: [KHHomeCard] = []
             var keptPitches: [String] = []
             for (i, c) in row.cards.enumerated() {
-                if seen.contains(c.seriesDir) { continue }
-                seen.insert(c.seriesDir)
+                if c.eventId != nil {
+                    kept.append(c)
+                    if i < row.pitchIds.count { keptPitches.append(row.pitchIds[i]) }
+                    continue
+                }
+                let key = c.dedupeByPath ? (c.issuePath ?? c.seriesDir) : c.seriesDir
+                if seen.contains(key) { continue }
                 kept.append(c)
                 if i < row.pitchIds.count { keptPitches.append(row.pitchIds[i]) }
             }
-            if kept.isEmpty { continue }
+            for c in kept where c.eventId == nil {
+                seen.insert(c.dedupeByPath ? (c.issuePath ?? c.seriesDir) : c.seriesDir)
+            }
+            if kept.count < 2 { continue }
             var r2 = row
             r2.cards = kept
             r2.pitchIds = keptPitches
@@ -960,4 +1505,1096 @@ struct KHHomeComposer {
         }
         return out
     }
+
+}
+
+// MARK: - Full-parity data + helpers (Dec 30 2026)
+//
+// The rest of home.js's Home catalog, ported for the full-parity
+// build Noah asked for ("Don't see the three new ones. Lots is
+// missing."): drops, milestones, seasonal rows, the remaining
+// rotating generators (connecting variants, one-shots, decades,
+// storylines, writer/artist/cover-artist spotlights, franchise
+// events, This Year, locations, hidden gems, historical / time
+// travel / multiverse, villain spotlights), the More tail
+// (Followed Issues, Eisner, Character Spotlights, themes incl.
+// the Frank Miller tribute). Data tables below are verbatim
+// from home.js (origin/main, 2026-12-30).
+
+// MARK: Drops (/api/marvel-drops, home.js splitDrops/dropCard/upCard)
+
+/// One EIS row of r9-data.js: [relDir, award, winnerText, srcURL].
+struct KHEisnerEntry: Equatable {
+    var relDir: String
+    var award: String
+    var text: String
+    var src: String?
+}
+
+/// The web's bookName(path): the file's base name without its
+/// extension — an issue card's title.
+func khBookName(_ path: String) -> String {
+    ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+}
+
+
+struct KHDropIssue: Equatable {
+    var id: Int
+    var t: String
+    var y: Int?
+    var no: String
+    var print: String
+    var avail: String
+    var img: String
+    var readable: Bool?
+    var available: Bool?
+    var inLibrary: Bool?
+    var hasPathKey: Bool
+    var pathEmpty: Bool
+
+    /// dropUnreadable(): explicitly flagged unreadable issues
+    /// are dropped from Latest (they still show in Coming Soon).
+    var unreadable: Bool {
+        readable == false || available == false || inLibrary == false
+            || (hasPathKey && pathEmpty)
+    }
+}
+
+struct KHDropWeek: Equatable {
+    var fri: String
+    var issues: [KHDropIssue]
+}
+
+/// nyDay(): today's date in America/New_York, YYYY-MM-DD.
+func khNYDay(_ date: Date = Date()) -> String {
+    let fmt = DateFormatter()
+    fmt.locale = Locale(identifier: "en_US_POSIX")
+    fmt.dateFormat = "yyyy-MM-dd"
+    fmt.timeZone = TimeZone(identifier: "America/New_York")
+    return fmt.string(from: date)
+}
+
+/// fmtFri(): "Fri, Dec 25" from a YYYY-MM-DD day.
+func khFmtFri(_ day: String, stripWeekday: Bool = false) -> String {
+    let fmt = DateFormatter()
+    fmt.locale = Locale(identifier: "en_US_POSIX")
+    fmt.dateFormat = "yyyy-MM-dd"
+    fmt.timeZone = TimeZone(secondsFromGMT: 0)
+    guard let d = fmt.date(from: String(day.prefix(10))) else { return day }
+    let out = DateFormatter()
+    out.locale = Locale(identifier: "en_US")
+    out.dateFormat = "EEE, MMM d"
+    out.timeZone = TimeZone(secondsFromGMT: 0)
+    let s = out.string(from: d)
+    if stripWeekday, let r = s.range(of: ", ") { return String(s[r.upperBound...]) }
+    return s
+}
+
+/// splitDrops(): re-bucket every drop issue by its own avail
+/// day (falling back to the week's Friday): released days
+/// (<= today, NY) become Latest (newest day first), the rest
+/// Coming Soon (soonest first); weeks and issues dedupe, each
+/// day's issues sort by title then natural issue number, and
+/// unreadable issues drop out of Latest only.
+func khSplitDrops(latest: [KHDropWeek], soon: [KHDropWeek], today: String)
+    -> (latest: [KHDropWeek], soon: [KHDropWeek]) {
+    var seenW = Set<String>()
+    var seenI = Set<String>()
+    var lat: [String: [KHDropIssue]] = [:]
+    var soonB: [String: [KHDropIssue]] = [:]
+    var latDays: [String] = []
+    var soonDays: [String] = []
+    for w in latest + soon {
+        if w.fri.isEmpty || seenW.contains(w.fri) { continue }
+        seenW.insert(w.fri)
+        for i in w.issues {
+            let key = "id:\(i.id)"
+            if seenI.contains(key) { continue }
+            seenI.insert(key)
+            let day = i.avail.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+                ? i.avail : w.fri
+            let released = day <= today
+            if released && i.unreadable { continue }
+            if released {
+                if lat[day] == nil { latDays.append(day) }
+                lat[day, default: []].append(i)
+            } else {
+                if soonB[day] == nil { soonDays.append(day) }
+                soonB[day, default: []].append(i)
+            }
+        }
+    }
+    func byTitle(_ a: KHDropIssue, _ b: KHDropIssue) -> Bool {
+        let t = a.t.localizedCompare(b.t)
+        if t != .orderedSame { return t == .orderedAscending }
+        return a.no.localizedStandardCompare(b.no) == .orderedAscending
+    }
+    return (
+        latest: latDays.sorted(by: >).map { KHDropWeek(fri: $0, issues: lat[$0]!.sorted(by: byTitle)) },
+        soon: soonDays.sorted().map { KHDropWeek(fri: $0, issues: soonB[$0]!.sorted(by: byTitle)) }
+    )
+}
+
+/// normTitle() for drop matching: lowercase, non-alphanumerics
+/// become single spaces, trimmed.
+func khNormTitle(_ n: String) -> String {
+    n.lowercased()
+        .components(separatedBy: CharacterSet.alphanumerics.inverted)
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+}
+
+/// ownedMarvel(): the library series a drop issue belongs to
+/// (Marvel only, normalized "Title (Year)" equality).
+func khOwnedMarvel(_ series: [KHSeriesLite], t: String, y: Int?) -> KHSeriesLite? {
+    let want = khNormTitle(t + (y.map { " (\($0))" } ?? ""))
+    return series.first { $0.p == "Marvel" && khNormTitle($0.n) == want }
+}
+
+/// fixCase() for Coming Soon titles (the CASEFIX table).
+func khFixCase(_ t: String) -> String {
+    let fixes = ["dnx": "DNX", "x-men": "X-Men", "tva": "TVA", "shield": "S.H.I.E.L.D.",
+                 "g.o.d.s.": "G.O.D.S."]
+    return t.split(separator: " ").map { w in
+        fixes[w.lowercased()] ?? String(w)
+    }.joined(separator: " ")
+}
+
+/// inDays(): "In 1 day" / "In N days" (never below 1).
+func khInDays(fri: String, today: Date = Date()) -> String {
+    let parts = fri.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 3 else { return "" }
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "America/New_York")!
+    var dc = DateComponents()
+    dc.year = parts[0]; dc.month = parts[1]; dc.day = parts[2]
+    guard let target = cal.date(from: dc) else { return "" }
+    let days = cal.dateComponents([.day], from: cal.startOfDay(for: today),
+                                  to: cal.startOfDay(for: target)).day ?? 0
+    let n = max(1, days)
+    return n == 1 ? "In 1 day" : "In \(n) days"
+}
+
+// MARK: Name / year helpers
+
+/// yearOf(): the (YYYY) year in a series name, 9999 when absent.
+func khYearOf(_ name: String) -> Int {
+    guard let m = khRegexFirst(#"\((\d{4})(?:\s*-\s*(\d{4})?)?\)"#, name),
+          let y = Int(m) else { return 9999 }
+    return y
+}
+
+/// The first capture group of the first regex match, or nil.
+func khRegexFirst(_ pattern: String, _ s: String) -> String? {
+    guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+    let range = NSRange(s.startIndex..., in: s)
+    guard let m = re.firstMatch(in: s, range: range), m.numberOfRanges > 1,
+          let r = Range(m.range(at: 1), in: s) else { return nil }
+    return String(s[r])
+}
+
+/// nk(): the web's series-key normalization — lowercase, a
+/// leading "the" dropped, "&" becomes "and", non-alphanumerics
+/// stripped.
+func khNk(_ n: String) -> String {
+    var s = n.lowercased()
+    if s.hasPrefix("the ") { s = String(s.dropFirst(4)) }
+    s = s.replacingOccurrences(of: "&", with: "and")
+    return s.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+}
+
+/// splitNames(): split a credits string into person names —
+/// the web splits on commas / "and" / "&" and strips role words.
+/// Used to build the creator index from issue credits.
+func khSplitNames(_ credits: String?) -> [String] {
+    guard let credits, !credits.isEmpty else { return [] }
+    let roles = ["written by", "drawn by", "art by", "cover by", "story by",
+                 "script by", "pencils by", "inks by", "colors by", "colours by",
+                 "letters by", "writer", "artist", "cover", "by"]
+    var out: [String] = []
+    let parts = credits
+        .replacingOccurrences(of: " and ", with: ", ", options: .caseInsensitive)
+        .components(separatedBy: CharacterSet(charactersIn: ",&;"))
+    for raw in parts {
+        var t = raw.trimmingCharacters(in: .whitespaces)
+        var stripped = true
+        while stripped {
+            stripped = false
+            for role in roles where t.lowercased().hasPrefix(role + " ") || t.lowercased() == role {
+                t = String(t.dropFirst(role.count)).trimmingCharacters(in: .whitespaces)
+                stripped = true
+                break
+            }
+        }
+        if t.count >= 2 { out.append(t) }
+    }
+    return out
+}
+
+// MARK: Creator index (home.js creatorIndex)
+//
+// Built from the issue credits (issues.json): per person, the
+// series dirs they are credited on at all (d), as writer (wd),
+// as interior artist (ad), and their cover-art book paths (cv).
+// People on fewer than 2 series are dropped, as the web drops
+// them. Keys are the credit names as written; the web keys its
+// index through crKey (a canonical-name map) — native credits
+// are matched with khCreditMatch semantics elsewhere, and the
+// spotlight families below look names up case-insensitively.
+
+struct KHCreatorCredit: Equatable {
+    var dirs: Set<String> = []
+    var writerDirs: Set<String> = []
+    var artistDirs: Set<String> = []
+    var coverPaths: [String] = []
+    var writerCount: Int = 0
+}
+
+func khCreatorIndex(issues: [String: KHIssueCredits],
+                    validDirs: Set<String>) -> [String: KHCreatorCredit] {
+    var m: [String: KHCreatorCredit] = [:]
+    for (path, e) in issues {
+        let dir = (path as NSString).deletingLastPathComponent
+        if !validDirs.contains(dir) { continue }
+        let writers = khSplitNames(e.w)
+        let artists = khSplitNames(e.a)
+        for n in writers + artists {
+            m[n, default: KHCreatorCredit()].dirs.insert(dir)
+        }
+        for n in writers {
+            m[n, default: KHCreatorCredit()].writerDirs.insert(dir)
+            m[n, default: KHCreatorCredit()].writerCount += 1
+        }
+        for n in artists {
+            m[n, default: KHCreatorCredit()].artistDirs.insert(dir)
+        }
+        for n in khSplitNames(e.cover) {
+            m[n, default: KHCreatorCredit()].dirs.insert(dir)
+            m[n, default: KHCreatorCredit()].coverPaths.append(path)
+        }
+    }
+    return m.filter { $0.value.dirs.count >= 2 }
+}
+
+/// Case-insensitive lookup into the creator index.
+func khCreatorLookup(_ index: [String: KHCreatorCredit], _ name: String) -> KHCreatorCredit? {
+    if let hit = index[name] { return hit }
+    let want = name.lowercased()
+    for (k, v) in index where k.lowercased() == want { return v }
+    return nil
+}
+
+/// coverArtists(): creators with 8+ cover-art books across 2+
+/// series, name-sorted (the Cover Artist Spotlight pool).
+func khCoverArtists(_ index: [String: KHCreatorCredit]) -> [(name: String, paths: [String])] {
+    index.filter { $0.value.coverPaths.count >= 8 && Set($0.value.coverPaths.map {
+        ($0 as NSString).deletingLastPathComponent
+    }).count >= 2 }
+        .map { (name: $0.key, paths: $0.value.coverPaths.sorted { khNatCmp($0, $1) }) }
+        .sorted { $0.name < $1.name }
+}
+
+/// natCmp: natural (numeric-aware) string compare, the web's
+/// localeCompare(..., {numeric: true}) approximation.
+func khNatCmp(_ a: String, _ b: String) -> Bool {
+    a.localizedStandardCompare(b) == .orderedAscending
+}
+
+// MARK: Milestones (home.js milestoneOf / LGY, CB-132)
+
+/// Legacy-numbering rules by series rel dir ("Publisher/Series
+/// (Year)"): an issue numbered n (1...max) is really legacy
+/// number n + off.
+let khLGY: [String: (max: Int, off: Int)] = [
+    "Marvel/Fantastic Four (1998)": (70, 429),
+    "Marvel/Amazing Spider-Man (1999)": (58, 441),
+    "Marvel/Amazing Spider-Man (2015)": (32, 756),
+    "Marvel/Amazing Spider-Man (2025)": (35, 964),
+    "Marvel/Avengers (2016)": (11, 660),
+    "Marvel/Captain America (2005)": (50, 549),
+    "Marvel/Doctor Strange (2015)": (26, 354),
+    "Marvel/Spider-Man (2016)": (21, 212),
+    "Marvel/X-Factor (2005)": (50, 149),
+    "Marvel/Captain America (2023)": (16, 750),
+    "Marvel/Doctor Strange (2025)": (10, 450),
+]
+
+struct KHMilestone: Equatable {
+    var path: String
+    var n: Int
+    var label: String
+    var legacy: Bool
+}
+
+/// milestoneOf(rel): the milestone for one library-relative
+/// issue path, or nil. Century numbers (#100...#1000) match
+/// directly or through the legacy rule; #750 matches too.
+/// Annuals/specials (by folder name) and point issues never do.
+func khMilestoneOf(rel: String) -> KHMilestone? {
+    let parts = rel.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count >= 2 else { return nil }
+    let file = String(parts[parts.count - 1])
+    let dirRel = parts.dropLast().joined(separator: "/")
+    if dirRel.range(of: #"(annual|special)"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        return nil
+    }
+    guard let numStr = khRegexFirst(#"#\s*(\d+)(?:\s*\([^)]*\))?\.(pdf|cbz|cbr)$"#, file),
+          let n = Int(numStr) else { return nil }
+    func century(_ x: Int?) -> Bool { x != nil && x! >= 100 && x! % 100 == 0 }
+    var legacy: Int? = nil
+    if let rule = khLGY[dirRel], n >= 1, n <= rule.max { legacy = n + rule.off }
+    let full = "/Documents/Fun & Games/Comics/" + rel
+    if century(n) { return KHMilestone(path: full, n: n, label: "#\(n)", legacy: false) }
+    if century(legacy) { return KHMilestone(path: full, n: legacy!, label: "LGY #\(legacy!)", legacy: true) }
+    if n == 750 { return KHMilestone(path: full, n: 750, label: "#750", legacy: false) }
+    if legacy == 750 { return KHMilestone(path: full, n: 750, label: "LGY #750", legacy: true) }
+    return nil
+}
+
+/// All milestone issues in the library (issues.json keys are
+/// full paths in the native store; the web's are relative —
+/// strip the comics root to get the rel form milestoneOf
+/// wants), sorted by milestone number desc, series, path.
+/// Series must exist and not be magazines, and the book needs
+/// a cover (the web requires coverCard).
+func khMilestones(issuePaths: [String], byDir: [String: KHSeriesLite],
+                  hasCover: (String) -> Bool) -> [KHMilestone] {
+    let root = "/Documents/Fun & Games/Comics/"
+    var out: [KHMilestone] = []
+    for path in issuePaths {
+        guard path.hasPrefix(root) else { continue }
+        let rel = String(path.dropFirst(root.count))
+        guard let ms = khMilestoneOf(rel: rel) else { continue }
+        let dir = (path as NSString).deletingLastPathComponent
+        guard let s = byDir[dir], !s.m else { continue }
+        if !hasCover(path) { continue }
+        out.append(ms)
+    }
+    return out.sorted { a, b in
+        if a.n != b.n { return a.n > b.n }
+        let sa = byDir[(a.path as NSString).deletingLastPathComponent]?.n ?? ""
+        let sb = byDir[(b.path as NSString).deletingLastPathComponent]?.n ?? ""
+        if sa != sb { return sa.localizedCompare(sb) == .orderedAscending }
+        return a.path < b.path
+    }
+}
+
+// MARK: Spec resolution (home.js resolveSpec / issRe)
+//
+// A "spec" names a series by normalized key + year window and
+// an issue number; resolving finds the book in the library.
+// Used by the tribute / theme sections (Daredevil #158, ...).
+
+struct KHSpec: Equatable {
+    var keys: [String]
+    var n: Int
+    var y: Int
+    var y0: Int
+}
+
+/// issRe(n, exact): "#0*n" not followed by another digit or
+/// (for the loose form) a decimal point.
+func khIssReMatch(_ text: String, n: Int, exact: Bool) -> Bool {
+    let pattern = exact ? "#0*\(n)(?![0-9.\\-])" : "#0*\(n)(?![0-9.])"
+    return text.range(of: pattern, options: .regularExpression) != nil
+}
+
+/// specSeries(): Marvel series whose normalized name key is in
+/// the spec's keys and whose year fits (y <= spec.y when a year
+/// is known, y >= spec.y0), newest year first.
+func khSpecSeries(_ sp: KHSpec, series: [KHSeriesLite]) -> [KHSeriesLite] {
+    series.filter { s in
+        if s.p != "Marvel" { return false }
+        let y = khYearOf(s.n)
+        let yy = y == 9999 ? 0 : y
+        if !sp.keys.contains(khNk(s.n)) { return false }
+        if sp.y != 0 && yy != 0 && yy > sp.y { return false }
+        if sp.y0 != 0 && yy < sp.y0 { return false }
+        return true
+    }.sorted { a, b in
+        let ya = khYearOf(a.n), yb = khYearOf(b.n)
+        return (ya == 9999 ? 0 : ya) > (yb == 9999 ? 0 : yb)
+    }
+}
+
+/// resolveSpec over the issue-path set: the first candidate
+/// series (newest first) holding an exact #n book; loose match
+/// on the display title as the web's fallback. Returns the
+/// book's full path.
+func khResolveSpec(_ sp: KHSpec, series: [KHSeriesLite], issuePaths: [String]) -> String? {
+    for s in khSpecSeries(sp, series: series) {
+        let books = issuePaths.filter { ($0 as NSString).deletingLastPathComponent == s.d }
+        if let hit = books.first(where: { khIssReMatch(($0 as NSString).lastPathComponent, n: sp.n, exact: true) }) {
+            return hit
+        }
+        if let hit = books.first(where: { khIssReMatch(($0 as NSString).lastPathComponent, n: sp.n, exact: false) }) {
+            return hit
+        }
+    }
+    return nil
+}
+
+/// rng2(a, b, y, k): specs for issues a...b.
+func khSpecRange(_ a: Int, _ b: Int, y: Int, keys: [String], y0: Int = 0) -> [KHSpec] {
+    (a...b).map { KHSpec(keys: keys, n: $0, y: y, y0: y0) }
+}
+
+// MARK: Years index (home.js yearsIndex)
+//
+// Per year, the series active that year: from years.json when
+// the dir has year data (with its a/z bounds), else from the
+// (YYYY) or (YYYY-YYYY) span in the series name. Magazines are
+// excluded. Values carry the year's a/z strings for sorting.
+
+struct KHYearEntry: Equatable {
+    var series: KHSeriesLite
+    var a: String
+    var z: String
+}
+
+func khYearsIndex(series: [KHSeriesLite],
+                  yrs: [String: [String: (a: String, z: String)]]) -> [Int: [KHYearEntry]] {
+    var by: [Int: [KHYearEntry]] = [:]
+    for s in series where !s.m {
+        if let ymap = yrs[s.d] {
+            for (year, v) in ymap {
+                if let y = Int(year) { by[y, default: []].append(KHYearEntry(series: s, a: v.a, z: v.z)) }
+            }
+            continue
+        }
+        // Name-span fallback: (YYYY), (YYYY-YYYY), (YYYY-).
+        guard let open = s.n.range(of: "(", options: .backwards),
+              let close = s.n.range(of: ")", options: [], range: open.upperBound..<s.n.endIndex) else { continue }
+        let inner = String(s.n[open.upperBound..<close.lowerBound])
+        let nums = inner.split(separator: "-").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let first = nums.first, let a = Int(first), (1900...2099).contains(a) else { continue }
+        var z = a
+        if inner.contains("-") {
+            if nums.count > 1, let zend = Int(nums[1]) { z = zend }
+            else { z = min(2026, a) }
+        }
+        for y in a...z { by[y, default: []].append(KHYearEntry(series: s, a: "", z: "")) }
+    }
+    return by
+}
+
+// MARK: Connecting variants (home.js cxOwned / cxVariantList)
+
+/// The comics root every library path hangs under.
+let khComicsRoot = "/Documents/Fun & Games/Comics/"
+
+/// cxOwned(rel): the full library path for a CX item's
+/// relative path when the book is in the library (its series
+/// dir is known and, when issue data is loaded, the issue
+/// itself is indexed); nil when not owned.
+func khCXOwnedPath(rel: String, byDir: [String: KHSeriesLite],
+                   issuePaths: Set<String>?) -> String? {
+    let full = khComicsRoot + rel
+    let dir = (full as NSString).deletingLastPathComponent
+    if byDir[dir] == nil { return nil }
+    if let issuePaths, !issuePaths.contains(full) { return nil }
+    return full
+}
+
+/// cxVariantList(artist): the artist's owned connecting
+/// variant covers across all their sets, in set order,
+/// deduped — the cover-flow list for the artist's sets.
+func khCXVariantList(artist: String, byDir: [String: KHSeriesLite],
+                     issuePaths: Set<String>?) -> [(path: String, imageURL: String?)] {
+    var out: [(path: String, imageURL: String?)] = []
+    var seen = Set<String>()
+    for entry in khCXSets() where entry.artist == artist {
+        for set in entry.sets {
+            for item in set.items {
+                guard let full = khCXOwnedPath(rel: item.relPath, byDir: byDir, issuePaths: issuePaths),
+                      !seen.contains(full) else { continue }
+                seen.insert(full)
+                out.append((path: full, imageURL: item.imageURL))
+            }
+        }
+    }
+    return out
+}
+
+// MARK: Seasonal rows (home.js SEASONAL / seasonalRows)
+
+struct KHSeasonal: Equatable {
+    var id: String
+    var months: [Int]
+    var title: String
+    var subtitle: String
+    var pattern: String
+}
+
+let khSeasonals: [KHSeasonal] = [
+    KHSeasonal(id: "christmas", months: [12], title: "Christmas Comics",
+               subtitle: "Holiday specials and Christmas stories from your library",
+               pattern: #"christmas|x-mas|\bnoel\b|santa claus|season's beatings|holiday special"#),
+    KHSeasonal(id: "halloween", months: [10], title: "Halloween Comics",
+               subtitle: "Spooky specials and Halloween stories, including Star Trek: Holo-Ween",
+               pattern: #"halloween|holo-?ween|spooktacular"#),
+    KHSeasonal(id: "valentine", months: [2], title: "Valentine's Day Comics",
+               subtitle: "Romance specials and Valentine stories from your library",
+               pattern: #"valentine|love romances|romance redux"#),
+    KHSeasonal(id: "summer", months: [6, 7, 8], title: "Summer Comics",
+               subtitle: "Swimsuit specials and summer stories from your library",
+               pattern: #"swimsuit|summer special|\bbeach\b"#),
+]
+
+// MARK: Villain spotlights (home.js VILLAINS)
+//
+// [name, subtitle, headline-series pattern, event-name pattern
+// (or nil), pitch-text pattern, series exclude pattern (or
+// nil), pitch publisher guard (or nil)]. A villain deals only
+// with >= 4 cards across the three sources.
+
+struct KHVillain: Equatable {
+    var name: String
+    var subtitle: String
+    var seriesPattern: String
+    var eventPattern: String?
+    var pitchPattern: String
+    var excludePattern: String?
+    var pitchPublisher: String?
+}
+
+let khVillains: [KHVillain] = [
+    KHVillain(name: "Thanos", subtitle: "The Mad Titan — his own series, and the stories where he comes for the Stones",
+              seriesPattern: #"\bthanos\b"#, eventPattern: #"^(infinity gauntlet|infinity war|infinity crusade|infinity abyss|infinity countdown|infinity wars|infinity ending)\b"#, pitchPattern: #"\bthanos\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Kang", subtitle: "The Conqueror — a time-traveling warlord at war with his own past and future selves",
+              seriesPattern: #"\bkang\b|avengers forever|\btimeless\b"#, eventPattern: nil, pitchPattern: #"\bkang\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Doctor Doom", subtitle: "Victor von Doom — monarch of Latveria, master of science and sorcery",
+              seriesPattern: #"doctor doom|\bdoom\b"#, eventPattern: #"^(secret wars|secret wars ii|one world under doom|doomwar)\b"#, pitchPattern: #"doctor doom|victor von doom"#, excludePattern: #"doom patrol|star wars"#, pitchPublisher: nil),
+    KHVillain(name: "Magneto", subtitle: "The Master of Magnetism — mutantkind's most dangerous defender",
+              seriesPattern: #"\bmagneto\b"#, eventPattern: #"^(house of m|fatal attractions)\b"#, pitchPattern: #"\bmagneto\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Loki", subtitle: "The God of Mischief — Thor's brother and Asgard's greatest schemer",
+              seriesPattern: #"\bloki\b"#, eventPattern: #"^siege$"#, pitchPattern: #"\bloki\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Ultron", subtitle: "The killer robot who keeps rebuilding himself to end humanity",
+              seriesPattern: #"\bultron\b"#, eventPattern: #"^(age of ultron|ultron forever)\b"#, pitchPattern: #"\bultron\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Galactus", subtitle: "The Devourer of Worlds — a cosmic force older than the universe itself",
+              seriesPattern: #"\bgalactus\b"#, eventPattern: #"ultimate galactus"#, pitchPattern: #"\bgalactus\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Red Skull", subtitle: "Johann Schmidt — Captain America's oldest enemy",
+              seriesPattern: #"red skull"#, eventPattern: #"^axis$"#, pitchPattern: #"red skull"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Kingpin", subtitle: "Wilson Fisk — the crime lord who runs New York's underworld",
+              seriesPattern: #"\bkingpin\b"#, eventPattern: #"^(devil's reign|shadowland)\b"#, pitchPattern: #"\bkingpin\b|wilson fisk"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Green Goblin", subtitle: "Norman Osborn — the Goblin, and the man who once ran the Marvel Universe",
+              seriesPattern: #"green goblin|\bosborn\b"#, eventPattern: #"^(dark reign|siege|goblin nation|sinister war)$"#, pitchPattern: #"green goblin|norman osborn"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Doctor Octopus", subtitle: "Otto Octavius — a brilliant mind, four mechanical arms, and a grudge against Spider-Man",
+              seriesPattern: #"doctor octopus|superior spider-man|superior octopus"#, eventPattern: #"^(death spiral|sinister war|ends of the earth)$"#, pitchPattern: #"doctor octopus|otto octavius"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Venom", subtitle: "The symbiote saga — Eddie Brock, the Venom line, and the King in Black",
+              seriesPattern: #"\bvenom\b"#, eventPattern: #"^(king in black|absolute carnage|venomverse|venom war|extreme carnage|maximum carnage|venomized)\b"#, pitchPattern: #"\bvenom\b|eddie brock"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Carnage", subtitle: "Cletus Kasady — the symbiote serial killer",
+              seriesPattern: #"\bcarnage\b"#, eventPattern: #"^(absolute carnage|maximum carnage|extreme carnage)\b"#, pitchPattern: #"\bcarnage\b|cletus kasady"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Apocalypse", subtitle: "En Sabah Nur — the first mutant, preaching survival of the fittest",
+              seriesPattern: #"\bapocalypse\b"#, eventPattern: #"^(age of apocalypse|apocalypse wars|fall of the mutants)\b"#, pitchPattern: #"en sabah nur|\bapocalypse\b"#, excludePattern: nil, pitchPublisher: "Marvel"),
+    KHVillain(name: "Mister Sinister", subtitle: "Nathaniel Essex — the geneticist obsessed with mutant bloodlines",
+              seriesPattern: #"sins of sinister|sinister four"#, eventPattern: #"^(sins of sinister|inferno|mutant massacre)\b"#, pitchPattern: #"mister sinister|mr\. sinister|nathaniel essex"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Mephisto", subtitle: "Marvel's devil — always ready to offer a deal",
+              seriesPattern: #"\bmephisto\b"#, eventPattern: #"^(damnation|one more day)\b"#, pitchPattern: #"\bmephisto\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Annihilus", subtitle: "Lord of the Negative Zone, commander of the Annihilation Wave",
+              seriesPattern: #"annihilus"#, eventPattern: #"^(annihilation|last annihilation)\b"#, pitchPattern: #"annihilus"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Sabretooth", subtitle: "Victor Creed — Wolverine's most savage enemy",
+              seriesPattern: #"sabretooth"#, eventPattern: #"^weapon x"#, pitchPattern: #"sabretooth"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Mystique", subtitle: "Raven Darkhölme — the shapeshifter no one can trust",
+              seriesPattern: #"\bmystique\b"#, eventPattern: #"^messiah complex$"#, pitchPattern: #"\bmystique\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Juggernaut", subtitle: "Cain Marko — the unstoppable Juggernaut, avatar of Cyttorak",
+              seriesPattern: #"juggernaut"#, eventPattern: #"^onslaught\b"#, pitchPattern: #"juggernaut"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Joker", subtitle: "The Clown Prince of Crime — Batman's agent of chaos",
+              seriesPattern: #"\bjoker\b"#, eventPattern: #"joker war|death of the family|war of jokes and riddles"#, pitchPattern: #"\bjoker\b"#, excludePattern: nil, pitchPublisher: nil),
+    KHVillain(name: "Sinestro", subtitle: "Thaal Sinestro — the Yellow Lantern who rules through fear",
+              seriesPattern: #"sinestro"#, eventPattern: #"sinestro corps|blackest night"#, pitchPattern: #"sinestro"#, excludePattern: nil, pitchPublisher: nil),
+]
+
+// MARK: Creator star tiers (home.js STAR_TOP / STAR_RING / starWeight / tierOrder)
+
+let khStarTop = ["Jonathan Hickman", "Tom King", "Grant Morrison", "Neil Gaiman", "Mark Waid",
+                 "Brian Michael Bendis", "Chris Claremont", "Stan Lee", "Jason Aaron", "Scott Snyder",
+                 "Geoff Johns", "Chip Zdarsky", "John Byrne", "Frank Miller", "Jack Kirby",
+                 "Steve Ditko", "Jim Lee", "Alex Ross", "John Romita Jr.", "George Pérez",
+                 "Joe Quesada", "Leinil Francis Yu", "Mark Bagley", "Peach Momoko"]
+let khStarRing = ["Kurt Busiek", "Ed Brubaker", "Matt Fraction", "Brian K. Vaughan", "Gail Simone",
+                  "Peter David", "Donny Cates", "Dan Slott", "James Tynion IV", "Warren Ellis",
+                  "Rick Remender", "Kieron Gillen", "Al Ewing", "Kelly Thompson", "Walter Simonson",
+                  "John Romita", "Neal Adams", "John Buscema", "Steve McNiven", "Bryan Hitch",
+                  "Stuart Immonen", "Sara Pichelli", "Greg Capullo", "Mark Brooks", "Russell Dauterman",
+                  "Phil Noto"]
+
+/// starNorm(): lowercase, diacritics stripped.
+func khStarNorm(_ n: String) -> String {
+    n.lowercased().folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US"))
+}
+
+/// starWeight(): 2 for STAR_TOP, 1 for STAR_RING, else 0
+/// ("walt simonson" aliases Walter Simonson's ring weight).
+func khStarWeight(_ name: String) -> Int {
+    let key = khStarNorm(name)
+    if khStarTop.contains(where: { khStarNorm($0) == key }) { return 2 }
+    if key == "walt simonson" { return 1 }
+    if khStarRing.contains(where: { khStarNorm($0) == key }) { return 1 }
+    return 0
+}
+
+/// tierOrder(): a spotlight family's candidates with the star
+/// cycle first (top names doubled) and the long tail first on
+/// every tailEvery-th edition instead.
+func khTierOrder<T>(_ list: [T], key: String, tailEvery: Int,
+                    dayNumber: Int, slot: String, nameOf: (T) -> String) -> [T] {
+    var stars: [T] = []
+    var tail: [T] = []
+    for x in list {
+        let w = khStarWeight(nameOf(x))
+        if w == 2 { stars.append(x); stars.append(x) }
+        else if w == 1 { stars.append(x) }
+        else { tail.append(x) }
+    }
+    let sc = khCyc(stars, key: key + "-star", dayNumber: dayNumber, slot: slot)
+    let tc = khCyc(tail, key: key + "-tail", dayNumber: dayNumber, slot: slot)
+    if sc.isEmpty { return tc }
+    if tc.isEmpty { return sc }
+    let edIx = dayNumber * 2 + (slot == "pm" ? 1 : 0)
+    return edIx % tailEvery == tailEvery - 1 ? tc + sc : sc + tc
+}
+
+// MARK: Writer spotlight blurbs (home.js WRITERS in rotating())
+
+let khWriters: [(name: String, blurb: String)] = [
+    ("Jonathan Hickman", "Architect of Fantastic Four, Avengers and Secret Wars — start with his #1s"),
+    ("Grant Morrison", "New X-Men, All-Star Superman and Batman — Eisner-winning, mind-bending runs"),
+    ("Alan Moore", "Watchmen and Swamp Thing — Eisner-winning, era-defining stories"),
+    ("Neil Gaiman", "Sandman and Marvel 1602 — Eisner-winning storyteller"),
+    ("Mark Waid", "Daredevil, Fantastic Four and Kingdom Come — Eisner-winning"),
+    ("Kurt Busiek", "Marvels and Astro City — Eisner-winning"),
+    ("Ed Brubaker", "Captain America and Daredevil — Eisner-winning noir superhero runs"),
+    ("Matt Fraction", "Hawkeye and Invincible Iron Man — Eisner-winning"),
+    ("Brian K. Vaughan", "Saga, Runaways and Y: The Last Man — Eisner-winning"),
+    ("Tom King", "Vision, Mister Miracle and Batman — Eisner-winning"),
+    ("Geoff Johns", "Green Lantern and The Flash — acclaimed, era-defining DC runs"),
+    ("Gail Simone", "Birds of Prey, Batgirl and Secret Six — acclaimed fan-favorite runs"),
+    ("Frank Miller", "Daredevil and The Dark Knight Returns — era-defining"),
+    ("Warren Ellis", "Planetary, Transmetropolitan and Iron Man: Extremis — acclaimed"),
+    ("Rick Remender", "Uncanny X-Force and Fear Agent — acclaimed, hard-edged runs"),
+    ("Jason Aaron", "Thor, Wolverine and Scalped — acclaimed long runs"),
+    ("Donny Cates", "Venom and Thor — cosmic, fan-favorite runs"),
+    ("Chip Zdarsky", "Daredevil and Batman — Eisner-winning"),
+    ("James Tynion IV", "Batman and Something Is Killing The Children — acclaimed"),
+    ("Scott Snyder", "Batman and American Vampire — acclaimed, defining Batman run"),
+    ("Brian Michael Bendis", "Ultimate Spider-Man, Avengers and Daredevil — Eisner-winning"),
+    ("Peter David", "Incredible Hulk and X-Factor — Eisner-winning, decades-long runs"),
+    ("Chris Claremont", "The definitive X-Men writer — Dark Phoenix Saga and Days of Future Past"),
+]
+
+// MARK: Themes (home.js THEMES / THEME_ROT / themeData)
+//
+// The Home "More" tail's theme sections. ser-based themes
+// match Marvel series by name pattern (the web's ser():
+// Marvel only, sorted newest-year first); spec-based
+// themes resolve individual books (tributes, first
+// appearances, Spider-Man through the ages). THEME_MIN
+// in the web is the minimum count for a theme to show.
+
+enum KHThemeKind: Equatable {
+    case series(pattern: String, exclude: String?)
+    case creator(pattern: String, specs: [KHSpec])
+    case miller
+    case firstAppearances
+    case spiderAges
+    case hellfireGala
+    case newOnes
+}
+
+struct KHTheme: Equatable {
+    var id: String
+    var title: String
+    var subtitle: String
+    var min: Int
+    var kind: KHThemeKind
+}
+
+/// The web's THEME_MIN default for theme sections.
+let khThemeMinDefault = 3
+
+let khLeeSpecs: [KHSpec] = [KHSpec(keys: ["fantasticfour"], n: 1, y: 1961, y0: 1961), KHSpec(keys: ["fantasticfour"], n: 5, y: 1961, y0: 1961), KHSpec(keys: ["fantasticfour"], n: 48, y: 1961, y0: 1961), KHSpec(keys: ["fantasticfour"], n: 52, y: 1961, y0: 1961), KHSpec(keys: ["xmen"], n: 1, y: 1963, y0: 1963), KHSpec(keys: ["journeyintomystery"], n: 83, y: 1952, y0: 1952), KHSpec(keys: ["amazingfantasy"], n: 15, y: 1962, y0: 1962), KHSpec(keys: ["amazingspiderman"], n: 1, y: 1963, y0: 1963), KHSpec(keys: ["amazingspiderman"], n: 50, y: 1963, y0: 1963), KHSpec(keys: ["strangetales"], n: 110, y: 1951, y0: 1951), KHSpec(keys: ["talesofsuspense"], n: 39, y: 1959, y0: 1959), KHSpec(keys: ["talestoastonish"], n: 27, y: 1959, y0: 1959), KHSpec(keys: ["daredevil"], n: 1, y: 1964, y0: 1964), KHSpec(keys: ["sgtfuryandhishowlingcommandos"], n: 1, y: 1963, y0: 1963), KHSpec(keys: ["silversurfer"], n: 3, y: 1968, y0: 1968)]
+let khKirbySpecs: [KHSpec] = [KHSpec(keys: ["captainamericacomics"], n: 1, y: 1941, y0: 1941), KHSpec(keys: ["fantasticfour"], n: 1, y: 1961, y0: 1961), KHSpec(keys: ["fantasticfour"], n: 5, y: 1961, y0: 1961), KHSpec(keys: ["fantasticfour"], n: 19, y: 1961, y0: 1961), KHSpec(keys: ["fantasticfour"], n: 48, y: 1961, y0: 1961), KHSpec(keys: ["fantasticfour"], n: 52, y: 1961, y0: 1961), KHSpec(keys: ["xmen"], n: 1, y: 1963, y0: 1963), KHSpec(keys: ["xmen"], n: 4, y: 1963, y0: 1963), KHSpec(keys: ["journeyintomystery"], n: 83, y: 1952, y0: 1952), KHSpec(keys: ["journeyintomystery"], n: 85, y: 1952, y0: 1952), KHSpec(keys: ["avengers"], n: 8, y: 1963, y0: 1963), KHSpec(keys: ["talestoastonish"], n: 27, y: 1959, y0: 1959), KHSpec(keys: ["talestoastonish"], n: 13, y: 1959, y0: 1959), KHSpec(keys: ["talestoastonish"], n: 35, y: 1959, y0: 1959), KHSpec(keys: ["talestoastonish"], n: 44, y: 1959, y0: 1959)]
+let khDitkoSpecs: [KHSpec] = [KHSpec(keys: ["amazingfantasy"], n: 15, y: 1962, y0: 1962), KHSpec(keys: ["amazingspiderman"], n: 1, y: 1963, y0: 1963), KHSpec(keys: ["amazingspiderman"], n: 3, y: 1963, y0: 1963), KHSpec(keys: ["amazingspiderman"], n: 14, y: 1963, y0: 1963), KHSpec(keys: ["amazingspiderman"], n: 25, y: 1963, y0: 1963), KHSpec(keys: ["amazingspiderman"], n: 31, y: 1963, y0: 1963), KHSpec(keys: ["strangetales"], n: 110, y: 1951, y0: 1951), KHSpec(keys: ["talestoastonish"], n: 13, y: 1959, y0: 1959)]
+
+/// MILLER_SPECS: Daredevil #158-191 + Wolverine #1-4
+/// (y0 = the series' start year, as the web sets it), and
+/// MILLER_BAT: Batman #404-407.
+let khMillerSpecs: [KHSpec] = khSpecRange(158, 191, y: 1964, keys: ["daredevil"], y0: 1964)
+    + khSpecRange(1, 4, y: 1982, keys: ["wolverine"], y0: 1982)
+let khMillerBatSpecs: [KHSpec] = khSpecRange(404, 407, y: 1940, keys: ["batman"])
+let khMillerSeriesPattern = #"^(elektra:? assassin|elektra lives again|ronin|batman:? the dark knight returns|the dark knight returns|dark knight returns|the dark knight strikes again|dark knight iii|the dark knight: the master race|dark knight returns: the golden child|the dark knight returns: the last crusade|all.star batman (&|and) robin|sin city|300|give me liberty|hard boiled)\b"#
+/// The last day the New Series Trio + Miller tribute are
+/// pinned at the top of Home (MILLER_PIN_END).
+let khMillerPinEnd = "2027-01-05"
+
+func khMillerPinned(day: String) -> Bool { day <= khMillerPinEnd }
+
+struct KHFirstAppearance: Equatable {
+    var name: String
+    var book: String
+    var year: Int
+    var spec: KHSpec
+    var artSlug: String?
+}
+
+let khFirstAppearances: [KHFirstAppearance] = [
+    KHFirstAppearance(name: "Spider-Man", book: "Amazing Fantasy #15", year: 1962, spec: KHSpec(keys: ["amazingfantasy"], n: 15, y: 1962, y0: 0), artSlug: "spider-man"),
+    KHFirstAppearance(name: "Fantastic Four", book: "The Fantastic Four #1", year: 1961, spec: KHSpec(keys: ["fantasticfour"], n: 1, y: 1961, y0: 0), artSlug: "fantastic-four"),
+    KHFirstAppearance(name: "Hulk", book: "The Incredible Hulk #1", year: 1962, spec: KHSpec(keys: ["incrediblehulk"], n: 1, y: 1962, y0: 0), artSlug: "hulk"),
+    KHFirstAppearance(name: "Thor", book: "Journey into Mystery #83", year: 1962, spec: KHSpec(keys: ["journeyintomystery"], n: 83, y: 1962, y0: 0), artSlug: "thor"),
+    KHFirstAppearance(name: "Ant-Man (Hank Pym)", book: "Tales to Astonish #27", year: 1962, spec: KHSpec(keys: ["talestoastonish"], n: 27, y: 1962, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Iron Man", book: "Tales of Suspense #39", year: 1962, spec: KHSpec(keys: ["talesofsuspense"], n: 39, y: 1962, y0: 0), artSlug: "iron-man"),
+    KHFirstAppearance(name: "Doctor Doom", book: "The Fantastic Four #5", year: 1962, spec: KHSpec(keys: ["fantasticfour"], n: 5, y: 1962, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Doctor Strange", book: "Strange Tales #110", year: 1963, spec: KHSpec(keys: ["strangetales"], n: 110, y: 1963, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "X-Men", book: "The X-Men #1", year: 1963, spec: KHSpec(keys: ["xmen", "uncannyxmen"], n: 1, y: 1963, y0: 0), artSlug: "x-men"),
+    KHFirstAppearance(name: "Avengers", book: "The Avengers #1", year: 1963, spec: KHSpec(keys: ["avengers"], n: 1, y: 1963, y0: 0), artSlug: "avengers"),
+    KHFirstAppearance(name: "Scarlet Witch", book: "The X-Men #4", year: 1964, spec: KHSpec(keys: ["xmen", "uncannyxmen"], n: 4, y: 1964, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Daredevil", book: "Daredevil #1", year: 1964, spec: KHSpec(keys: ["daredevil"], n: 1, y: 1964, y0: 0), artSlug: "daredevil"),
+    KHFirstAppearance(name: "Black Widow", book: "Tales of Suspense #52", year: 1964, spec: KHSpec(keys: ["talesofsuspense"], n: 52, y: 1964, y0: 0), artSlug: "black-widow"),
+    KHFirstAppearance(name: "Hawkeye", book: "Tales of Suspense #57", year: 1964, spec: KHSpec(keys: ["talesofsuspense"], n: 57, y: 1964, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Kraven the Hunter", book: "The Amazing Spider-Man #15", year: 1964, spec: KHSpec(keys: ["amazingspiderman"], n: 15, y: 1964, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Silver Surfer", book: "The Fantastic Four #48", year: 1966, spec: KHSpec(keys: ["fantasticfour"], n: 48, y: 1966, y0: 0), artSlug: "silver-surfer"),
+    KHFirstAppearance(name: "Black Panther", book: "Fantastic Four #52", year: 1966, spec: KHSpec(keys: ["fantasticfour"], n: 52, y: 1966, y0: 0), artSlug: "black-panther"),
+    KHFirstAppearance(name: "Captain Marvel", book: "Marvel Super-Heroes #13", year: 1968, spec: KHSpec(keys: ["marvelsuperheroes"], n: 13, y: 1968, y0: 0), artSlug: "captain-marvel"),
+    KHFirstAppearance(name: "Vision", book: "Avengers #57", year: 1968, spec: KHSpec(keys: ["avengers"], n: 57, y: 1968, y0: 0), artSlug: "vision"),
+    KHFirstAppearance(name: "Luke Cage", book: "Luke Cage, Hero for Hire #1", year: 1972, spec: KHSpec(keys: ["lukecageheroforhire", "heroforhire"], n: 1, y: 1972, y0: 0), artSlug: "luke-cage"),
+    KHFirstAppearance(name: "Ghost Rider", book: "Marvel Spotlight #5", year: 1972, spec: KHSpec(keys: ["marvelspotlight"], n: 5, y: 1972, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Thanos", book: "The Invincible Iron Man #55", year: 1973, spec: KHSpec(keys: ["ironman", "invincibleironman"], n: 55, y: 1973, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Punisher", book: "The Amazing Spider-Man #129", year: 1974, spec: KHSpec(keys: ["amazingspiderman"], n: 129, y: 1974, y0: 0), artSlug: "punisher"),
+    KHFirstAppearance(name: "Wolverine", book: "The Incredible Hulk #181", year: 1974, spec: KHSpec(keys: ["incrediblehulk"], n: 181, y: 1974, y0: 0), artSlug: "wolverine"),
+    KHFirstAppearance(name: "Storm", book: "Giant-Size X-Men #1", year: 1975, spec: KHSpec(keys: ["giantsizexmen"], n: 1, y: 1975, y0: 0), artSlug: "storm"),
+    KHFirstAppearance(name: "Moon Knight", book: "Werewolf by Night #32", year: 1975, spec: KHSpec(keys: ["werewolfbynight"], n: 32, y: 1975, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Rocket Raccoon", book: "Marvel Preview #7", year: 1976, spec: KHSpec(keys: ["marvelpreview"], n: 7, y: 1976, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Black Cat", book: "The Amazing Spider-Man #194", year: 1979, spec: KHSpec(keys: ["amazingspiderman"], n: 194, y: 1979, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Venom", book: "The Amazing Spider-Man #300", year: 1988, spec: KHSpec(keys: ["amazingspiderman"], n: 300, y: 1988, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Deadpool", book: "The New Mutants #98", year: 1991, spec: KHSpec(keys: ["newmutants"], n: 98, y: 1991, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Carnage", book: "The Amazing Spider-Man #361", year: 1992, spec: KHSpec(keys: ["amazingspiderman"], n: 361, y: 1992, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Miles Morales", book: "Ultimate Fallout #4", year: 2011, spec: KHSpec(keys: ["ultimatefallout"], n: 4, y: 2011, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Ms. Marvel (Kamala Khan)", book: "All-New Marvel Now! Point One #1", year: 2014, spec: KHSpec(keys: ["allnewmarvelnowpointone"], n: 1, y: 2014, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Human Torch (Jim Hammond)", book: "Marvel Comics #1", year: 1939, spec: KHSpec(keys: ["marvelcomics"], n: 1, y: 1939, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Captain America", book: "Captain America Comics #1", year: 1941, spec: KHSpec(keys: ["captainamericacomics"], n: 1, y: 1941, y0: 0), artSlug: "captain-america"),
+    KHFirstAppearance(name: "Loki", book: "Journey into Mystery #85", year: 1962, spec: KHSpec(keys: ["journeyintomystery"], n: 85, y: 1962, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Groot", book: "Tales to Astonish #13", year: 1960, spec: KHSpec(keys: ["talestoastonish"], n: 13, y: 1960, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Wasp", book: "Tales to Astonish #44", year: 1963, spec: KHSpec(keys: ["talestoastonish"], n: 44, y: 1963, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Kang the Conqueror", book: "The Avengers #8", year: 1964, spec: KHSpec(keys: ["avengers"], n: 8, y: 1964, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Ultron", book: "The Avengers #54", year: 1968, spec: KHSpec(keys: ["avengers"], n: 54, y: 1968, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Falcon", book: "Captain America #117", year: 1969, spec: KHSpec(keys: ["captainamerica"], n: 117, y: 1969, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Blade", book: "The Tomb of Dracula #10", year: 1973, spec: KHSpec(keys: ["tombofdracula"], n: 10, y: 1973, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Phoenix (Jean Grey)", book: "The X-Men #101", year: 1976, spec: KHSpec(keys: ["xmen", "uncannyxmen"], n: 101, y: 1976, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Star-Lord", book: "Marvel Preview #4", year: 1976, spec: KHSpec(keys: ["marvelpreview"], n: 4, y: 1976, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Nova (Richard Rider)", book: "Nova #1", year: 1976, spec: KHSpec(keys: ["nova"], n: 1, y: 1976, y0: 0), artSlug: "nova-richard-rider"),
+    KHFirstAppearance(name: "Elektra", book: "Daredevil #168", year: 1981, spec: KHSpec(keys: ["daredevil"], n: 168, y: 1981, y0: 0), artSlug: "elektra"),
+    KHFirstAppearance(name: "Kitty Pryde", book: "The X-Men #129", year: 1980, spec: KHSpec(keys: ["xmen", "uncannyxmen"], n: 129, y: 1980, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Apocalypse", book: "X-Factor #5", year: 1986, spec: KHSpec(keys: ["xfactor"], n: 5, y: 1986, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Cable", book: "The New Mutants #87", year: 1990, spec: KHSpec(keys: ["newmutants"], n: 87, y: 1990, y0: 0), artSlug: nil),
+    KHFirstAppearance(name: "Gambit", book: "Uncanny X-Men #266", year: 1990, spec: KHSpec(keys: ["uncannyxmen"], n: 266, y: 1990, y0: 0), artSlug: nil),
+]
+
+/// SPAGES: (label year, spec) pairs for Spider-Man Through
+/// the Ages — the #1 of each era, oldest first.
+let khSpiderAges: [(label: String, spec: KHSpec)] = [
+    ("1962", KHSpec(keys: ["amazingfantasy"], n: 15, y: 1962, y0: 0)),
+    ("1963", KHSpec(keys: ["amazingspiderman"], n: 1, y: 1963, y0: 1963)),
+    ("1976", KHSpec(keys: ["spectacularspiderman", "peterparkerthespectacularspiderman"], n: 1, y: 1976, y0: 1976)),
+    ("1985", KHSpec(keys: ["webofspiderman"], n: 1, y: 1985, y0: 1985)),
+    ("1990", KHSpec(keys: ["spiderman"], n: 1, y: 1990, y0: 1990)),
+    ("1999", KHSpec(keys: ["amazingspiderman"], n: 1, y: 1999, y0: 1999)),
+    ("2000", KHSpec(keys: ["ultimatespiderman"], n: 1, y: 2000, y0: 2000)),
+    ("2013", KHSpec(keys: ["superiorspiderman"], n: 1, y: 2013, y0: 2013)),
+    ("2014", KHSpec(keys: ["amazingspiderman"], n: 1, y: 2014, y0: 2014)),
+    ("2015", KHSpec(keys: ["amazingspiderman"], n: 1, y: 2015, y0: 2015)),
+    ("2018", KHSpec(keys: ["amazingspiderman"], n: 1, y: 2018, y0: 2018)),
+    ("2018", KHSpec(keys: ["milesmoralesspiderman"], n: 1, y: 2018, y0: 2018)),
+    ("2022", KHSpec(keys: ["amazingspiderman"], n: 1, y: 2022, y0: 2022)),
+    ("2022", KHSpec(keys: ["milesmoralesspiderman"], n: 1, y: 2022, y0: 2022)),
+    ("2023", KHSpec(keys: ["superiorspiderman"], n: 1, y: 2023, y0: 2023)),
+    ("2024", KHSpec(keys: ["ultimatespiderman"], n: 1, y: 2024, y0: 2024)),
+    ("2025", KHSpec(keys: ["amazingspiderman"], n: 1, y: 2025, y0: 2025)),
+]
+
+let khHellfireSpecs: [KHSpec] = [KHSpec(keys: ["marauders"], n: 21, y: 2019, y0: 2019), KHSpec(keys: ["xforce"], n: 20, y: 2019, y0: 2019), KHSpec(keys: ["hellions"], n: 12, y: 2020, y0: 2020), KHSpec(keys: ["excalibur"], n: 21, y: 2019, y0: 2019), KHSpec(keys: ["xmen"], n: 21, y: 2019, y0: 2019), KHSpec(keys: ["planetsizedxmen"], n: 1, y: 2021, y0: 2021), KHSpec(keys: ["planetsizexmen"], n: 1, y: 2021, y0: 2021), KHSpec(keys: ["newmutants"], n: 19, y: 2019, y0: 2019), KHSpec(keys: ["childrenoftheatom"], n: 6, y: 2021, y0: 2021), KHSpec(keys: ["xcorp"], n: 2, y: 2021, y0: 2021), KHSpec(keys: ["wolverine"], n: 13, y: 2020, y0: 2020), KHSpec(keys: ["sword"], n: 6, y: 2020, y0: 2020), KHSpec(keys: ["wayofx"], n: 3, y: 2021, y0: 2021), KHSpec(keys: ["xfactor"], n: 10, y: 2020, y0: 2020)]
+
+let khThemes: [KHTheme] = [
+    KHTheme(id: "swim", title: "Marvel Swimsuit Specials", subtitle: "Beach-day specials", min: 2, kind: .series(pattern: #"swimsuit"#, exclude: nil)),
+    KHTheme(id: "hfg", title: "Hellfire Gala", subtitle: "Krakoa's annual party: the 2021 crossover, the 2022 and 2023 Galas and more", min: 3, kind: .hellfireGala),
+    KHTheme(id: "momoko", title: "Demon Days by Peach Momoko", subtitle: "Superheroes reimagined through Japanese folktales", min: 3, kind: .series(pattern: #"^(demon days|demon wars)\b|^sai: dimensional rivals"#, exclude: nil)),
+    KHTheme(id: "whatif", title: "What If…?", subtitle: "Alternate takes on familiar heroes", min: 3, kind: .series(pattern: #"what if"#, exclude: nil)),
+    KHTheme(id: "miller", title: "In Memoriam: Frank Miller (1957–2026)", subtitle: "Frank Miller, the comics legend behind Daredevil, Batman and Sin City, has died aged 69.", min: 3, kind: .miller),
+    KHTheme(id: "lee", title: "Remembering Stan Lee (1922–2018)", subtitle: "The co-creator of Spider-Man, the Fantastic Four, the X-Men and the Marvel Universe", min: 3, kind: .creator(pattern: #"stan lee"#, specs: khLeeSpecs)),
+    KHTheme(id: "kirby", title: "Remembering Jack Kirby (1917–1994)", subtitle: "The King of Comics: co-creator of Captain America, the Fantastic Four and the New Gods", min: 3, kind: .creator(pattern: #"jack kirby"#, specs: khKirbySpecs)),
+    KHTheme(id: "ditko", title: "Remembering Steve Ditko (1927–2018)", subtitle: "Co-creator of Spider-Man and Doctor Strange", min: 3, kind: .creator(pattern: #"steve ditko"#, specs: khDitkoSpecs)),
+    KHTheme(id: "fa", title: "First Appearances", subtitle: "Where the biggest characters debuted", min: 3, kind: .firstAppearances),
+    KHTheme(id: "spage", title: "Spider-Man Through the Ages", subtitle: "The #1 of each era, oldest first", min: 3, kind: .spiderAges),
+    KHTheme(id: "annual", title: "Annuals and Giant-Size", subtitle: "The extra-big issues", min: 3, kind: .series(pattern: #"\bannual\b|giant-size"#, exclude: #"free comic book day"#)),
+    KHTheme(id: "fcbd", title: "Free Comic Book Day", subtitle: "The free first-Saturday-in-May issues", min: 3, kind: .series(pattern: #"free comic book day|\bfcbd\b"#, exclude: nil)),
+    KHTheme(id: "holiday", title: "Holiday Specials", subtitle: "Halloween, Christmas and more", min: 3, kind: .series(pattern: #"holiday|christmas|halloween|valentine|winter break|spooktacular|thanksgiving"#, exclude: nil)),
+    KHTheme(id: "godzilla", title: "Godzilla Stomps the Marvel Universe", subtitle: "The King of the Monsters meets the heroes", min: 3, kind: .series(pattern: #"godzilla"#, exclude: nil)),
+    KHTheme(id: "alien", title: "Alien and Predator", subtitle: "Xenomorphs and Yautja", min: 3, kind: .series(pattern: #"^(aliens?|predator)\b|\b(aliens?|predator) (vs\.?|kills)"#, exclude: nil)),
+    KHTheme(id: "versus", title: "Who Would Win?", subtitle: "Versus one-shots", min: 3, kind: .series(pattern: #"\bvs\.?\s"#, exclude: #"godzilla|alien|predator"#)),
+    KHTheme(id: "rivals", title: "Marvel Rivals Tie-Ins", subtitle: "Comics spun out of the game", min: 3, kind: .series(pattern: #"marvel rivals|dimensional rivals|foes (&|and) rivals"#, exclude: nil)),
+    KHTheme(id: "animals", title: "Animal Heroes", subtitle: "Jeff, Howard and friends", min: 3, kind: .series(pattern: #"jeff the land shark|it's jeff|\\blockjaw|\\bcosmo\\b|pet avengers|howard the duck|\\bthrog\\b|hit-monkey|rocket raccoon"#, exclude: nil)),
+    KHTheme(id: "new1", title: "#1s From This Year", subtitle: "New series that launched this year", min: 3, kind: .newOnes),
+    KHTheme(id: "bwb", title: "Black, White and Blood", subtitle: "Three-color anthologies", min: 3, kind: .series(pattern: #"black,? white,? (&|and) blood"#, exclude: nil)),
+    KHTheme(id: "infc", title: "Infinity Comics", subtitle: "Vertical-scroll originals", min: 3, kind: .series(pattern: #"infinity comic"#, exclude: nil)),
+]
+
+/// THEME_ROT: the order the web shuffles for the More tail.
+let khThemeRotation = ["swim", "hfg", "momoko", "whatif", "fa", "spage", "annual", "fcbd",
+                       "holiday", "godzilla", "alien", "versus", "rivals", "animals", "new1",
+                       "bwb", "infc", "lee", "kirby", "ditko"]
+
+// MARK: - Section builders (renderHome's fixed + More-tail blocks)
+//
+// The non-rotating blocks of the web Home, as KHHomeComposer
+// methods so the view only renders: Milestones, My List,
+// New Series, the drops rows, the theme sections (incl. the
+// Frank Miller tribute), Eisner Winner and the Character
+// Spotlights. Followed Issues is built by the view from the
+// store's follows (device state, like the web's).
+
+extension KHHomeComposer {
+
+    /// creditPaths(re): every indexed issue whose writer or
+    /// artist credit matches, in path order.
+    func creditPaths(matching pattern: String) -> [String] {
+        iss.keys.sorted().filter { path in
+            let e = iss[path]
+            let text = (e?.w ?? "") + " / " + (e?.a ?? "")
+            return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
+    /// Comic Milestones — century issues #100…#1000 owned as
+    /// single issues (milestonesRow).
+    func milestonesRow() -> KHHomeRow? {
+        let list = khMilestones(issuePaths: Array(issuePaths), byDir: byDir,
+                                hasCover: { coverPaths.contains($0) })
+        if list.isEmpty { return nil }
+        let cards = list.map { ms -> KHHomeCard in
+            var c = bookCard(ms.path)
+            c.dedupeByPath = true
+            c.badge = "#\(ms.n)"
+            return c
+        }
+        return KHHomeRow(title: "Comic Milestones",
+                         subtitle: "Landmark Issues · #100 to #1000", cards: cards)
+    }
+
+    /// My List (savedRow): the saved series, in saved order.
+    /// The web row also leads with individually saved BOOKS
+    /// and appends saved upcoming releases — neither exists
+    /// in any native or server source (both live only in the
+    /// web's localStorage), so the native row is series only.
+    func savedRow(dirs: [String]) -> KHHomeRow? {
+        let list = dirs.compactMap { byDir[$0] }
+        if list.isEmpty { return nil }
+        return KHHomeRow(title: "My List",
+                         subtitle: "\(list.count) on My List",
+                         cards: list.map { card($0) })
+    }
+
+    /// New Series (newSeriesRow): pitches flagged new within
+    /// the last 28 days (newActive).
+    func newSeriesRow() -> KHHomeRow? {
+        let act = pitches.filter { p in
+            guard let nd = p.new, !p.sheetOnly else { return false }
+            return nd <= edition.day && khDayDiff(from: nd, to: edition.day) < 28
+        }
+        if act.isEmpty { return nil }
+        let cards = act.compactMap { pitchCard($0) }
+        if cards.isEmpty { return nil }
+        return KHHomeRow(title: "New Series", subtitle: "Just landed in your library",
+                         cards: cards, pitchIds: act.map { $0.id })
+    }
+
+    /// The two Marvel drops rows (dropsRows): Latest Comics
+    /// and Coming Soon, from the split buckets.
+    func dropsRows(latest: [KHDropWeek], soon: [KHDropWeek]) -> [KHHomeRow] {
+        let split = khSplitDrops(latest: latest, soon: soon, today: khNYDay())
+        var out: [KHHomeRow] = []
+        if !split.latest.isEmpty {
+            var cards: [KHHomeCard] = []
+            for w in split.latest {
+                for i in w.issues {
+                    let own = khOwnedMarvel(series, t: i.t, y: i.y)
+                    cards.append(KHHomeCard(
+                        seriesDir: own?.d ?? "", title: i.t + " " + i.no,
+                        subtitle: own != nil ? "In your library" : "Print " + khFmtFri(i.print, stripWeekday: true),
+                        badge: khFmtFri(w.fri), coverKey: "", coverVersion: nil,
+                        hasLargeCover: false, done: false, imageURL: i.img, dropId: i.id))
+                }
+            }
+            let nl = split.latest.map { "\(khFmtFri($0.fri)) (\($0.issues.count))" }.joined(separator: " · ")
+            out.append(KHHomeRow(title: "Latest Comics", subtitle: "New This Week · " + nl, cards: cards))
+        }
+        if !split.soon.isEmpty {
+            var cards: [KHHomeCard] = []
+            for w in split.soon {
+                for i in w.issues {
+                    cards.append(KHHomeCard(
+                        seriesDir: "", title: khFixCase(i.t) + " " + i.no,
+                        subtitle: "", badge: khInDays(fri: w.fri),
+                        coverKey: "", coverVersion: nil, hasLargeCover: false,
+                        done: false, imageURL: i.img, dropId: i.id,
+                        follow: KHPrefFollow(id: String(i.id), t: khFixCase(i.t),
+                                             y: i.y.map { String($0) } ?? "",
+                                             no: i.no, fri: w.fri, img: i.img)))
+                }
+            }
+            out.append(KHHomeRow(title: "Coming Soon", subtitle: "", cards: cards))
+        }
+        return out
+    }
+
+    /// ser(): Marvel series whose name matches, newest first.
+    private func themeSeries(pattern: String, exclude: String?) -> [KHSeriesLite] {
+        series.filter { s in
+            s.p == "Marvel"
+                && s.n.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+                && !(exclude != nil && s.n.range(of: exclude!, options: [.regularExpression, .caseInsensitive]) != nil)
+        }.sorted { a, b in
+            let ya = khYearOf(a.n), yb = khYearOf(b.n)
+            if ya != yb { return ya > yb }
+            return a.n.localizedCaseInsensitiveCompare(b.n) == .orderedAscending
+        }
+    }
+
+    /// themeData + themeRow for one theme id: resolves the
+    /// theme's cards and total; nil below the theme's minimum.
+    func themeRow(_ theme: KHTheme) -> KHHomeRow? {
+        var cards: [KHHomeCard] = []
+        var total = 0
+        switch theme.kind {
+        case .series(let pattern, let exclude):
+            let list = themeSeries(pattern: pattern, exclude: exclude)
+            total = list.reduce(0) { $0 + $1.c }
+            cards = list.map { card($0) }
+        case .newOnes:
+            let y = Int(edition.day.prefix(4)) ?? 0
+            let list = series.filter { $0.p == "Marvel" && khYearOf($0.n) == y && $0.one }
+                .sorted { $0.n.localizedCaseInsensitiveCompare($1.n) == .orderedAscending }
+            total = list.reduce(0) { $0 + $1.c }
+            cards = list.map { card($0) }
+        case .creator(let pattern, let specs):
+            var seen = Set<String>()
+            for sp in specs {
+                if let p = khResolveSpec(sp, series: series, issuePaths: issuePaths), !seen.contains(p) {
+                    seen.insert(p)
+                    cards.append(bookCard(p))
+                }
+            }
+            for p in creditPaths(matching: pattern) where !seen.contains(p) {
+                seen.insert(p)
+                cards.append(bookCard(p))
+            }
+            total = cards.count
+        case .miller:
+            let ms = series.filter {
+                $0.n.range(of: khMillerSeriesPattern, options: [.regularExpression, .caseInsensitive]) != nil
+            }
+            let msDirs = Set(ms.map { $0.d })
+            var seen = Set<String>()
+            var tiles: [KHHomeCard] = []
+            for sp in khMillerSpecs + khMillerBatSpecs {
+                if let p = khResolveSpec(sp, series: series, issuePaths: issuePaths), !seen.contains(p) {
+                    seen.insert(p)
+                    tiles.append(bookCard(p))
+                }
+            }
+            for p in creditPaths(matching: "frank miller") {
+                if seen.contains(p) { continue }
+                if msDirs.contains((p as NSString).deletingLastPathComponent) { continue }
+                seen.insert(p)
+                tiles.append(bookCard(p))
+            }
+            total = tiles.count + ms.reduce(0) { $0 + $1.c }
+            cards = tiles + ms.map { card($0) }
+        case .firstAppearances:
+            for f in khFirstAppearances {
+                if let p = khResolveSpec(f.spec, series: series, issuePaths: issuePaths) {
+                    var c = bookCard(p)
+                    c.subtitle = "First Appearance: " + f.name
+                    cards.append(c)
+                }
+            }
+            total = cards.count
+        case .spiderAges:
+            for x in khSpiderAges {
+                if let p = khResolveSpec(x.spec, series: series, issuePaths: issuePaths) {
+                    var c = bookCard(p)
+                    c.subtitle = x.label
+                    cards.append(c)
+                }
+            }
+            total = cards.count
+        case .hellfireGala:
+            var seen = Set<String>()
+            for sp in khHellfireSpecs {
+                if let p = khResolveSpec(sp, series: series, issuePaths: issuePaths), !seen.contains(p) {
+                    seen.insert(p)
+                    cards.append(bookCard(p))
+                }
+            }
+            let list = themeSeries(pattern: "hellfire (gala|vigil|murder)", exclude: "guide")
+            total = list.reduce(0) { $0 + $1.c } + cards.count
+            cards += list.map { card($0) }
+        }
+        if total < theme.min || cards.isEmpty { return nil }
+        return KHHomeRow(title: theme.title, subtitle: theme.subtitle, cards: cards,
+                         countLabel: "\(total) issue\(total == 1 ? "" : "s")")
+    }
+
+    /// Eisner Winner (eisnerRow): the kh-more stream's first
+    /// shuffled owned entry.
+    func eisnerPick(using r: inout KHRNG) -> (entry: KHEisnerEntry, series: KHSeriesLite)? {
+        let ok = eisner.filter { byDir[khComicsRoot + $0.relDir] != nil }
+        guard let e = khShuffle(ok, using: &r).first,
+              let s = byDir[khComicsRoot + e.relDir] else { return nil }
+        return (e, s)
+    }
+
+    /// Character Spotlights (spotlightRow ×2 in the More
+    /// tail): r9-profiled characters with 3+ matched series;
+    /// one-shot series first, shortest runs first.
+    func spotlightRows(using r: inout KHRNG) -> [KHHomeRow] {
+        var used = Set<String>()
+        var out: [KHHomeRow] = []
+        for _ in 0..<2 {
+            let cs = khShuffle(chars.filter { c in
+                r9CharNames.contains(c.name) && !used.contains(c.name)
+                    && KHNameMatch.matchAll(rx: c.rx, nameByRegex: nameByRegex, series: series).count >= 3
+            }, using: &r)
+            guard let c = cs.first else { break }
+            used.insert(c.name)
+            let m = KHNameMatch.matchAll(rx: c.rx, nameByRegex: nameByRegex, series: series)
+            var st = m.filter { $0.one }.sorted { a, b in
+                if a.c != b.c { return a.c < b.c }
+                return khYearOf(a.n) < khYearOf(b.n)
+            }
+            if st.count < 3 { st = Array(m.prefix(10)) } else { st = Array(st.prefix(10)) }
+            out.append(KHHomeRow(title: "Character Spotlight: " + c.name,
+                                 subtitle: charIntros[c.name] ?? "",
+                                 cards: st.map { card($0, badge: $0.one ? "#1" : nil) }))
+        }
+        return out
+    }
+}
+
+/// Whole days from one yyyy-mm-dd day string to another.
+func khDayDiff(from: String, to: String) -> Int {
+    func ord(_ d: String) -> Int {
+        let p = d.split(separator: "-").compactMap { Int($0) }
+        guard p.count == 3 else { return 0 }
+        // Days-from-civil (Howard Hinnant's algorithm).
+        var y = p[0]
+        let m = p[1], dd = p[2]
+        if m <= 2 { y -= 1 }
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + dd - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe
+    }
+    return ord(to) - ord(from)
 }

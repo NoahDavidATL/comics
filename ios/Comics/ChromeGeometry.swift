@@ -276,3 +276,32 @@ enum SystemBarGeometry {
         )
     }
 }
+
+// MARK: - Home Screen Quick Actions (UIApplicationShortcutItems)
+//
+// The app icon's long-press menu has shipped the same three
+// items since the Grok-era builds (Info.plist +
+// project.yml): Continue Reading, Downloads, Search. The pure
+// type -> action mapping lives here so the test bundle can pin
+// it; AppRouter turns the actions into native destinations
+// (the routes used to be delivered to the tabs' web views,
+// which sit UNDER the native roots — Search survived because
+// dispatch already intercepted it, but Continue Reading and
+// Downloads navigated invisibly in the covered web view).
+
+enum KHShortcutAction: Equatable {
+    case continueReading
+    case downloads
+    case search
+}
+
+/// The action for a UIApplicationShortcutItem type string;
+/// nil for anything the app does not declare.
+func khShortcutAction(forType type: String) -> KHShortcutAction? {
+    switch type {
+    case "com.kody.comics.continue": return .continueReading
+    case "com.kody.comics.downloads": return .downloads
+    case "com.kody.comics.search": return .search
+    default: return nil
+    }
+}

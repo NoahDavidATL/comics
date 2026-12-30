@@ -17,6 +17,35 @@ struct KHBookRow: Equatable {
     var v: String?         // cover version
 }
 
+/// Decode a /api/discover/books payload ({books: [{path, t, k,
+/// v}, ...]}) into rows, in the server's order. Rows without a
+/// path are dropped; a payload without a books array decodes to
+/// an empty list (a series with no books is a valid answer — a
+/// FAILED fetch is the store's nil, never this empty list).
+func khDecodeBooks(_ obj: [String: Any]) -> [KHBookRow] {
+    (obj["books"] as? [Any] ?? []).compactMap { raw in
+        guard let b = raw as? [String: Any],
+              let path = b["path"] as? String else { return nil }
+        return KHBookRow(path: path, t: b["t"] as? String ?? "",
+                         k: b["k"] as? String ?? "", v: b["v"] as? String)
+    }
+}
+
+/// The /api/discover/books URL for one series directory. The dir
+/// goes through URLComponents so its query value is properly
+/// percent-encoded: every series dir contains "Fun & Games",
+/// and the looser .urlQueryAllowed set leaves "&" raw, which
+/// split the value at the first "&" and made the server answer
+/// {"books":[]} for EVERY series (build 38's "Couldn't load
+/// this series" on every series page — verified live 2026-12-30:
+/// app-style encoding returned 0 books, proper encoding
+/// returned the series' books).
+func khBooksURLString(origin: String, dir: String) -> String? {
+    var comps = URLComponents(string: origin + "/api/discover/books")
+    comps?.queryItems = [URLQueryItem(name: "d", value: dir)]
+    return comps?.url?.absoluteString
+}
+
 /// The local reads transform for a mark (home.js setReads).
 func khApplyReads(_ reads: [String: KHReadState], paths: [String], read: Bool) -> [String: KHReadState] {
     var next = reads
@@ -90,4 +119,11 @@ func khBookStateText(_ state: KHReadState?) -> String {
         return state.pages > 0 ? "Page \(state.page) of \(state.pages)" : "Page \(state.page)"
     }
     return ""
+}
+
+/// The series page's cover flow: the book list in order, as
+/// (path, title) pairs the flow view renders large and
+/// swipeable, tapping through to the issue.
+func khSeriesCoverFlow(_ books: [KHBookRow]) -> [(path: String, title: String)] {
+    books.map { (path: $0.path, title: $0.t) }
 }

@@ -340,6 +340,20 @@ final class ChromeGeometryTests: XCTestCase {
     /// scene itself resets on appear — the stale result layer
     /// (Home showing through with floating Close/Back) cannot
     /// recur.
+    /// The Home Screen long-press menu: the three shortcut
+    /// types the app has always declared map to their actions;
+    /// anything else maps to nothing. (Dec 30: the items were
+    /// never dropped — their routes were being delivered to
+    /// the covered web views; AppRouter now intercepts all
+    /// three into native destinations.)
+    func testShortcutActionMapping() {
+        XCTAssertEqual(khShortcutAction(forType: "com.kody.comics.continue"), .continueReading)
+        XCTAssertEqual(khShortcutAction(forType: "com.kody.comics.downloads"), .downloads)
+        XCTAssertEqual(khShortcutAction(forType: "com.kody.comics.search"), .search)
+        XCTAssertNil(khShortcutAction(forType: "com.kody.comics.unknown"))
+        XCTAssertNil(khShortcutAction(forType: ""))
+    }
+
     func testSearchPresentationAlwaysStartsAtForm() throws {
         let router = try comicsSource("AppRouter.swift")
         XCTAssertTrue(router.contains("func presentSearch()"))

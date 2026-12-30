@@ -170,6 +170,34 @@ final class AppRouter: ObservableObject {
     /// the scene's toolbar (Back/Close) hides then too.
     @Published private(set) var searchOnReader = false
 
+    // MARK: Home Screen Quick Actions (Dec 30 2026)
+    //
+    // The long-press menu's items (Continue Reading / Downloads
+    // / Search) were declared all along, but their routes were
+    // delivered to the tabs' WEB views — which sit under the
+    // native roots, so Continue Reading and Downloads navigated
+    // invisibly (Search survived: dispatch intercepts it). The
+    // native destinations are token bumps the native roots
+    // observe: Downloads selects the Library tab and switches
+    // the native Library to its Downloads section; Continue
+    // Reading selects Home and asks the native Home to open
+    // its top Continue Reading item.
+
+    @Published private(set) var downloadsShortcutToken = 0
+    @Published private(set) var continueShortcutToken = 0
+
+    func requestLibraryDownloads() {
+        selectTab(.library)
+        showNativeLibraryRoot()
+        downloadsShortcutToken += 1
+    }
+
+    func requestContinueReading() {
+        selectTab(.home)
+        showNativeHomeRoot()
+        continueShortcutToken += 1
+    }
+
     /// A destination's web view reports whether it is on the reader
     /// route whenever its URL changes.
     func updateOnReader(_ onReader: Bool, for tab: AppTab) {
@@ -184,10 +212,32 @@ final class AppRouter: ObservableObject {
         // AppNavigationRouter before any UI existed. Take it now: the tab it targets
         // starts selected and uses the route as its first load (see takeInitialRoute).
         let launchRoute = AppNavigationRouter.shared.takePendingRoute()
-        initialRoute = launchRoute
         let startTab = launchRoute.map { Self.tab(for: $0) } ?? .home
         launchTab = startTab
         selectedTab = startTab
+        // A cold-launch Continue Reading / Downloads Quick Action
+        // targets the NATIVE roots, not a web first load: keep it
+        // out of initialRoute and replay it as a token request
+        // once the UI is up (the native roots also check the
+        // tokens on appear, so an early bump is never lost).
+        var launchShortcut: KHShortcutAction? = nil
+        if case .relativeURL(let rel) = launchRoute {
+            if rel == AppNavigationRouter.ShortcutType.downloads.relativePath {
+                launchShortcut = .downloads
+            } else if rel == AppNavigationRouter.ShortcutType.continueReading.relativePath {
+                launchShortcut = .continueReading
+            }
+        }
+        initialRoute = launchShortcut == nil ? launchRoute : nil
+        if let launchShortcut {
+            DispatchQueue.main.async { [weak self] in
+                switch launchShortcut {
+                case .downloads: self?.requestLibraryDownloads()
+                case .continueReading: self?.requestContinueReading()
+                case .search: break
+                }
+            }
+        }
 
         AppNavigationRouter.shared.onRoute = { [weak self] route in
             self?.dispatch(.navigation(route))
@@ -239,10 +289,19 @@ final class AppRouter: ObservableObject {
             DispatchQueue.main.async { self.dispatch(route) }
             return
         }
-        if case .navigation(.relativeURL(let rel)) = route,
-           rel == AppNavigationRouter.ShortcutType.search.relativePath {
-            presentSearch()
-            return
+        if case .navigation(.relativeURL(let rel)) = route {
+            if rel == AppNavigationRouter.ShortcutType.search.relativePath {
+                presentSearch()
+                return
+            }
+            if rel == AppNavigationRouter.ShortcutType.downloads.relativePath {
+                requestLibraryDownloads()
+                return
+            }
+            if rel == AppNavigationRouter.ShortcutType.continueReading.relativePath {
+                requestContinueReading()
+                return
+            }
         }
         let tab: AppTab
         switch route {

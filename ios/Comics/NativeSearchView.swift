@@ -81,6 +81,19 @@ final class KHImageLoader {
             completion(hit)
             return
         }
+        // Local files (a download's Spotlight thumbnail) read
+        // straight from disk — URLSession does not fetch file://.
+        if urlString.hasPrefix("file://"), let url = URL(string: urlString) {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var img: UIImage? = nil
+                if let data = try? Data(contentsOf: url), let ui = UIImage(data: data) {
+                    img = ui
+                    self?.cache.setObject(ui, forKey: key)
+                }
+                DispatchQueue.main.async { completion(img) }
+            }
+            return
+        }
         guard let req = NativeSearchStore.shared.imageRequest(urlString) else {
             completion(nil)
             return
