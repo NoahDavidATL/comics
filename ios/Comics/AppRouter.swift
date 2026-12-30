@@ -57,8 +57,17 @@ final class AppRouter: ObservableObject {
 
     @Published private(set) var chromeForm: ChromeForm = .bottomBar
 
-    func updateChromeForm(_ form: ChromeForm) {
+    /// The system tab bar's frame in window coordinates, as measured by the
+    /// tab controllers. The shell perches the standalone Back button from
+    /// the REAL bar — above the sidebar in sidebar form, docked flush with
+    /// the bar's top-right in bottom-bar form — instead of guessing offsets
+    /// (a guessed perch left the button half-clipped at the screen edge on
+    /// the Duo closed, Dec 29, 2026).
+    @Published private(set) var chromeBarFrame: CGRect = .zero
+
+    func updateChromeForm(_ form: ChromeForm, frame: CGRect) {
         if chromeForm != form { chromeForm = form }
+        if chromeBarFrame != frame { chromeBarFrame = frame }
     }
 
     private var handlers: [AppTab: (AppTabRoute) -> Void] = [:]

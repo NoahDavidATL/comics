@@ -36,33 +36,56 @@ struct ComicsTabShell: View {
     ]
 
     var body: some View {
-        // The Back button's perch follows the MEASURED form of the system
-        // tab bar (AppRouter.chromeForm, from the real tab bar frame):
-        // above the floating sidebar when there is one, above the bottom
-        // bar otherwise. Size-class guesses misfired on the Duo (item 12).
-        let sidebarForm = router.chromeForm == .sidebar
-        ZStack {
-            TabView(selection: $router.selectedTab) {
-                ForEach(tabs, id: \.tab) { item in
-                    ComicsWebView(tab: item.tab)
-                        .tabItem {
-                            Label(item.title, systemImage: item.systemImage)
-                        }
-                        .tag(item.tab)
+        GeometryReader { proxy in
+            ZStack {
+                TabView(selection: $router.selectedTab) {
+                    ForEach(tabs, id: \.tab) { item in
+                        ComicsWebView(tab: item.tab)
+                            .tabItem {
+                                Label(item.title, systemImage: item.systemImage)
+                            }
+                            .tag(item.tab)
+                    }
+                }
+                .ignoresSafeArea(edges: .top)
+
+                if router.activeCanGoBack {
+                    backButton
+                        .position(backButtonCenter(in: proxy.size))
+                        .transition(.opacity)
                 }
             }
-            .ignoresSafeArea(edges: .top)
-
-            if router.activeCanGoBack {
-                backButton
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: sidebarForm ? .trailing : .bottomTrailing)
-                    .offset(y: sidebarForm ? -150 : 0)
-                    .padding(.trailing, 10)
-                    .padding(.bottom, sidebarForm ? 0 : 92)
-                    .transition(.opacity)
-            }
         }
+    }
+
+    /// Where the standalone Back button sits, per layout (Noah, Dec 29,
+    /// 2026), computed from the MEASURED system tab bar frame
+    /// (AppRouter.chromeBarFrame, window coordinates — the shell fills the
+    /// window, so they map 1:1):
+    /// - Sidebar form: its own circle just ABOVE the floating sidebar,
+    ///   centered on the sidebar's x — a separate element over the bar.
+    /// - Bottom-bar form (compact / Duo closed): docked INTO the bar's
+    ///   row — flush against the bar's top-right, bottom edge touching the
+    ///   bar, so it reads as part of the bar's grouping instead of a circle
+    ///   floating over page content (his screenshot caught the old guessed
+    ///   perch half-clipped at the screen edge).
+    /// Clamped inside the window either way; until the first measurement
+    /// lands, it parks bottom-trailing above the bar area.
+    private func backButtonCenter(in size: CGSize) -> CGPoint {
+        let frame = router.chromeBarFrame
+        guard frame != .zero, size.width > 0 else {
+            return CGPoint(x: size.width - 34, y: size.height - 110)
+        }
+        let point: CGPoint
+        if router.chromeForm == .sidebar {
+            point = CGPoint(x: frame.midX, y: frame.minY - 32)
+        } else {
+            point = CGPoint(x: frame.maxX - 30, y: frame.minY - 22)
+        }
+        return CGPoint(
+            x: min(max(point.x, 30), size.width - 30),
+            y: min(max(point.y, 60), size.height - 30)
+        )
     }
 
     /// Item 3's standalone Back: a frosted circle in its own grouping,

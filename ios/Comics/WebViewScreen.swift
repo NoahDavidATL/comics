@@ -438,9 +438,12 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         let frame = tabBar.frame
         guard frame.width > 0, frame.height > 0 else { return }
         let form: AppRouter.ChromeForm = frame.height > frame.width * 1.5 ? .sidebar : .bottomBar
+        // The frame itself is republished on every layout pass (cheap; the
+        // router only notifies on change) so the shell's Back perch tracks
+        // rotations and posture changes, not just form flips.
+        AppRouter.shared.updateChromeForm(form, frame: frame)
         if form != reportedChromeForm {
             reportedChromeForm = form
-            AppRouter.shared.updateChromeForm(form)
             applyChromeFormToPage()
         }
     }
