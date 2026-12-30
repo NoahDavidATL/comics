@@ -11,6 +11,11 @@ import XCTest
 ///     TEST_RUNNER_SCREENSHOT_DIR), falling back to the runner's Documents
 ///     folder, so the workflow can collect the files even if xcresulttool
 ///     attachment export changes between Xcode versions.
+///
+/// Query discipline: the app keeps web views (with very large accessibility
+/// trees) underneath the native screens, so every lookup here uses a typed,
+/// label-based firstMatch query. Never enumerate allElementsBoundByIndex or
+/// query descendants(matching: .any) — those time out on this app.
 final class ScreenshotTests: XCTestCase {
 
     private var app: XCUIApplication!
@@ -23,8 +28,6 @@ final class ScreenshotTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        // Record what the accessibility tree looked like, which helps
-        // diagnose a screen that did not navigate as expected.
         let dump = XCTAttachment(string: app.debugDescription)
         dump.name = "99-accessibility-tree"
         dump.lifetime = .keepAlways
@@ -36,48 +39,54 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "App did not reach the foreground")
 
         // 01 Home
-        waitForContent(anyOf: ["Continue Reading", "Latest Comics", "Coming Soon", "Comics"], timeout: 60)
-        settle(4)
+        waitForAny([app.staticTexts["Morning Edition"], app.staticTexts["Evening Edition"],
+                    app.staticTexts["Afternoon Edition"], app.staticTexts["Night Edition"],
+                    app.buttons["Start Reading"]], timeout: 60)
+        settle(10) // let hero art load
         capture("01-home")
 
         // 02 Explore
-        if tap("Explore", timeout: 15) {
-            waitForContent(anyOf: ["Events", "Characters", "Creators"], timeout: 40)
-            settle(4)
+        if tapFirst(app.buttons.matching(identifier: "safari.fill"), fallback: app.buttons["Explore"], timeout: 20) {
+            waitForAny([app.staticTexts["Events"], app.buttons["Events"]], timeout: 40)
+            settle(5)
         }
         capture("02-explore")
 
         // 03 Library A–Z
-        if tap("Library", timeout: 15) {
-            waitForContent(anyOf: ["A–Z", "Downloads", "Publishers"], timeout: 40)
-            _ = tap("A–Z", timeout: 5)
-            settle(6)
+        if tapFirst(app.buttons.matching(identifier: "books.vertical.fill"), fallback: app.buttons["Library"], timeout: 20) {
+            waitForAny([app.staticTexts["A–Z"]], timeout: 40)
+            settle(8)
         }
         capture("03-library-az")
 
-        // 04 Library Downloads
-        if tap("Downloads", timeout: 15) {
-            settle(5)
+        // 04 Library Downloads. The native pill is a StaticText; a "Downloads"
+        // Button also exists inside the web layer underneath and does nothing.
+        let pill = app.staticTexts["Downloads"].firstMatch
+        if pill.waitForExistence(timeout: 15) {
+            pill.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            settle(6)
+        } else {
+            print("SCREENSHOTS_NOTE: Downloads pill not found")
         }
         capture("04-library-downloads")
 
         // 05 Search (toolbar magnifier presents the native search scene)
-        if tap("Search", timeout: 15) {
+        if tapFirst(app.buttons["Search"], fallback: nil, timeout: 15) {
             _ = app.textFields.firstMatch.waitForExistence(timeout: 20)
             settle(3)
         }
         capture("05-search")
-        dismissSearch()
 
-        // 06 A series / detail page, if one is reachable from Home.
-        if tap("Home", timeout: 10) {
-            settle(4)
-            if openFirstSeries() {
-                settle(6)
+        // 06 A series page, if reachable from Home.
+        let close = app.buttons["Close"].firstMatch
+        if close.exists { close.tap(); settle(2) }
+        if tapFirst(app.buttons.matching(identifier: "house.fill"), fallback: app.buttons["Home"], timeout: 15) {
+            settle(5)
+            if openSeriesFromHome() {
+                settle(8)
                 capture("06-series")
             } else {
                 print("SCREENSHOTS_NOTE: no series entry point found on Home")
-                capture("06-home-no-series-opened")
             }
         }
 
@@ -86,83 +95,52 @@ final class ScreenshotTests: XCTestCase {
 
     // MARK: - Navigation helpers
 
-    /// Taps the first hittable element with this label, trying buttons,
-    /// tab bar buttons, then any other element (Library pills are plain
-    /// Text views with tap gestures).
     @discardableResult
-    private func tap(_ label: String, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            let candidates: [XCUIElementQuery] = [
-                app.tabBars.buttons.matching(identifier: label),
-                app.buttons.matching(identifier: label),
-                app.staticTexts.matching(identifier: label),
-                app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)),
-            ]
-            for query in candidates {
-                for element in query.allElementsBoundByIndex where element.exists && element.isHittable {
-                    element.tap()
-                    return true
-                }
-            }
-            usleep(500_000)
-        } while Date() < deadline
-        print("SCREENSHOTS_NOTE: could not tap \(label)")
+    private func tapFirst(_ query: XCUIElementQuery, fallback: XCUIElement?, timeout: TimeInterval) -> Bool {
+        let first = query.firstMatch
+        if first.waitForExistence(timeout: timeout) {
+            first.tap()
+            return true
+        }
+        if let fallback, fallback.waitForExistence(timeout: 3) {
+            fallback.tap()
+            return true
+        }
+        print("SCREENSHOTS_NOTE: could not tap \(query)")
         return false
     }
 
-    private func dismissSearch() {
-        if tap("Back", timeout: 3) { settle(1); return }
-        if tap("Cancel", timeout: 2) { settle(1); return }
-        if tap("Close", timeout: 2) { settle(1); return }
-        // Fall back to a pull-down dismissal of the cover.
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
-        start.press(forDuration: 0.1, thenDragTo: end)
-        settle(1)
-    }
-
-    /// Tries likely series entry points on Home without failing the run.
-    private func openFirstSeries() -> Bool {
-        if app.buttons["Open Series"].firstMatch.exists && app.buttons["Open Series"].firstMatch.isHittable {
-            app.buttons["Open Series"].firstMatch.tap()
-            return waitForSeries()
-        }
-        let covers = app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH ' Cover'"))
-        for cover in covers.allElementsBoundByIndex.prefix(6) where cover.isHittable {
-            cover.tap()
-            if waitForSeries() { return true }
-        }
-        // Last resort: tap the first image in the content area.
-        let images = app.images
-        for image in images.allElementsBoundByIndex.prefix(8) where image.isHittable && image.frame.minY > 120 {
-            image.tap()
-            if waitForSeries() { return true }
-            if app.buttons["Back"].firstMatch.exists { app.buttons["Back"].firstMatch.tap(); settle(1) }
+    /// Scroll Home down to the Eisner Winner row and tap its "Open Series"
+    /// button, which presents the native series page.
+    private func openSeriesFromHome() -> Bool {
+        let open = app.buttons["Open Series"].firstMatch
+        for _ in 0..<8 {
+            if open.exists && open.isHittable {
+                open.tap()
+                return waitForSeries()
+            }
+            app.swipeUp()
+            settle(1.5)
         }
         return false
     }
 
     private func waitForSeries() -> Bool {
-        let markers = ["More Actions", "View Cover Full Screen", "Details", "Start Reading", "Continue Reading"]
-        let deadline = Date().addingTimeInterval(12)
+        let deadline = Date().addingTimeInterval(15)
         repeat {
             if app.buttons["More Actions"].exists || app.buttons["View Cover Full Screen"].exists { return true }
-            for m in markers where app.staticTexts[m].exists && m != "Continue Reading" { return true }
             usleep(500_000)
         } while Date() < deadline
         return false
     }
 
-    private func waitForContent(anyOf labels: [String], timeout: TimeInterval) {
+    private func waitForAny(_ elements: [XCUIElement], timeout: TimeInterval) {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
-            for label in labels {
-                if app.staticTexts[label].exists || app.buttons[label].exists { return }
-            }
+            for e in elements where e.exists { return }
             usleep(500_000)
         } while Date() < deadline
-        print("SCREENSHOTS_NOTE: none of \(labels) appeared within \(timeout)s")
+        print("SCREENSHOTS_NOTE: expected content did not appear within \(timeout)s")
     }
 
     /// Lets network images and animations finish.
