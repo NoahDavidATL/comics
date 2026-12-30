@@ -203,3 +203,134 @@ func khByteText(_ bytes: Int64) -> String {
     }
     return "\(bytes) B"
 }
+
+// MARK: - §2 Library gaps (fmtOf / publisher rows / watched / followBook)
+
+/// home.js fmtOf(s): the A–Z format classification of a series
+/// row — 'i' issues only, 'b' books only, 'bi' both. Magazines
+/// are issues; a nil row is 'b' on the web.
+func khFmtOf(_ s: KHSeriesLite?) -> String {
+    guard let s else { return "b" }
+    if s.m { return "i" }
+    let ni = s.ni ?? 0
+    let nb = s.nb ?? (s.c - ni)
+    return ni > 0 && nb > 0 ? "bi" : (ni > 0 ? "i" : "b")
+}
+
+/// The A–Z visibility rule under the persisted format filter
+/// (kh:fmt): 'books' hides issues-only series, 'issues' hides
+/// books-only series, 'all' hides nothing.
+func khFmtVisible(_ s: KHSeriesLite, fmt: String) -> Bool {
+    let f = khFmtOf(s)
+    switch fmt {
+    case "books": return f != "i"
+    case "issues": return f != "b"
+    default: return true
+    }
+}
+
+/// One Publishers row in the web's shape: either a publisher
+/// (with its series, book/issue totals and fan covers) or, in
+/// the All/Magazines kinds, a magazine title standing alone.
+struct KHPublisherRow: Equatable {
+    var name: String
+    var seriesCount: Int
+    var books: Int
+    var issues: Int
+    var fanDirs: [String]     // up to 3 series dirs for the cover fan
+    var magDir: String? = nil // set for magazine-title rows
+    var series: [KHSeriesLite] = []
+}
+
+/// home.js libBody's Publishers section: publisher groups over
+/// the comics (books = Σ (nb ?? c − ni), issues = Σ ni), each
+/// magazine title its own row when the kind includes magazines,
+/// publishers sorted A–Z, and in All mode every row merged and
+/// sorted by name. Default kind is Comics (PUBK).
+func khPublisherRows(_ series: [KHSeriesLite],
+                     format: KHLibraryFormat) -> [KHPublisherRow] {
+    let comics = series.filter { !$0.m }
+    let mags = series.filter { $0.m }
+    var rows: [KHPublisherRow] = []
+    if format != .magazines {
+        var byPub: [String: [KHSeriesLite]] = [:]
+        for s in comics { byPub[s.p, default: []].append(s) }
+        for name in byPub.keys.sorted(by: khNatCmp) {
+            let list = byPub[name]!.sorted {
+                $0.n.localizedCaseInsensitiveCompare($1.n) == .orderedAscending
+            }
+            let books = list.reduce(0) { $0 + ($1.nb ?? ($1.c - ($1.ni ?? 0))) }
+            let issues = list.reduce(0) { $0 + ($1.ni ?? 0) }
+            rows.append(KHPublisherRow(
+                name: name, seriesCount: list.count, books: books, issues: issues,
+                fanDirs: list.prefix(3).map { $0.d }, series: list))
+        }
+    }
+    if format != .comics {
+        for s in mags.sorted(by: { khNatCmp($0.n, $1.n) }) {
+            rows.append(KHPublisherRow(
+                name: s.n, seriesCount: 1, books: 0, issues: s.c,
+                fanDirs: [s.d], magDir: s.d, series: [s]))
+        }
+    }
+    if format == .all {
+        rows.sort { khNatCmp($0.name, $1.name) }
+    }
+    return rows
+}
+
+/// The counts line of a publisher row: "N series · N books ·
+/// N issues", empty parts dropped (the web's nBooks/nIssues
+/// phrasing: "1 series" is still "series" on the web).
+func khPublisherCountsText(_ row: KHPublisherRow) -> String {
+    if row.magDir != nil {
+        return row.issues == 1 ? "1 issue" : "\(row.issues) issues"
+    }
+    var parts = ["\(row.seriesCount) series"]
+    if row.books > 0 { parts.append(row.books == 1 ? "1 book" : "\(row.books) books") }
+    if row.issues > 0 { parts.append(row.issues == 1 ? "1 issue" : "\(row.issues) issues") }
+    return parts.joined(separator: " · ")
+}
+
+// MARK: Watched entities (the wf family: creators/chars/locs/series)
+
+/// wfHas: case-insensitive membership.
+func khWfHas(_ list: [String], _ name: String) -> Bool {
+    list.contains { $0.lowercased() == name.lowercased() }
+}
+
+/// toggleWatch's list update: remove (case-insensitively) when
+/// present, else append, keeping at most the last 200 entries.
+func khWfToggled(_ list: [String], _ name: String) -> [String] {
+    if khWfHas(list, name) {
+        return list.filter { $0.lowercased() != name.lowercased() }
+    }
+    return Array((list + [name]).suffix(200))
+}
+
+/// followBook(f): the owned book of the followed series whose
+/// # number matches the follow's issue number (title first,
+/// then file name), nil when the issue is not in the library.
+/// Series resolution is HomeModel's khOwnedMarvel (the exact
+/// ownedMarvel port the drop cards use).
+func khFollowBook(follow: KHPrefFollow, series: [KHSeriesLite],
+                  books: [KHBookRow]) -> KHBookRow? {
+    guard khOwnedMarvel(series, t: follow.t, y: Int(follow.y)) != nil,
+          let n = khFollowIssueNumber(follow.no) else { return nil }
+    return books.first { b in
+        khBookIssueNumber(b.t) == n || khBookIssueNumber((b.path as NSString).lastPathComponent) == n
+    }
+}
+
+/// numOf('#12') → 12 (the first integer in the label).
+func khFollowIssueNumber(_ no: String) -> Int? {
+    guard let m = khRegexFirst(#"(\d+)"#, in: no), let v = Int(m) else { return nil }
+    return v
+}
+
+/// The # number in a book title ('# 012' tolerant), nil when
+/// the title carries none.
+func khBookIssueNumber(_ t: String) -> Int? {
+    guard let m = khRegexFirst(#"#\s*0*(\d+)\b"#, in: t), let v = Int(m) else { return nil }
+    return v
+}

@@ -52,10 +52,16 @@ struct NativeLibraryView: View {
     @ObservedObject private var router = AppRouter.shared
     @State private var tab: KHLibraryTab = .az
 
+    /// The web builds the tab strip conditionally: My List
+    /// appears only when the saved list is non-empty.
+    private var tabs: [KHLibraryTab] {
+        KHLibraryTab.allCases.filter { $0 != .myList || !store.savedList.isEmpty }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Picker("Library Section", selection: $tab) {
-                ForEach(KHLibraryTab.allCases, id: \.self) { t in
+                ForEach(tabs, id: \.self) { t in
                     Text(t.rawValue).tag(t)
                 }
             }
@@ -73,6 +79,27 @@ struct NativeLibraryView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // The web Library's footer link. The Classic
+            // Library itself stays a web surface (see the §3
+            // note in the batch report): the link hands over
+            // to this tab's web layer, whose Library page
+            // carries the same link into Classic.
+            Button {
+                router.setLibraryWebVisible(true)
+            } label: {
+                Text("Go to Classic Library")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
+        .onChange(of: store.savedList) { _, next in
+            if next.isEmpty && tab == .myList { tab = .az }
         }
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle("Library")
@@ -250,13 +277,32 @@ private struct LibraryAZView: View, KHLibraryModeHost {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @AppStorage(KHLibraryViewMode.defaultsKey) var modeRaw: String = KHLibraryViewMode.cover.rawValue
+    /// The web's persisted A–Z format filter (kh:fmt).
+    @AppStorage("kh.fmt") private var fmt = "all"
 
     var body: some View {
         if !store.coreLoaded {
             ProgressView().tint(.white.opacity(0.75))
         } else {
-            let sections = khAZSections(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) })
+            // azBody lists comics only, visible under the
+            // format filter (fmtOf classification); a letter
+            // with nothing visible simply has no section (the
+            // web greys the chip out — the native section
+            // index has no disabled state, so the letter is
+            // absent instead).
+            let sections = khAZSections(store.series
+                .filter { !$0.dup && !$0.m }
+                .map { khLiteOf($0, store: store) }
+                .filter { khFmtVisible($0, fmt: fmt) })
             VStack(spacing: 0) {
+                Picker("Format", selection: $fmt) {
+                    Text("All").tag("all")
+                    Text("Books").tag("books")
+                    Text("Issues").tag("issues")
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
                 KHLibraryModePicker(modeRaw: $modeRaw)
                 if mode == .cover {
                     KHLibraryCoverGrid(sections: sections)
@@ -379,6 +425,7 @@ private struct KHIndexedSeriesList: UIViewRepresentable {
 
 private struct LibraryPublishersView: View {
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
     @State private var format: KHLibraryFormat = .comics
 
     var body: some View {
@@ -391,21 +438,27 @@ private struct LibraryPublishersView: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
-            let groups = khPublisherGroups(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) },
-                                           format: format)
+            let rows = khPublisherRows(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) },
+                                       format: format)
             List {
-                ForEach(groups, id: \.name) { group in
-                    NavigationLink {
-                        PublisherSeriesView(group: group)
-                    } label: {
-                        HStack {
-                            Text(group.name)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                            Spacer()
-                            Text("\(group.series.count)")
-                                .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.55))
+                ForEach(rows, id: \.name) { row in
+                    if let magDir = row.magDir {
+                        // A magazine title is its own row and
+                        // opens its own series page (the web's
+                        // openMagazine).
+                        Button {
+                            if !router.presentNativeSeries(magDir) {
+                                router.openFromNativeLibrary(["kind": "series", "dir": magDir]) { _ in }
+                            }
+                        } label: {
+                            publisherRowLabel(row)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        NavigationLink {
+                            PublisherSeriesView(group: KHPublisherGroup(name: row.name, series: row.series))
+                        } label: {
+                            publisherRowLabel(row)
                         }
                     }
                 }
@@ -413,6 +466,35 @@ private struct LibraryPublishersView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         }
+    }
+
+    /// The web's prow: a 3-cover fan, the name, and the
+    /// "N series · N books · N issues" counts.
+    private func publisherRowLabel(_ row: KHPublisherRow) -> some View {
+        HStack(spacing: 12) {
+            HStack(spacing: -14) {
+                ForEach(Array(row.fanDirs.enumerated()), id: \.offset) { _, dir in
+                    KHRemoteImage(urlString: store.byDir[dir].flatMap {
+                        store.cardCoverURL(k: $0.k, v: $0.v)
+                    })
+                    .frame(width: 34, height: 51)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4)
+                        .stroke(Color.black.opacity(0.35), lineWidth: 1))
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(khPublisherCountsText(row))
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            Spacer()
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -444,37 +526,126 @@ private struct PublisherSeriesView: View, KHLibraryModeHost {
 
 private struct LibraryMyListView: View, KHLibraryModeHost {
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
     @AppStorage(KHLibraryViewMode.defaultsKey) var modeRaw: String = KHLibraryViewMode.cover.rawValue
 
+    /// The bk: entries, as full paths, in list order.
+    private var savedBooks: [String] {
+        store.savedList.filter { $0.hasPrefix("bk:") }.map { String($0.dropFirst(3)) }
+    }
+    /// The up: entries' drop issues, resolved against the
+    /// drops payload (the web's savedUps via DROPMAP).
+    private var savedUps: [(id: String, issue: KHDropIssue, fri: String)] {
+        let weeks = store.dropsLatest + store.dropsSoon
+        return store.savedList.filter { $0.hasPrefix("up:") }.compactMap { entry in
+            let id = String(entry.dropFirst(3))
+            for w in weeks {
+                if let i = w.issues.first(where: { String($0.id) == id }) {
+                    return (id: id, issue: i, fri: w.fri)
+                }
+            }
+            return nil
+        }
+    }
+
     var body: some View {
-        if store.savedDirs.isEmpty {
+        if store.savedList.isEmpty {
             ContentUnavailableView("Nothing Saved Yet",
                                    systemImage: "bookmark",
-                                   description: Text("Series you add to My List from a series page will show up here."))
+                                   description: Text("Series and books you add to My List will show up here."))
                 .foregroundStyle(.white)
         } else {
-            VStack(spacing: 0) {
-                KHLibraryModePicker(modeRaw: $modeRaw)
-                if mode == .cover {
-                    KHLibraryFlatCoverGrid(series: store.savedDirs.compactMap { dir in
-                        store.byDir[dir].map { khLiteOf($0, store: store) }
-                    })
-                } else {
-                    List {
-                        ForEach(store.savedDirs, id: \.self) { dir in
-                            if let row = store.byDir[dir] {
-                                LibrarySeriesRowView(lite: khLiteOf(row, store: store))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    if !savedBooks.isEmpty {
+                        Text("My List")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                            ForEach(savedBooks, id: \.self) { path in
+                                Button {
+                                    if !router.presentNativeIssue(path) {
+                                        router.openFromNativeLibrary(["kind": "issue", "path": path]) { _ in }
+                                    }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        KHRemoteImage(urlString: store.coverCardURL(path: path)
+                                                      ?? store.coverURL(path: path))
+                                            .frame(maxWidth: .infinity)
+                                            .aspectRatio(2 / 3, contentMode: .fit)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        Text(khBookName(path))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        store.toggleSavedBook(path: path)
+                                    } label: {
+                                        Label("Remove from My List", systemImage: "bookmark.slash")
+                                    }
+                                }
                             }
                         }
-                        .onDelete { idx in
-                            for i in idx {
-                                store.toggleSaved(dir: store.savedDirs[i])
+                        .padding(.horizontal, 16)
+                    }
+                    if !store.savedDirs.isEmpty {
+                        VStack(spacing: 0) {
+                            KHLibraryModePicker(modeRaw: $modeRaw)
+                            if mode == .cover {
+                                KHLibraryFlatCoverGrid(series: store.savedDirs.compactMap { dir in
+                                    store.byDir[dir].map { khLiteOf($0, store: store) }
+                                })
+                            } else {
+                                ForEach(store.savedDirs, id: \.self) { dir in
+                                    if let row = store.byDir[dir] {
+                                        LibrarySeriesRowView(lite: khLiteOf(row, store: store))
+                                    }
+                                }
                             }
                         }
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
+                    if !savedUps.isEmpty {
+                        Text("Coming Soon")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                        LazyVStack(spacing: 10) {
+                            ForEach(savedUps, id: \.id) { up in
+                                HStack(spacing: 12) {
+                                    KHRemoteImage(urlString: up.issue.img.isEmpty ? nil : up.issue.img)
+                                        .frame(width: 44, height: 66)
+                                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(up.issue.t + (up.issue.y.map { " (\($0))" } ?? "") + " " + up.issue.no)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(2)
+                                        Text("Available " + khFmtFri(up.fri, stripWeekday: true))
+                                            .font(.caption)
+                                            .foregroundStyle(.white.opacity(0.6))
+                                    }
+                                    Spacer()
+                                    Button {
+                                        store.toggleSavedEntry("up:" + up.id)
+                                    } label: {
+                                        Image(systemName: "bookmark.fill")
+                                            .frame(width: 40, height: 40)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .accessibilityLabel("Remove from My List")
+                                }
+                                .padding(.horizontal, 16)
+                            }
+                        }
+                    }
                 }
+                .padding(.vertical, 8)
             }
         }
     }
@@ -482,53 +653,123 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
 
 private struct LibraryFollowingView: View {
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
 
-    private func owned(_ f: KHPrefFollow) -> Bool {
-        store.series.contains { s in
-            var name = s.n.lowercased()
-            var year = ""
-            if let range = name.range(of: #"\(\d{4}[^)]*\)\s*$"#, options: .regularExpression) {
-                year = String(name[range.lowerBound...].dropFirst().prefix(4))
-                name = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-            }
-            return name == f.t.lowercased() && (f.y.isEmpty || year == f.y)
-        }
+    private var watchedCount: Int {
+        store.watchedCreators.count + store.watchedChars.count
+            + store.watchedLocs.count + store.watchedSeries.count
     }
 
     var body: some View {
-        if store.follows.isEmpty {
+        if store.follows.isEmpty && watchedCount == 0 {
             ContentUnavailableView("No Follows Yet",
                                    systemImage: "bell",
-                                   description: Text("New series you follow will show up here with their availability dates."))
+                                   description: Text("Follow upcoming issues, series, creators, characters and places, and they will show up here."))
                 .foregroundStyle(.white)
         } else {
             List {
-                ForEach(store.follows, id: \.id) { f in
-                    HStack(spacing: 12) {
-                        KHRemoteImage(urlString: f.img.isEmpty ? nil : f.img)
-                            .frame(width: 44, height: 66)
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(f.t + (f.y.isEmpty ? "" : " (\(f.y))") + (f.no.isEmpty ? "" : " " + f.no))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-                            Text(khFollowStatus(owned: owned(f), fri: f.fri, today: Date()))
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
+                // The watched entities (followedHtml's wf
+                // groups): series by dir (label = series name),
+                // creators and characters by name, locations
+                // by id (label = the location's name).
+                if watchedCount > 0 {
+                    Section {
+                        ForEach(store.watchedSeries, id: \.self) { dir in
+                            watchedRow(kind: "s", name: dir,
+                                       label: store.byDir[dir]?.n
+                                           ?? (dir as NSString).lastPathComponent)
                         }
-                        Spacer()
+                        ForEach(store.watchedCreators, id: \.self) { name in
+                            watchedRow(kind: "p", name: name, label: name)
+                        }
+                        ForEach(store.watchedChars, id: \.self) { name in
+                            watchedRow(kind: "c", name: name, label: name)
+                        }
+                        ForEach(store.watchedLocs, id: \.self) { id in
+                            watchedRow(kind: "l", name: id,
+                                       label: store.r9Locations.first { $0.id == id }?.n ?? id)
+                        }
+                    } header: {
+                        Text("Following")
+                            .foregroundStyle(.white.opacity(0.7))
                     }
                 }
-                .onDelete { idx in
-                    let next = store.follows.enumerated()
-                        .filter { !idx.contains($0.offset) }
-                        .map { $0.element }
-                    Task { await store.setFollows(next) }
+                if !store.follows.isEmpty {
+                    Section {
+                        ForEach(store.follows, id: \.id) { f in
+                            followRow(f)
+                        }
+                        .onDelete { idx in
+                            let next = store.follows.enumerated()
+                                .filter { !idx.contains($0.offset) }
+                                .map { $0.element }
+                            Task { await store.setFollows(next) }
+                        }
+                    } header: {
+                        Text("Upcoming Issues")
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .task {
+                await store.refreshFollowAvail()
+            }
+        }
+    }
+
+    private func watchedRow(kind: String, name: String, label: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "bell.fill")
+                .foregroundStyle(.white.opacity(0.7))
+            Text(label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+            Spacer()
+            Button("Unfollow") {
+                store.toggleWatch(kind: kind, name: name)
+            }
+            .font(.subheadline)
+            .buttonStyle(.bordered)
+            .tint(.white.opacity(0.25))
+            .foregroundStyle(.white)
+        }
+    }
+
+    /// followedHtml's issue row: cover, name, the availability
+    /// status ("Available now" with a Read Now action when the
+    /// issue is in the library, else the due / available
+    /// dates), and swipe-to-unfollow on the section.
+    private func followRow(_ f: KHPrefFollow) -> some View {
+        let availPath = store.followAvail[f.id]
+        return HStack(spacing: 12) {
+            KHRemoteImage(urlString: f.img.isEmpty ? nil : f.img)
+                .frame(width: 44, height: 66)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(f.t + (f.y.isEmpty ? "" : " (\(f.y))") + (f.no.isEmpty ? "" : " " + f.no))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                Text(availPath != nil ? "Available now"
+                     : khFollowStatus(owned: false, fri: f.fri, today: Date()))
+                    .font(.caption)
+                    .foregroundStyle(availPath != nil ? .green : .white.opacity(0.6))
+            }
+            Spacer()
+            if let availPath {
+                Button("Read Now") {
+                    if !router.presentNativeIssue(availPath) {
+                        router.openFromNativeLibrary(["kind": "issue", "path": availPath]) { _ in }
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(.black)
+            }
         }
     }
 }

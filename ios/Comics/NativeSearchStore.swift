@@ -149,6 +149,16 @@ final class NativeSearchStore: ObservableObject {
     /// Upcoming-release follows, from the /api/reads prefs payload
     /// (the same document the web's Following tab reads).
     @Published private(set) var follows: [KHPrefFollow] = []
+    /// The watched entities (home.js S.wf): creators/chars by
+    /// name, locations by id, series by dir — the prefs family
+    /// the follow bells write and the Following tab lists.
+    @Published private(set) var watchedCreators: [String] = []
+    @Published private(set) var watchedChars: [String] = []
+    @Published private(set) var watchedLocs: [String] = []
+    @Published private(set) var watchedSeries: [String] = []
+    /// checkFollows' result: follow id → the owned book's path
+    /// (S.avail), computed on demand by the Following tab.
+    @Published private(set) var followAvail: [String: String] = [:]
     /// Variant-cover artists (variant-artists.json): artist name ->
     /// their variant issues (library-relative path + cover image).
     private(set) var variantArtists: [String: [KHVariantIssue]] = [:]
@@ -561,6 +571,12 @@ final class NativeSearchStore: ObservableObject {
                                 img: strOrNum(f["img"]))
         }
         syncSaved(fromReads: obj)
+        // The watched-entity family (wf): GET /api/reads returns
+        // the prefs arrays at the top level.
+        watchedCreators = khJArr(obj["creators"]).compactMap { khJStr($0) }
+        watchedChars = khJArr(obj["chars"]).compactMap { khJStr($0) }
+        watchedLocs = khJArr(obj["locs"]).compactMap { khJStr($0) }
+        watchedSeries = khJArr(obj["series"]).compactMap { khJStr($0) }
         bump()
     }
 
@@ -578,6 +594,59 @@ final class NativeSearchStore: ObservableObject {
             follows = before
             bump()
         }
+    }
+
+    /// toggleWatch (kind, name): the wf toggle behind every
+    /// follow bell — kinds 'p' creators, 'c' chars, 'l' locs,
+    /// 's' series. Writes the whole family back through
+    /// persistWatch's POST /api/prefs {creators, chars, locs,
+    /// series}.
+    func toggleWatch(kind: String, name: String) {
+        switch kind {
+        case "p": watchedCreators = khWfToggled(watchedCreators, name)
+        case "c": watchedChars = khWfToggled(watchedChars, name)
+        case "l": watchedLocs = khWfToggled(watchedLocs, name)
+        case "s": watchedSeries = khWfToggled(watchedSeries, name)
+        default: return
+        }
+        bump()
+        let body: [String: Any] = ["creators": watchedCreators, "chars": watchedChars,
+                                   "locs": watchedLocs, "series": watchedSeries]
+        Task { _ = await postJSON(khSiteOrigin + "/api/prefs", body) }
+    }
+
+    func wfHas(kind: String, name: String) -> Bool {
+        switch kind {
+        case "p": return khWfHas(watchedCreators, name)
+        case "c": return khWfHas(watchedChars, name)
+        case "l": return khWfHas(watchedLocs, name)
+        case "s": return khWfHas(watchedSeries, name)
+        default: return false
+        }
+    }
+
+    /// checkFollows: resolve every followed upcoming issue to
+    /// its owned book (followBook over the series' books), the
+    /// map the Following tab's "Available now" rows read.
+    func refreshFollowAvail() async {
+        guard !follows.isEmpty else { followAvail = [:]; return }
+        let lites = series.filter { !$0.dup }.map { row in
+            KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
+                         lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni,
+                         nb: row.nb, dup: row.dup, deep: row.deep,
+                         hasCover: covers[row.k] != nil || (row.v != nil && row.v != "0"))
+        }
+        var avail: [String: String] = [:]
+        for f in follows {
+            guard let s = khOwnedMarvel(lites, t: f.t, y: Int(f.y)),
+                  let books = await loadBooks(dir: s.d),
+                  let book = khFollowBook(follow: f, series: lites, books: books) else {
+                continue
+            }
+            avail[f.id] = book.path
+        }
+        followAvail = avail
+        bump()
     }
 
     /// /api/last: { recent: [{path, title, page, pages}], last: {...} }
@@ -784,6 +853,12 @@ final class NativeSearchStore: ObservableObject {
     /// My List button, the web gallery's toggle.
     func toggleSavedBook(path: String) {
         setSavedList(khToggleSavedEntry(savedList, entry: "bk:" + path).list)
+    }
+
+    /// Toggle any raw saved entry (a series dir, "bk:<path>",
+    /// or "up:<id>") — the My List tab's remove buttons.
+    func toggleSavedEntry(_ entry: String) {
+        setSavedList(khToggleSavedEntry(savedList, entry: entry).list)
     }
 
     // MARK: Online reader data (Phase 3)

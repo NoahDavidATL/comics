@@ -15,7 +15,10 @@ final class HeroCtaTests: XCTestCase {
     func testIssLabel() {
         XCTAssertEqual(khIssLabel("/x/Series (2020) #0012.pdf"), "#12")
         XCTAssertEqual(khIssLabel("/x/Series #3.1.pdf"), "#3.1")
-        XCTAssertEqual(khIssLabel("/x/Series #1AU.pdf"), "#1AU")
+        // The web's lookahead (?![\w]) rejects a letter suffix
+        // followed by another word char: '#1AU' yields no label.
+        XCTAssertEqual(khIssLabel("/x/Series #1AU.pdf"), "")
+        XCTAssertEqual(khIssLabel("/x/Series #1A.pdf"), "#1A")
         XCTAssertEqual(khIssLabel("/x/Series Vol. 2.pdf"), "Vol. 2")
         XCTAssertEqual(khIssLabel("/x/Series Volume 03.pdf"), "Vol. 3")
         XCTAssertEqual(khIssLabel("/x/Series - Book One.pdf"), "")
