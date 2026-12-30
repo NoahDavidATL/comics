@@ -381,10 +381,13 @@ final class HomeModelTests: XCTestCase {
         XCTAssertNil(khMilestoneOf(rel: "Marvel/X-Men (2019)/X-Men (2019) #99.pdf"))
         // Annuals and specials never count.
         XCTAssertNil(khMilestoneOf(rel: "Marvel/X-Men Annual (2020)/X-Men Annual (2020) #100.pdf"))
-        // LGY: Amazing Spider-Man (1999) #50 maps to legacy 800.
-        let lgy = khMilestoneOf(rel: "Marvel/Amazing Spider-Man (1999)/Amazing Spider-Man (1999) #50.pdf")
-        XCTAssertEqual(lgy?.n, 800)
-        XCTAssertEqual(lgy?.legacy, true)
+        // LGY table matches the web's exactly (verified
+        // against home.js): ASM (1999) carries max 58 / off
+        // 441, so #50 maps to legacy 491 — not a century or
+        // 750, hence no milestone.
+        XCTAssertEqual(khLGY["Marvel/Amazing Spider-Man (1999)"]?.max, 58)
+        XCTAssertEqual(khLGY["Marvel/Amazing Spider-Man (1999)"]?.off, 441)
+        XCTAssertNil(khMilestoneOf(rel: "Marvel/Amazing Spider-Man (1999)/Amazing Spider-Man (1999) #50.pdf"))
     }
 
     func testMilestonesRowCardsDedupeByPath() {
@@ -461,12 +464,17 @@ final class HomeModelTests: XCTestCase {
     }
 
     func testVillainSpotlightNeedsFourCards() {
+        // Tested at the generator seam: inside rotatingRows
+        // the same series are legitimately claimed by earlier
+        // rows under enforceHome dedupe (the web behaves the
+        // same), so the >= 4 rule is pinned on the generator.
         let pool = (0..<4).map { series("/lib/thanos\($0)", "Thanos (201\($0))", c: 6) }
         let c = composer(series: pool)
-        let rows = c.rotatingRows()
-        XCTAssertTrue(rows.contains { $0.title == "Villain Spotlight: Thanos" })
+        let row = c.villainSpotlight()
+        XCTAssertEqual(row?.title, "Villain Spotlight: Thanos")
+        XCTAssertEqual(row?.cards.count, 4)
         let few = composer(series: Array(pool.prefix(2)))
-        XCTAssertFalse(few.rotatingRows().contains { $0.title.hasPrefix("Villain Spotlight") })
+        XCTAssertNil(few.villainSpotlight())
     }
 
     func testCXOwnedPathAndVariantList() {

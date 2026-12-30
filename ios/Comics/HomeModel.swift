@@ -1392,7 +1392,7 @@ struct KHHomeComposer {
     /// cycle pick over VILLAINS; cards are headline series
     /// (count desc), up to 3 event cards, then pitch cards,
     /// dealing only at 4+ cards total.
-    private func villainSpotlight() -> KHHomeRow? {
+    func villainSpotlight() -> KHHomeRow? {
         for v in khCyc(khVillains, key: "villain", dayNumber: edition.dayNumber, slot: edition.slot) {
             var seenDir = Set<String>()
             var head: [KHSeriesLite] = []
