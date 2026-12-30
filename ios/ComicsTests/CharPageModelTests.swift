@@ -262,4 +262,82 @@ final class CharPageModelTests: XCTestCase {
         let ev3 = event("Other", y: [2004], parts: [("Hulk #1", "c", 2004), ("Hulk #2", "c", 2004), ("Z #1", "c", 2004), ("Z #2", "c", 2004)])
         XCTAssertFalse(khEvMatchesRx(ev3, rx: "hulk"))
     }
+
+    // MARK: Item M — one-pass books map + largest-character budget
+    //
+    // Regression for the Spider-Man crash: the page model
+    // used to run khQuickBooks (a full scan of every iss
+    // key) once per series per render. The pipeline below
+    // is the model's shape for the largest character:
+    // 20,000 iss keys, ~3,700 series, 411 matched — it must
+    // complete in a small fraction of the old cost, ONCE.
+
+    func testBooksByDirMatchesScanningQuickBooks() {
+        let keys = [
+            "Marvel/Foo (2020)/Foo (2020) #2.pdf",
+            "Marvel/Foo (2020)/Foo (2020) #10.pdf",
+            "Marvel/Foo (2020)/Foo (2020) #1.pdf",
+            "Marvel/Foo (2020)/Sub/Foo (2020) #99.pdf",
+            "Marvel/Bar (2021)/Bar (2021) #1.pdf",
+            "DC/Baz (2019)/Baz (2019) #1.pdf",
+        ]
+        let map = khBooksByDir(keys)
+        let foo = lite("/Documents/Fun & Games/Comics/Marvel/Foo (2020)", c: 3, ni: 3, nb: 0)
+        XCTAssertEqual(khQuickBooks(dir: foo.d, booksByDir: map, lite: foo),
+                       khQuickBooks(dir: foo.d, issKeys: keys, lite: foo))
+        // The nested Sub/ key is NOT a Foo book in either version.
+        XCTAssertEqual(khQuickBooks(dir: foo.d, booksByDir: map, lite: foo)?.count, 3)
+        // One-shot fallback identical.
+        let one = lite("/Documents/Fun & Games/Comics/Marvel/One (2022)", c: 1, ni: 1, nb: 0,
+                       f: "/Documents/Fun & Games/Comics/Marvel/One (2022)/One (2022) #1.pdf")
+        XCTAssertEqual(khQuickBooks(dir: one.d, booksByDir: map, lite: one),
+                       khQuickBooks(dir: one.d, issKeys: keys, lite: one))
+        // Unknown dir, multi-issue lite: nil in both.
+        let none = lite("/Documents/Fun & Games/Comics/Marvel/None (2022)", c: 5, ni: 5, nb: 0)
+        XCTAssertNil(khQuickBooks(dir: none.d, booksByDir: map, lite: none))
+        XCTAssertNil(khQuickBooks(dir: none.d, issKeys: keys, lite: none))
+    }
+
+    func testLargestCharacterPipelineBudget() {
+        // Fixture at production scale: 3,700 series, 20,000
+        // iss keys; the hero character matches 411 series
+        // (Spider-Man's real count).
+        var keys: [String] = []
+        var lites: [KHSeriesLite] = []
+        for s in 0..<3700 {
+            let isHeroSeries = s < 411
+            let dirName = isHeroSeries ? "Spider-Man Vol \(s) (2000)" : "Series \(s) (2000)"
+            let rel = "Marvel/\(dirName)"
+            let n = 1 + (s % 9)
+            for i in 1...n {
+                keys.append("\(rel)/\(dirName) #\(i).pdf")
+            }
+            lites.append(lite("/Documents/Fun & Games/Comics/\(rel)", c: n, ni: n, nb: 0))
+        }
+        XCTAssertGreaterThan(keys.count, 15000)
+        let t0 = Date()
+        let map = khBooksByDir(keys)
+        let matched = KHNameMatch.matchAll(rx: "spider-man",
+                                           nameByRegex: ["spider-man": "Spider-Man"],
+                                           series: lites)
+        XCTAssertEqual(matched.count, 411)
+        // Debut resolution over EVERY Marvel series (the old
+        // code's per-series full scans lived here).
+        let d = khDebutFor("Spider-Man")!
+        let cands: [(dir: String, name: String, year: Int, books: [String])] =
+            lites.map { lt in
+                (dir: lt.d, name: lt.n, year: 2000,
+                 books: khQuickBooks(dir: lt.d, booksByDir: map, lite: lt) ?? [])
+            }
+        _ = khResolveDebut(d, series: cands)
+        // Per-matched-series books for the order merge.
+        var totalBooks = 0
+        for lt in matched {
+            totalBooks += khQuickBooks(dir: lt.d, booksByDir: map, lite: lt)?.count ?? 0
+        }
+        XCTAssertGreaterThan(totalBooks, 400)
+        let elapsed = Date().timeIntervalSince(t0)
+        XCTAssertLessThan(elapsed, 3.0,
+                          "largest-character pipeline took \(elapsed)s — the quadratic scan is back")
+    }
 }

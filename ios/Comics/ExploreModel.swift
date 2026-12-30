@@ -1545,3 +1545,45 @@ func khYearText(_ year: Int) -> String {
 func khDebutLabel(title: String, year: Int) -> String {
     year > 0 ? "\(title) (\(khYearText(year)))" : title
 }
+
+// MARK: - Item M: one-pass books-by-dir (the crash fix)
+//
+// khQuickBooks(dir:issKeys:lite:) filters the WHOLE iss
+// key list for every series it is asked about — O(series ×
+// keys). The character page asked it for every Marvel
+// series (debut resolution) plus every matched series, on
+// every body render: ~74M string operations per pass for
+// Spider-Man, re-run on every store publish — the main
+// thread never yielded and the watchdog killed the app.
+// Grouping the keys by their parent dir ONCE makes every
+// later lookup O(1).
+
+/// Group relative iss keys by their immediate parent dir,
+/// each group sorted exactly as khQuickBooks sorts.
+func khBooksByDir(_ issKeys: [String]) -> [String: [String]] {
+    var map: [String: [String]] = [:]
+    for k in issKeys {
+        guard let slash = k.lastIndex(of: "/") else { continue }
+        map[String(k[..<slash]), default: []].append(k)
+    }
+    for (d, v) in map { map[d] = v.sorted(by: khNatCmp) }
+    return map
+}
+
+/// khQuickBooks over a precomputed khBooksByDir map —
+/// identical results to the scanning version (same filter,
+/// same sort, same one-shot fallback).
+func khQuickBooks(dir: String, booksByDir: [String: [String]],
+                  lite: KHSeriesLite?) -> [String]? {
+    let rel = dir.hasPrefix(khComicsRoot)
+        ? String(dir.dropFirst(khComicsRoot.count)) : dir
+    if let files = booksByDir[rel], !files.isEmpty {
+        return khSortSeriesBooks(files.map {
+            dir + "/" + ($0 as NSString).lastPathComponent
+        })
+    }
+    if let lite, lite.c == 1, let f = lite.f {
+        return [f]
+    }
+    return nil
+}

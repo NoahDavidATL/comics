@@ -75,12 +75,105 @@ final class KHImageLoader {
     static let shared = KHImageLoader()
     private let cache = NSCache<NSString, UIImage>()
 
+    // Item N.3: a DISK tier under the memory cache. Noah
+    // asked for the hero art + logo to ride inside the
+    // edition JSON; measured, the two heroes' art+logos
+    // total 1,274,578 B (FF Incursions art alone is
+    // 687,458 B) — base64 would take the 73,963 B edition
+    // to ~1.77 MB, bigger than the discover payload the
+    // edition exists to avoid. The equivalent outcome —
+    // hero paints complete with no network — comes from
+    // persisting the images: the hero URLs are immutable
+    // (versioned /api/hero?v=), so a disk copy never goes
+    // stale. First-ever launch fetches them once; every
+    // later launch paints from disk. Cap ~150 MB, oldest
+    // evicted first.
+    private static let diskDir: URL? = {
+        guard let base = FileManager.default.urls(
+            for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let dir = base.appendingPathComponent("KHImageCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+    private let diskQueue = DispatchQueue(label: "kh.image.disk", qos: .userInitiated)
+
+    private static func diskFile(_ urlString: String) -> URL? {
+        guard let dir = diskDir else { return nil }
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in urlString.utf8 {
+            h = (h ^ UInt64(b)) &* 0x100000001b3
+        }
+        return dir.appendingPathComponent(String(format: "%016llx.img", h))
+    }
+
+    private func diskRead(_ urlString: String, key: NSString,
+                          completion: @escaping (UIImage?) -> Void) {
+        guard let file = Self.diskFile(urlString) else { completion(nil); return }
+        diskQueue.async { [weak self] in
+            var img: UIImage? = nil
+            if let data = try? Data(contentsOf: file), let ui = UIImage(data: data) {
+                img = ui
+                self?.cache.setObject(ui, forKey: key)
+                // Touch for LRU freshness.
+                try? FileManager.default.setAttributes(
+                    [.modificationDate: Date()], ofItemAtPath: file.path)
+            }
+            DispatchQueue.main.async { completion(img) }
+        }
+    }
+
+    private func diskWrite(_ urlString: String, data: Data) {
+        guard let file = Self.diskFile(urlString) else { return }
+        diskQueue.async {
+            try? data.write(to: file, options: .atomic)
+            Self.evictDiskIfNeeded()
+        }
+    }
+
+    private static func evictDiskIfNeeded() {
+        guard let dir = diskDir else { return }
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
+        else { return }
+        var total = 0
+        var sized: [(url: URL, size: Int, mod: Date)] = []
+        for u in items {
+            let v = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let s = v?.fileSize ?? 0
+            total += s
+            sized.append((u, s, v?.contentModificationDate ?? .distantPast))
+        }
+        let cap = 150 * 1024 * 1024
+        if total <= cap { return }
+        for entry in sized.sorted(by: { $0.mod < $1.mod }) {
+            if total <= cap { break }
+            try? fm.removeItem(at: entry.url)
+            total -= entry.size
+        }
+    }
+
     func load(_ urlString: String, completion: @escaping (UIImage?) -> Void) {
         let key = urlString as NSString
         if let hit = cache.object(forKey: key) {
             completion(hit)
             return
         }
+        if urlString.hasPrefix("http") {
+            diskRead(urlString, key: key) { [weak self] img in
+                if let img {
+                    completion(img)
+                    return
+                }
+                self?.fetchNetwork(urlString, key: key, completion: completion)
+            }
+            return
+        }
+        fetchNetwork(urlString, key: key, completion: completion)
+    }
+
+    private func fetchNetwork(_ urlString: String, key: NSString,
+                              completion: @escaping (UIImage?) -> Void) {
         // Local files (a download's Spotlight thumbnail) read
         // straight from disk — URLSession does not fetch file://.
         if urlString.hasPrefix("file://"), let url = URL(string: urlString) {
@@ -114,6 +207,9 @@ final class KHImageLoader {
             let ok = (resp as? HTTPURLResponse).map { $0.statusCode == 200 } ?? false
             if ok, let data, let ui = UIImage(data: data) {
                 self?.cache.setObject(ui, forKey: key)
+                if let urlString = req.url?.absoluteString, urlString.hasPrefix("http") {
+                    self?.diskWrite(urlString, data: data)
+                }
                 DispatchQueue.main.async { completion(ui) }
                 return
             }
@@ -143,17 +239,33 @@ struct KHRemoteImage: View {
                 Rectangle().fill(Color.secondary.opacity(0.15))
             }
         }
-        .onAppear { load() }
-        .onChange(of: urlString) { _, _ in
+        // Item J: a failed load used to be FINAL for the
+        // life of the view — during a backend overload
+        // window the hero logo (and covers) stayed blank
+        // forever, even after the backend recovered. The
+        // task retries on a slow backoff (+6s, +15s) and
+        // cancels when the view leaves the screen, so
+        // grids don't accumulate timers.
+        .task(id: urlString) {
             image = nil
-            load()
+            guard let urlString else { return }
+            let delays: [UInt64] = [0, 6_000_000_000, 15_000_000_000]
+            for d in delays {
+                if d > 0 {
+                    try? await Task.sleep(nanoseconds: d)
+                    if Task.isCancelled { return }
+                }
+                if let img = await Self.fetch(urlString) {
+                    image = img
+                    return
+                }
+            }
         }
     }
 
-    private func load() {
-        guard let urlString, image == nil else { return }
-        KHImageLoader.shared.load(urlString) { img in
-            if let img { self.image = img }
+    private static func fetch(_ urlString: String) async -> UIImage? {
+        await withCheckedContinuation { cont in
+            KHImageLoader.shared.load(urlString) { cont.resume(returning: $0) }
         }
     }
 }

@@ -1581,7 +1581,7 @@ extension KHSearchEngine {
             }
             evs.append(KHGsRow(
                 title: evName(ev),
-                sub: evYears(ev) + " \u{00B7} " + evCount(ev),
+                sub: ev.pub + " \u{00B7} " + evYears(ev) + " \u{00B7} " + evCount(ev),
                 imgPath: lead.first, eventId: ev.id,
                 tag: ev.b.first ?? "",
                 rank: min(khGsRank(evName(ev), qn), khGsRank(ev.n, qn)),

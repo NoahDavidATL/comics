@@ -61,6 +61,9 @@ struct NativeSeriesView: View {
     @State private var flowStart: Int? = nil
     @State private var dlStartedFor: String? = nil
     @State private var confirmMarkAllUnread = false
+    /// Item I: the Details panel lives in the ⋮ menu as a
+    /// sheet now, not as an inline expander in the body.
+    @State private var showDetails = false
     /// The shared format filter (kh:fmt), the Hide Read toggle
     /// (kh:hideread) and the per-series order map (kh:bord) —
     /// the same stores the web sheet reads.
@@ -133,10 +136,10 @@ struct NativeSeriesView: View {
     private var creatorNames: [String] {
         var names = Set(store.kdCreators.map { $0.name })
         for n in store.variantArtists.keys { names.insert(n) }
-        let credits: [String: KHIssueCredits] = (store.iss ?? [:]).mapValues {
-            KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
-        }
-        for n in khCreatorIndex(issues: credits, validDirs: Set(store.byDir.keys)).keys {
+        // Item M: the credit index is built ONCE per data
+        // generation in the store — this property used to
+        // rebuild it from the full iss map on every access.
+        for n in store.creatorIndex().keys {
             names.insert(n)
         }
         return Array(names)
@@ -156,7 +159,6 @@ struct NativeSeriesView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 actions
-                detailsSection
                 // Item H #10: the format filter CONTROL —
                 // its effect (the shared kh.fmt) was ported
                 // but the only way to change it was the
@@ -179,6 +181,30 @@ struct NativeSeriesView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle(series?.n ?? pitch?.name ?? "Series")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showDetails) {
+            KHSeriesDetailsSheet(
+                title: series?.n ?? pitch?.name ?? "Series",
+                hook: pitch?.hook ?? "",
+                fallbackDesc: (pitch?.hook.isEmpty ?? true)
+                    ? khSeriesDesc(iss: store.iss ?? [:], dir: dir, firstPath: series?.f) : "",
+                credits: pitch?.cr ?? "",
+                creatorNames: creatorNames,
+                publisher: series?.p,
+                publisherGroup: series.map { s in
+                    KHPublisherGroup(
+                        name: s.p,
+                        series: khPublisherRows(
+                            store.series.filter { !$0.dup }
+                                .map { khLiteOfRow($0, covers: store.covers) },
+                            format: .comics)
+                            .first { $0.name == s.p }?.series ?? [])
+                },
+                issuesText: series.map {
+                    khCountText(KHSeriesLite(d: $0.d, n: $0.n, p: $0.p, c: $0.c, k: $0.k, v: $0.v, lg: $0.lg, f: $0.f, m: $0.m, one: $0.one, ni: $0.ni, nb: $0.nb, dup: $0.dup, deep: $0.deep, hasCover: true))
+                },
+                release: khReleaseLabel(iss: store.iss ?? [:],
+                                        paths: (books ?? []).map { $0.path }))
+        }
         .confirmationDialog(
             "Mark all \((books ?? []).count) books in \(series?.n ?? pitch?.name ?? "this series") as unread?",
             isPresented: $confirmMarkAllUnread,
@@ -252,11 +278,25 @@ struct NativeSeriesView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 16) {
-                KHRemoteImage(urlString: cur.flatMap { store.coverCardURL(path: $0.p) }
-                    ?? series.map { store.heroCoverURL($0) }
-                    ?? store.cardCoverURL(k: series?.k ?? "", v: series?.v))
-                    .frame(width: 132, height: 198)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                // Item I: tapping the header cover opens
+                // the full-screen cover view (the Cover
+                // Flow, with its Save Image action row),
+                // starting at the current book.
+                Button {
+                    if let books, !books.isEmpty {
+                        let flow = khSeriesCoverFlow(books)
+                        flowStart = flow.firstIndex { $0.path == cur?.p } ?? 0
+                    }
+                } label: {
+                    KHRemoteImage(urlString: cur.flatMap { store.coverCardURL(path: $0.p) }
+                        ?? series.map { store.heroCoverURL($0) }
+                        ?? store.cardCoverURL(k: series?.k ?? "", v: series?.v))
+                        .frame(width: 132, height: 198)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .disabled(books?.isEmpty ?? true)
+                .accessibilityLabel("View Cover Full Screen")
                 VStack(alignment: .leading, spacing: 6) {
                     Text(series?.n ?? pitch?.name ?? "")
                         .font(.title3.bold())
@@ -305,7 +345,11 @@ struct NativeSeriesView: View {
                             .foregroundStyle(progress.allDone ? .green : .white.opacity(0.85))
                     }
                     if let pitch, !pitch.cr.isEmpty {
-                        Text(pitch.cr)
+                        // Item I: the credits line links its
+                        // creator names (KHCredText), like
+                        // the event page — it rendered as
+                        // plain text here.
+                        KHCredText(text: pitch.cr, names: creatorNames)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.6))
                     }
@@ -319,7 +363,11 @@ struct NativeSeriesView: View {
                         .foregroundStyle(.white)
                 }
                 if !pitch.hook.isEmpty {
-                    Text(pitch.hook)
+                    // Item I: creator names inside the
+                    // description link too (the header copy
+                    // was plain text; only the old Details
+                    // panel's copy linked).
+                    KHCredText(text: pitch.hook, names: creatorNames)
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                 }
@@ -348,13 +396,24 @@ struct NativeSeriesView: View {
                         khOpenIssue(target, router: router) { dismiss() }
                     }
                 } label: {
+                    // Item I: the white pill is drawn
+                    // EXPLICITLY, not via borderedProminent —
+                    // the bordered style paints its disabled
+                    // (pre-load) state with a translucent
+                    // background, so on first paint the label
+                    // sat on a not-yet-white pill and was
+                    // unreadable until the books landed. The
+                    // explicit capsule + label render
+                    // atomically from the first frame; only
+                    // the interaction waits for the books.
                     Text(cur.map { khCurLabel($0) } ?? "Start Reading")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
+                        .frame(minHeight: 44)
+                        .background(Color.white, in: Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.white)
-                .foregroundStyle(.black)
+                .buttonStyle(.plain)
                 .disabled(books?.isEmpty ?? true)
 
                 Button {
@@ -441,6 +500,12 @@ struct NativeSeriesView: View {
                                         : "Notify me about new issues")
                 }
                 Menu {
+                    // Item I: Details moved out of the body
+                    // into this menu — it presents the same
+                    // information as a sheet.
+                    Button {
+                        showDetails = true
+                    } label: { Label("Details", systemImage: "info.circle") }
                     Button {
                         Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: true) }
                     } label: { Label("Mark All as Read", systemImage: "checkmark.circle") }
@@ -462,60 +527,99 @@ struct NativeSeriesView: View {
         .padding(.horizontal, 16)
     }
 
-    /// The series Details panel (fillSeriesDetailsPanel):
-    /// the hook text, then Publisher / Issues / Credits rows,
-    /// plus the pitch's numbered Sources links.
-    private var detailsSection: some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 10) {
-                if let pitch, !pitch.hook.isEmpty {
-                    KHCredText(text: pitch.hook, names: creatorNames)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                if let series {
-                    detailRow("Publisher", series.p)
-                }
-                if let series {
-                    detailRow("Issues", khCountText(lite ?? KHSeriesLite(
-                        d: series.d, n: series.n, p: series.p, c: series.c, k: series.k,
-                        v: series.v, lg: series.lg, f: series.f, m: series.m, one: series.one,
-                        ni: series.ni, nb: series.nb, dup: series.dup, deep: series.deep,
-                        hasCover: true)))
-                }
-                if let pitch, !pitch.cr.isEmpty {
-                    HStack(alignment: .top, spacing: 8) {
-                        Text("Credits")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.55))
-                            .frame(width: 76, alignment: .leading)
-                        KHCredText(text: pitch.cr, names: creatorNames)
+/// Item I: the series Details sheet — the old inline
+/// Details expander's content (description, Publisher,
+/// Issues, Credits), presented from the ⋮ menu. Item I
+/// changes vs the old panel: the Publisher row LINKS to
+/// the publisher page, a Release row (month + year of the
+/// first issue) is added, and the "Sources: 1" line is
+/// GONE (Noah: it means nothing in the UI).
+struct KHSeriesDetailsSheet: View {
+    let title: String
+    let hook: String
+    let fallbackDesc: String
+    let credits: String
+    let creatorNames: [String]
+    let publisher: String?
+    let publisherGroup: KHPublisherGroup?
+    let issuesText: String?
+    /// Item N format: the release label + its start
+    /// year; the label LINKS to that year in Explore.
+    let release: (label: String, year: Int)?
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !hook.isEmpty || !fallbackDesc.isEmpty {
+                    Section {
+                        KHCredText(text: hook.isEmpty ? fallbackDesc : hook,
+                                   names: creatorNames)
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.9))
                     }
                 }
-                if let pitch, !pitch.src.isEmpty {
-                    HStack(spacing: 8) {
-                        Text("Sources:")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.7))
-                        ForEach(Array(pitch.src.enumerated()), id: \.offset) { i, u in
-                            if let url = URL(string: u) {
-                                Link("\(i + 1)", destination: url)
-                                    .font(.subheadline.weight(.semibold))
+                if let publisher {
+                    Section {
+                        if let publisherGroup {
+                            NavigationLink {
+                                PublisherSeriesView(group: publisherGroup)
+                            } label: {
+                                detailRow("Publisher", publisher)
+                            }
+                        } else {
+                            detailRow("Publisher", publisher)
+                        }
+                        if let issuesText {
+                            detailRow("Issues", issuesText)
+                        }
+                        if let release {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("Released")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.55))
+                                    .frame(width: 76, alignment: .leading)
+                                Button {
+                                    dismiss()
+                                    router.openExploreYear(release.year)
+                                } label: {
+                                    Text(release.label)
+                                        .font(.subheadline.weight(.semibold))
+                                        .underline()
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
                             }
                         }
                     }
                 }
+                if !credits.isEmpty {
+                    Section {
+                        HStack(alignment: .top, spacing: 8) {
+                            Text("Credits")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .frame(width: 76, alignment: .leading)
+                            KHCredText(text: khCreditText(credits), names: creatorNames)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.9))
+                        }
+                    }
+                }
             }
-            .padding(.top, 10)
-        } label: {
-            Text("Details")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+            .navigationTitle("Details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
-        .tint(.white.opacity(0.7))
-        .padding(.horizontal, 16)
+        .preferredColorScheme(.dark)
     }
 
     private func detailRow(_ label: String, _ value: String) -> some View {
@@ -529,6 +633,7 @@ struct NativeSeriesView: View {
                 .foregroundStyle(.white.opacity(0.9))
         }
     }
+}
 
     /// The books controls (the web sheet's .bord row + the
     /// Hide Read checkbox): order toggle with the web's state
@@ -808,11 +913,12 @@ struct NativeIssueView: View {
                     Text(state?.done == true ? "Read Again"
                          : (state?.page ?? 0) > 1 ? "Continue Reading" : "Read Issue")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)
+                        .frame(minHeight: 44)
+                        .background(Color.white, in: Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.white)
-                .foregroundStyle(.black)
+                .buttonStyle(.plain)
                 HStack(spacing: 10) {
                     Button {
                         Task { await store.setReads(paths: [book.path], read: state?.done != true) }

@@ -931,7 +931,9 @@ struct KHHomeComposer {
                 let ps = self.pitches.filter { c.ids.contains($0.id) && self.byDir[$0.dir] != nil }
                 if ps.count < 3 { return nil }
                 used.insert(c.name)
-                return KHHomeRow(title: "Creator spotlight: " + c.name,
+                return KHHomeRow(title: khSpotlightTitle(
+                                    name: c.name,
+                                    credit: khCreatorLookup(self.creatorIndex, c.name)),
                                  subtitle: "\(ps.count) series in your library",
                                  cards: ps.compactMap { self.pitchCard($0) },
                                  pitchIds: ps.map { $0.id })
@@ -1301,7 +1303,9 @@ struct KHHomeComposer {
             if rows.count >= Self.homeCap { break }
             rows.append(contentsOf: g())
         }
-        return enforceHome(rows)
+        // Item K: the wide-row spacing rule runs over the
+        // dealt rotation before enforceHome's dedupe/cap.
+        return enforceHome(khSpaceWideRows(rows))
     }
 
     /// seasonalRows(r): the in-month seasonal rows, in SEASONAL
@@ -3290,6 +3294,16 @@ func khHeroMeta(_ p: KHPitch, series: KHSeriesLite?) -> String {
     if let r = meta.range(of: "·") {
         meta = String(meta[r.upperBound...]).trimmingCharacters(in: .whitespaces)
     }
+    // Item N (owner-directed divergence from web): the
+    // hero tag line never carries the "New Series"
+    // marker — Noah: "I don't think I need to say new
+    // series if it's a Marvel one-shot." Web still shows
+    // it in the kicker-derived meta; native strips the
+    // segment here so both hero paths lose it.
+    meta = meta.split(separator: "\u{00B7}")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { $0.caseInsensitiveCompare("New Series") != .orderedSame }
+        .joined(separator: " \u{00B7} ")
     if !p.ev, let s = series {
         let cnt = khHeroCounts(s)
         if !cnt.isEmpty {
@@ -3464,4 +3478,113 @@ func khParseHomeEdition(_ obj: [String: Any]) -> KHHomeEdition? {
                          rows: rows,
                          pitches: pitches,
                          picksAlt: khJArr(obj["picksAlt"]).map { khJArr($0).map(khEditionCardFromJSON) })
+}
+
+/// Item J: the hero text reserve — how much of the hero's
+/// width the text block must keep clear on the right. The
+/// web's hero does it with CSS: at ≥700px wide the hero
+/// body stops at 58% of the hero (right: 42%), so text
+/// never runs under the Duo's floating sidebar rail; on
+/// compact widths native keeps the item-32 rail reserve
+/// (44pt) the row headers use.
+func khHeroTextReserve(width: Double) -> Double {
+    width >= 700 ? width * 0.42 : 44
+}
+
+// MARK: - Item K: wide-row spacing (Noah's Home rhythm rule)
+//
+// Wide-card sections (rows rendered as wide pitch cards:
+// Three Picks, New Series, the pitch rows, the creator
+// spotlights) must never stack — any two are separated
+// by at least TWO slider (cover-row) sections. The pass
+// pulls later slider rows forward to fill a gap; when
+// no sliders remain it leaves the order standing (rows
+// are never invented or dropped here).
+
+/// A row renders wide exactly when the view renders it
+/// as wide pitch cards (NativeHomeView's rule).
+func khIsWideRow(_ row: KHHomeRow) -> Bool {
+    !row.pitchIds.isEmpty && row.pitchIds.count == row.cards.count
+}
+
+func khSpaceWideRows(_ rows: [KHHomeRow]) -> [KHHomeRow] {
+    var out: [KHHomeRow] = []
+    var rest = rows
+    var since = 2
+    while !rest.isEmpty {
+        let u = rest[0]
+        if khIsWideRow(u) && since < 2 {
+            if let j = rest.indices.dropFirst().first(where: { !khIsWideRow(rest[$0]) }) {
+                out.append(rest.remove(at: j))
+                since += 1
+                continue
+            }
+        }
+        out.append(rest.removeFirst())
+        since = khIsWideRow(u) ? 0 : since + 1
+    }
+    return out
+}
+
+/// The rendered Home feed's movable elements (the
+/// rotation block): rows, the Three Picks splice, the
+/// drops splice, the second hero. The spacing pass runs
+/// over these so the Three Picks (wide) can't stack
+/// against a wide rotation row either.
+enum KHFeedItem: Equatable {
+    case row(KHHomeRow)
+    case three
+    case drops([KHHomeRow])
+    case hero2
+
+    var isWide: Bool {
+        switch self {
+        case .three: return true
+        case .row(let r): return khIsWideRow(r)
+        case .drops, .hero2: return false
+        }
+    }
+    var isSlider: Bool {
+        switch self {
+        case .row(let r): return !khIsWideRow(r)
+        case .drops: return true
+        case .three, .hero2: return false
+        }
+    }
+}
+
+func khSpaceFeed(_ feed: [KHFeedItem]) -> [KHFeedItem] {
+    var out: [KHFeedItem] = []
+    var rest = feed
+    var since = 2
+    while !rest.isEmpty {
+        let u = rest[0]
+        if u.isWide && since < 2 {
+            if let j = rest.indices.dropFirst().first(where: { rest[$0].isSlider }) {
+                out.append(rest.remove(at: j))
+                since += 1
+                continue
+            }
+        }
+        out.append(rest.removeFirst())
+        since = u.isWide ? 0 : (u.isSlider ? since + 1 : since)
+    }
+    return out
+}
+
+/// Item K: a spotlight's title carries the person's
+/// ACTUAL role, title case. Cover-only record -> Cover
+/// Artist; more writer dirs than artist dirs -> Writer;
+/// more artist dirs -> Artist; a genuinely mixed record
+/// (or no record) -> Creator.
+func khSpotlightTitle(name: String, credit: KHCreatorCredit?) -> String {
+    if let credit {
+        let w = credit.writerDirs.count, a = credit.artistDirs.count
+        if !credit.coverPaths.isEmpty && w == 0 && a == 0 {
+            return "Cover Artist Spotlight: " + name
+        }
+        if w > a { return "Writer Spotlight: " + name }
+        if a > w { return "Artist Spotlight: " + name }
+    }
+    return "Creator Spotlight: " + name
 }

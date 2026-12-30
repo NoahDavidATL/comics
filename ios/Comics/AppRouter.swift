@@ -279,6 +279,16 @@ final class AppRouter: ObservableObject {
         selectedTab = tab
     }
 
+    /// Item N: the "Released: Dec 2026" label links to
+    /// that year in Explore → Years. Uses the same
+    /// kh.gsYear hand-off the global search uses, plus a
+    /// kh.gsTab request the Explore root consumes.
+    func openExploreYear(_ year: Int) {
+        UserDefaults.standard.set(year, forKey: "kh.gsYear")
+        UserDefaults.standard.set("Years", forKey: "kh.gsTab")
+        selectTab(.explore)
+    }
+
     /// Select the route's tab and deliver the route to its web view,
     /// queueing it if that tab has not been created yet. Push taps go to
     /// the Home tab, where the pages they point at have always opened.

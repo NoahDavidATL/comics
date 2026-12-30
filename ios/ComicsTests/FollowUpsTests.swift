@@ -424,3 +424,133 @@ final class SmartSelectTests: XCTestCase {
         XCTAssertEqual(khSmartSelectWants(ctx: c, prefs: off, room: 3), [])
     }
 }
+
+// MARK: - Item I/N: release label + credit format
+
+final class ReleaseMonthTests: XCTestCase {
+    private func iss(_ pairs: [(String, String)]) -> [String: KHIssueMeta] {
+        Dictionary(uniqueKeysWithValues: pairs.map { ($0.0, KHIssueMeta(date: $0.1)) })
+    }
+    private let root = "/Documents/Fun & Games/Comics/"
+
+    func testSingleBookMonthYear() {
+        let m = iss([("S/a #1.pdf", "2026-12-02")])
+        let r = khReleaseLabel(iss: m, paths: [root + "S/a #1.pdf"])
+        XCTAssertEqual(r?.label, "Dec 2026")
+        XCTAssertEqual(r?.year, 2026)
+    }
+
+    func testSingleMonthRunUsesMonth() {
+        let m = iss([("S/a #1.pdf", "2026-12-02"), ("S/a #2.pdf", "2026-12-20")])
+        let r = khReleaseLabel(iss: m, paths: [root + "S/a #1.pdf", root + "S/a #2.pdf"])
+        XCTAssertEqual(r?.label, "Dec 2026")
+    }
+
+    func testCrossYearRunUsesSpan() {
+        let m = iss([("S/a #1.pdf", "2025-11-02"), ("S/a #2.pdf", "2026-02-20")])
+        let r = khReleaseLabel(iss: m, paths: [root + "S/a #1.pdf", root + "S/a #2.pdf"])
+        XCTAssertEqual(r?.label, "2025-26")
+        XCTAssertEqual(r?.year, 2025)
+    }
+
+    func testSameYearRunUsesYear() {
+        let m = iss([("S/a #1.pdf", "2026-01-02"), ("S/a #2.pdf", "2026-09-20")])
+        let r = khReleaseLabel(iss: m, paths: [root + "S/a #1.pdf", root + "S/a #2.pdf"])
+        XCTAssertEqual(r?.label, "2026")
+    }
+
+    func testNoDatesIsNil() {
+        XCTAssertNil(khReleaseLabel(iss: [:], paths: ["/x/a #1.pdf"]))
+    }
+
+    func testCreditTextLabeledForm() {
+        XCTAssertEqual(
+            khCreditText("Written by Ethan S. Parker and Griffin Sheridan, drawn by Paco Medina."),
+            "Written By: Ethan S. Parker and Griffin Sheridan. Drawn By: Paco Medina.")
+        XCTAssertEqual(
+            khCreditText("Written by Jim Krueger and Alex Ross; drawn by Doug Braithwaite."),
+            "Written By: Jim Krueger and Alex Ross. Drawn By: Doug Braithwaite.")
+        XCTAssertEqual(
+            khCreditText("Written by Cody Ziglar, drawn by Federico Vicentini. Cover by Dike Ruan."),
+            "Written By: Cody Ziglar. Drawn By: Federico Vicentini. Cover By: Dike Ruan.")
+        XCTAssertEqual(khCreditText("Cover by Francisco Herrera."),
+                       "Cover By: Francisco Herrera.")
+        XCTAssertEqual(khCreditText(""), "")
+    }
+
+    func testHeroTextReserve() {
+        XCTAssertEqual(khHeroTextReserve(390), 44)
+        XCTAssertEqual(khHeroTextReserve(1000), 420, accuracy: 0.001)
+    }
+}
+
+extension ReleaseMonthTests {
+    func testCreditTextNoFalseMarkerInsideName() {
+        XCTAssertEqual(
+            khCreditText("Written by Stuart Moore, drawn by Jae Lee."),
+            "Written By: Stuart Moore. Drawn By: Jae Lee.")
+    }
+}
+
+// MARK: - Item K: wide-row spacing + spotlight titles
+
+final class WideSpacingTests: XCTestCase {
+    private func card(_ d: String) -> KHHomeCard {
+        KHHomeCard(seriesDir: d, title: d, subtitle: "", badge: nil,
+                   coverKey: "k", coverVersion: nil, hasLargeCover: false, done: false)
+    }
+    private func slider(_ t: String) -> KHHomeRow {
+        KHHomeRow(title: t, subtitle: "", cards: [card(t)])
+    }
+    private func wide(_ t: String) -> KHHomeRow {
+        KHHomeRow(title: t, subtitle: "", cards: [card(t)], pitchIds: ["p-" + t])
+    }
+
+    func testStackedWidesGetTwoSlidersBetween() {
+        let out = khSpaceWideRows([wide("W1"), wide("W2"), slider("S1"), slider("S2"), slider("S3")])
+        XCTAssertEqual(out.map { $0.title }, ["W1", "S1", "S2", "W2", "S3"])
+    }
+
+    func testAlreadySpacedOrderUnchanged() {
+        let input = [wide("W1"), slider("S1"), slider("S2"), wide("W2")]
+        XCTAssertEqual(khSpaceWideRows(input).map { $0.title }, ["W1", "S1", "S2", "W2"])
+    }
+
+    func testNoSlidersAvailableLeavesOrder() {
+        let input = [wide("W1"), wide("W2")]
+        XCTAssertEqual(khSpaceWideRows(input).map { $0.title }, ["W1", "W2"])
+    }
+
+    func testFeedThreeDoesNotStackOnWide() {
+        let feed: [KHFeedItem] = [.row(wide("W1")), .three, .row(slider("S1")), .row(slider("S2")), .row(slider("S3"))]
+        let out = khSpaceFeed(feed)
+        // S1 and S2 are pulled between W1 and Three.
+        XCTAssertEqual(out.count, 5)
+        XCTAssertEqual(out[0], .row(wide("W1")))
+        XCTAssertEqual(out[3], .three)
+    }
+
+    func testSpotlightTitles() {
+        var writer = KHCreatorCredit()
+        writer.writerDirs = ["/a", "/b", "/c"]
+        writer.artistDirs = ["/a"]
+        XCTAssertEqual(khSpotlightTitle(name: "Al Ewing", credit: writer),
+                       "Writer Spotlight: Al Ewing")
+        var artist = KHCreatorCredit()
+        artist.artistDirs = ["/a", "/b"]
+        artist.writerDirs = ["/a"]
+        XCTAssertEqual(khSpotlightTitle(name: "Paco Medina", credit: artist),
+                       "Artist Spotlight: Paco Medina")
+        var coverOnly = KHCreatorCredit()
+        coverOnly.coverPaths = ["/a/1.pdf", "/a/2.pdf"]
+        XCTAssertEqual(khSpotlightTitle(name: "Alex Ross", credit: coverOnly),
+                       "Cover Artist Spotlight: Alex Ross")
+        var mixed = KHCreatorCredit()
+        mixed.writerDirs = ["/a", "/b"]
+        mixed.artistDirs = ["/c", "/d"]
+        XCTAssertEqual(khSpotlightTitle(name: "Jack Kirby", credit: mixed),
+                       "Creator Spotlight: Jack Kirby")
+        XCTAssertEqual(khSpotlightTitle(name: "Unknown", credit: nil),
+                       "Creator Spotlight: Unknown")
+    }
+}

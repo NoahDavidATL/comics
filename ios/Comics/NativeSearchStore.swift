@@ -295,6 +295,27 @@ final class NativeSearchStore: ObservableObject {
         Task { await loadAll() }
     }
 
+    // Item M: the issue-credit index (khCreatorIndex over
+    // the full 20k-entry iss map) was being REBUILT on every
+    // access of the series page's creatorNames — the same
+    // block-on-render disease as the character page crash.
+    // Build it once per data generation and share it.
+    private var creatorIndexCache: [String: KHCreatorCredit]? = nil
+    private var creatorIndexGen = -1
+    func creatorIndex() -> [String: KHCreatorCredit] {
+        if let c = creatorIndexCache, creatorIndexGen == generation {
+            return c
+        }
+        let credits: [String: KHIssueCredits] = (iss ?? [:]).mapValues {
+            KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+        }
+        let idx = khCreatorIndex(issues: credits,
+                                 validDirs: Set(byDir.keys))
+        creatorIndexCache = idx
+        creatorIndexGen = generation
+        return idx
+    }
+
     private func loadRecentsFromDefaults() {
         recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
     }

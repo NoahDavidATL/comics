@@ -645,3 +645,96 @@ func khSeriesDesc(iss: [String: KHIssueMeta], dir: String, firstPath: String?) -
     if let pbest { return iss[pbest]?.blurb ?? "" }
     return ""
 }
+
+/// Item N (format, Noah's exact spec): the shared
+/// release label. One book (or a single-month run):
+/// "Dec 2026". A run across years: "2025-26". A run
+/// inside one year: "2026". Returns the start year too —
+/// the label links to that year in Explore Years.
+/// Ongoing series: the span runs to the latest ISSUE's
+/// year (there is no "present" marker in Noah's format —
+/// flagged in the batch report).
+func khReleaseLabel(iss: [String: KHIssueMeta],
+                    paths: [String]) -> (label: String, year: Int)? {
+    var dates: [String] = []
+    for p in paths {
+        let rel = p.hasPrefix(khComicsRoot)
+            ? String(p.dropFirst(khComicsRoot.count)) : p
+        if let d = iss[rel]?.date, d.count >= 7 { dates.append(d) }
+    }
+    guard let first = dates.min(), let last = dates.max(),
+          let fy = Int(first.prefix(4)), let ly = Int(last.prefix(4))
+    else { return nil }
+    if String(first.prefix(7)) == String(last.prefix(7)) {
+        return (khFmtMonthShort(first), fy)
+    }
+    if fy == ly { return ("\(fy)", fy) }
+    return ("\(fy)-\(String(format: "%02d", ly % 100))", fy)
+}
+
+/// "Dec 2026" from a yyyy-MM-dd date (khFmtMonth with the
+/// abbreviated month Noah's label format uses).
+func khFmtMonthShort(_ iso: String) -> String {
+    let fmt = DateFormatter()
+    fmt.locale = Locale(identifier: "en_US_POSIX")
+    fmt.dateFormat = "yyyy-MM-dd"
+    fmt.timeZone = TimeZone(secondsFromGMT: 0)
+    guard let d = fmt.date(from: String(iso.prefix(10))) else { return iso }
+    let out = DateFormatter()
+    out.locale = Locale(identifier: "en_US")
+    out.dateFormat = "MMM yyyy"
+    out.timeZone = TimeZone(secondsFromGMT: 0)
+    return out.string(from: d)
+}
+
+/// Item N (format, Noah's exact spec): pitch credits in
+/// labeled form — "Written By: A and B. Drawn By: C." —
+/// replacing the flowing sentence ("Written by A and B,
+/// drawn by C."). Segments keep their names verbatim so
+/// KHCredText still links them. Unrecognized shapes pass
+/// through unchanged rather than being mangled.
+func khCreditText(_ cr: String) -> String {
+    let trimmed = cr.trimmingCharacters(in: .whitespaces)
+    if trimmed.isEmpty { return "" }
+    let markers: [(pattern: String, label: String)] = [
+        ("written by", "Written By"), ("writer", "Written By"),
+        ("drawn by", "Drawn By"), ("art by", "Drawn By"),
+        ("artist", "Drawn By"),
+        ("cover by", "Cover By"), ("cover:", "Cover By"),
+        ("created by", "Created By"),
+    ]
+    let low = trimmed.lowercased()
+    let lowChars = Array(low)
+    var hits: [(start: Int, len: Int, label: String)] = []
+    for m in markers {
+        var from = low.startIndex
+        while let r = low.range(of: m.pattern, range: from..<low.endIndex) {
+            let start = low.distance(from: low.startIndex, to: r.lowerBound)
+            // Word boundary before the marker, so "art by"
+            // does not match inside "Stuart by".
+            if start == 0 || !lowChars[start - 1].isLetter {
+                hits.append((start, m.pattern.count, m.label))
+            }
+            from = r.upperBound
+        }
+    }
+    hits.sort { $0.start < $1.start }
+    var clean: [(start: Int, len: Int, label: String)] = []
+    for h in hits {
+        if let last = clean.last, h.start < last.start + last.len { continue }
+        clean.append(h)
+    }
+    if clean.isEmpty { return trimmed }
+    var out: [String] = []
+    for (i, h) in clean.enumerated() {
+        let from = trimmed.index(trimmed.startIndex, offsetBy: h.start + h.len)
+        let to = i + 1 < clean.count
+            ? trimmed.index(trimmed.startIndex, offsetBy: clean[i + 1].start)
+            : trimmed.endIndex
+        let names = String(trimmed[from..<to])
+            .trimmingCharacters(in: CharacterSet(charactersIn: " \t,;."))
+        if !names.isEmpty { out.append("\(h.label): \(names)") }
+    }
+    if out.isEmpty { return trimmed }
+    return out.joined(separator: ". ") + "."
+}

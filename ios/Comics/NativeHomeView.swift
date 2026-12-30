@@ -80,6 +80,10 @@ struct KHHomeSnapshot {
     var eisnerSeries: KHSeriesLite?
     var spotlightRows: [KHHomeRow]
     var themeRows: [KHHomeRow]
+    /// Item K: the rotation block as a rendered feed
+    /// (rows + Three Picks + drops + hero2 splices),
+    /// already run through the wide-row spacing pass.
+    var feed: [KHFeedItem] = []
 }
 
 struct NativeHomeView: View {
@@ -284,35 +288,28 @@ struct NativeHomeView: View {
                     seriesRow(milestones, snapshot: snap)
                 }
 
-                // The rotation, with the web's splices: Three
-                // Picks after the 1st row, the drops rows after
-                // the 2nd, the second showcase after the 3rd.
-                ForEach(Array(snap.rows.prefix(4).enumerated()), id: \.offset) { idx, row in
-                    seriesRow(row, snapshot: snap)
-                    if idx == 0, !snap.three.isEmpty {
+                // The rotation block, rendered from the
+                // snapshot's feed (Item K): the web's
+                // splices (Three Picks after the 1st row,
+                // drops after the 2nd, hero2 after the
+                // 3rd) with the wide-row spacing pass
+                // already applied at assembly.
+                ForEach(Array(snap.feed.enumerated()), id: \.offset) { _, item in
+                    switch item {
+                    case .row(let row):
+                        seriesRow(row, snapshot: snap)
+                    case .three:
                         threeRow(snap)
-                    }
-                    if idx == 1 {
-                        ForEach(Array(snap.dropsRows.enumerated()), id: \.offset) { _, drow in
+                    case .drops(let drows):
+                        ForEach(Array(drows.enumerated()), id: \.offset) { _, drow in
                             seriesRow(drow, snapshot: snap)
                         }
+                    case .hero2:
+                        if let hero2 = snap.hero2 {
+                            HeroCardView(pitch: hero2, snapshot: snap)
+                                .padding(.horizontal, 12)
+                        }
                     }
-                    if idx == 2, let hero2 = snap.hero2 {
-                        HeroCardView(pitch: hero2, snapshot: snap)
-                            .padding(.horizontal, 12)
-                    }
-                }
-                if snap.rows.isEmpty, !snap.three.isEmpty {
-                    threeRow(snap)
-                }
-                if snap.rows.count == 1 {
-                    ForEach(Array(snap.dropsRows.enumerated()), id: \.offset) { _, drow in
-                        seriesRow(drow, snapshot: snap)
-                    }
-                }
-                if snap.rows.count < 3, let hero2 = snap.hero2 {
-                    HeroCardView(pitch: hero2, snapshot: snap)
-                        .padding(.horizontal, 12)
                 }
 
                 // The More tail, in the web's setupMore order:
@@ -741,7 +738,7 @@ struct NativeHomeView: View {
             ratings: engine, edition: edition, heroDir: hero?.dir, nameByRegex: nbr,
             iss: credits, eisner: store.r9Eisner, r9CharNames: store.r9CharNames,
             charIntros: store.charIntros,
-            creatorIndex: khCreatorIndex(issues: credits, validDirs: Set(byDir.keys)),
+            creatorIndex: store.creatorIndex(),
             issuePaths: issuePaths, coverPaths: coverPaths,
             yrs: store.yrs ?? [:], events: store.events,
             eventOwned: eventOwned, locations: store.r9Locations)
@@ -891,6 +888,32 @@ struct NativeHomeView: View {
         themeRows = themeIds.compactMap { keptById[$0] }
 
         let downloads = OfflineComicStore.shared.entries().sorted { $0.savedAt > $1.savedAt }
+        // Item K: assemble the rotation block in the
+        // view's render order (Three Picks after the 1st
+        // row, drops after the 2nd, hero2 after the 3rd,
+        // with the short-list fallbacks), then run the
+        // wide-row spacing pass over it.
+        var feed: [KHFeedItem] = []
+        if rows.isEmpty {
+            if !three.isEmpty { feed.append(.three) }
+            if !dropsRows.isEmpty { feed.append(.drops(dropsRows)) }
+            if hero2 != nil { feed.append(.hero2) }
+        } else {
+            var sawDrops = false, sawHero2 = false
+            for (i, r) in rows.prefix(4).enumerated() {
+                feed.append(.row(r))
+                if i == 0, !three.isEmpty { feed.append(.three) }
+                if i == 1, !dropsRows.isEmpty {
+                    feed.append(.drops(dropsRows)); sawDrops = true
+                }
+                if i == 2, hero2 != nil {
+                    feed.append(.hero2); sawHero2 = true
+                }
+            }
+            if !sawDrops, !dropsRows.isEmpty { feed.append(.drops(dropsRows)) }
+            if !sawHero2, hero2 != nil { feed.append(.hero2) }
+        }
+        feed = khSpaceFeed(feed)
         return KHHomeSnapshot(
             edition: edition, hero: hero, hero2: hero2, three: three, threeN: threeN,
             continueItems: KHContinue.items(recent: store.lastItems, last: store.lastSingle),
@@ -925,7 +948,8 @@ struct NativeHomeView: View {
             dropsRows: dropsRows,
             followedRow: followedRow,
             eisnerEntry: eisnerEntry, eisnerSeries: eisnerSeries,
-            spotlightRows: spotlightRows, themeRows: themeRows)
+            spotlightRows: spotlightRows, themeRows: themeRows,
+            feed: feed)
     }
 
     private func rerollThree() {
@@ -1061,6 +1085,7 @@ struct HeroCardView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @State private var expanded = false
+    @State private var hookExpanded = false
     @State private var downloadStarted = false
     @State private var releasedText = ""
     @State private var pagesText = ""
@@ -1108,6 +1133,23 @@ struct HeroCardView: View {
 
     private var isCustom: Bool { khHeroCustomIds.contains(pitch.id) }
 
+    /// Names for credit linking (KD creators + the
+    /// store's cached credit index).
+    private var heroCreatorNames: [String] {
+        var names = Set(store.kdCreators.map { $0.name })
+        for n in store.creatorIndex().keys { names.insert(n) }
+        return Array(names)
+    }
+
+    /// Item N: the hero's release label (shared
+    /// formatter): the series' books, or the event's
+    /// parts for an event hero.
+    private var heroRelease: (label: String, year: Int)? {
+        let paths = pitch.ev ? pitch.evparts.map(khFullPath)
+            : (books ?? [pitch.path])
+        return khReleaseLabel(iss: store.iss ?? [:], paths: paths)
+    }
+
     private var artURL: String? {
         if isCustom {
             return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=art&v=21"
@@ -1143,6 +1185,7 @@ struct HeroCardView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+        GeometryReader { geo in
         ZStack(alignment: .bottomLeading) {
             if isCustom {
                 KHRemoteImage(urlString: artURL)
@@ -1201,6 +1244,12 @@ struct HeroCardView: View {
                     Text(pill)
                         .textCase(.uppercase)
                         .font(.caption2.weight(.bold))
+                        // Item N: the pill is ONE line,
+                        // always — sized to its text, never
+                        // wrapping (it wrapped to two lines
+                        // in the loading state).
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Color.white.opacity(0.2), in: Capsule())
@@ -1229,10 +1278,19 @@ struct HeroCardView: View {
                         .foregroundStyle(.white)
                 }
                 if !pitch.hook.isEmpty {
+                    // Item N: tapping the description
+                    // expands the full text IN PLACE (tap
+                    // again collapses) — it does not open
+                    // the series page (the hero's own tap
+                    // target is the art, not this text).
                     Text(pitch.hook)
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(3)
+                        .lineLimit(hookExpanded ? nil : 3)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation { hookExpanded.toggle() }
+                        }
                 }
                 HStack(spacing: 10) {
                     Button {
@@ -1332,18 +1390,35 @@ struct HeroCardView: View {
                 // Item H #12: the web's credit line sits
                 // BELOW the buttons row (heroHtml order:
                 // buttons, then the credit), not above it.
+                // Item N format: labeled credits ("Written
+                // By: \u{2026}. Drawn By: \u{2026}.") with linked
+                // names, then the Released label linking to
+                // its year in Explore.
                 if !pitch.cr.isEmpty {
-                    Text(pitch.cr)
+                    KHCredText(text: khCreditText(pitch.cr), names: heroCreatorNames)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
-                        .lineLimit(2)
+                }
+                if let rel = heroRelease {
+                    Button {
+                        router.openExploreYear(rel.year)
+                    } label: {
+                        Text("Released: \(rel.label)")
+                            .font(.caption.weight(.semibold))
+                            .underline()
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
                 }
             }
             .padding(16)
-            // Item 32 (Noah, Dec 30): reserve the right rail —
-            // text never runs under the floating tab rail;
+            // Item 32 + Item J (Noah, Dec 30): reserve the
+            // right rail — hero text wraps within the
+            // content area EXCLUDING the rail zone, like
+            // the web's hero body (right: 42% at ≥700px);
             // only the background art bleeds full width.
-            .padding(.trailing, 44)
+            .padding(.trailing, khHeroTextReserve(geo.size.width))
+        }
         }
         .frame(height: 470)
         .contentShape(RoundedRectangle(cornerRadius: 20))
@@ -1927,6 +2002,7 @@ struct EditionHeroView: View {
     let logo: String?
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+    @State private var hookExpanded = false
 
     private var artURL: String? {
         if let u = khEditionAbsURL(art) { return u }
@@ -1944,8 +2020,20 @@ struct EditionHeroView: View {
     }
     private var isSaved: Bool { store.savedDirs.contains(pitch.dir) }
 
+    private var heroCreatorNames: [String] {
+        var names = Set(store.kdCreators.map { $0.name })
+        for n in store.creatorIndex().keys { names.insert(n) }
+        return Array(names)
+    }
+
+    private var heroRelease: (label: String, year: Int)? {
+        let paths = pitch.ev ? pitch.evparts.map(khFullPath) : [pitch.path]
+        return khReleaseLabel(iss: store.iss ?? [:], paths: paths)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
+            GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
                 KHRemoteImage(urlString: artURL)
                     .frame(maxWidth: .infinity)
@@ -1964,6 +2052,9 @@ struct EditionHeroView: View {
                                             seriesFile: nil, eventNames: []))
                             .textCase(.uppercase)
                             .font(.caption2.weight(.bold))
+                            // Item N: one line, always.
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(Color.white.opacity(0.2), in: Capsule())
@@ -1983,16 +2074,15 @@ struct EditionHeroView: View {
                             .foregroundStyle(.white)
                     }
                     if !pitch.hook.isEmpty {
+                        // Item N: tap expands in place.
                         Text(pitch.hook)
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(3)
-                    }
-                    if !pitch.cr.isEmpty {
-                        Text(pitch.cr)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.65))
-                            .lineLimit(2)
+                            .lineLimit(hookExpanded ? nil : 3)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation { hookExpanded.toggle() }
+                            }
                     }
                     HStack(spacing: 10) {
                         Button {
@@ -2021,9 +2111,38 @@ struct EditionHeroView: View {
                         .foregroundStyle(.white)
                         .accessibilityLabel(isSaved ? "On My List" : "Add to My List")
                     }
+                    // Item N: credits BELOW the buttons
+                    // (web heroHtml order), in the labeled
+                    // format with linked names, plus the
+                    // Released label linking to Explore
+                    // Years. (This hero previously showed
+                    // the raw credit sentence ABOVE the
+                    // buttons.)
+                    if !pitch.cr.isEmpty {
+                        KHCredText(text: khCreditText(pitch.cr), names: heroCreatorNames)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    if let rel = heroRelease {
+                        Button {
+                            router.openExploreYear(rel.year)
+                        } label: {
+                            Text("Released: \(rel.label)")
+                                .font(.caption.weight(.semibold))
+                                .underline()
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
+                    }
                 }
                 .padding(16)
+                // Item J: same rail reserve as the local
+                // hero — text wraps clear of the floating
+                // sidebar (the edition hero missed it).
+                .padding(.trailing, khHeroTextReserve(geo.size.width))
             }
+            }
+            .frame(height: 470)
         }
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
