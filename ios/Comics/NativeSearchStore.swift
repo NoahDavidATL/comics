@@ -11,7 +11,6 @@ import WebKit
 // years.json, r10-events.json, pitches.js (KH_DATA), r9-data.js (KH_R9).
 // Field letters match the payloads (and home.js) exactly.
 
-let khComicsRoot = "/Documents/Fun & Games/Comics/"
 let khSiteOrigin = "https://comics--noah.kody.run"
 
 /// fullPath(p): absolute paths pass through; relative ones root at the

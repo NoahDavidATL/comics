@@ -806,7 +806,7 @@ struct KHHomeComposer {
     /// art from the path's own cover, tap opens the issue.
     private func bookCard(_ path: String, badge: String? = nil, subtitle: String = "") -> KHHomeCard {
         KHHomeCard(seriesDir: (path as NSString).deletingLastPathComponent,
-                   title: khBookName(path), subtitle: subtitle, badge: badge,
+                   title: khBookTitle(path), subtitle: subtitle, badge: badge,
                    coverKey: "", coverVersion: nil, hasLargeCover: false,
                    done: reads[path]?.done == true, issuePath: path)
     }
@@ -1018,7 +1018,7 @@ struct KHHomeComposer {
         gens.append {
             var byDec: [Int: [KHSeriesLite]] = [:]
             for s in pool {
-                let y = khYearOf(s.n)
+                let y = khSeriesYear(s.n)
                 if y == 9999 { continue }
                 byDec[(y / 10) * 10, default: []].append(s)
             }
@@ -1069,7 +1069,7 @@ struct KHHomeComposer {
                 if list.count < 3 { continue }
                 let sorted = list.sorted { a, b in
                     if a.one != b.one { return a.one }
-                    return khYearOf(a.n) < khYearOf(b.n)
+                    return khSeriesYear(a.n) < khSeriesYear(b.n)
                 }
                 let top = list.sorted { $0.c > $1.c }.prefix(2).map { $0.n }
                 return row("Artist Spotlight: " + name,
@@ -1090,7 +1090,7 @@ struct KHHomeComposer {
             guard let pick = cand.first else { return [] }
             let cards = pick.paths.map { path in
                 KHHomeCard(seriesDir: (path as NSString).deletingLastPathComponent,
-                           title: khBookName(path), subtitle: "", badge: nil,
+                           title: khBookTitle(path), subtitle: "", badge: nil,
                            coverKey: "", coverVersion: nil, hasLargeCover: false,
                            done: self.reads[path]?.done == true, issuePath: path,
                            opensCoverFlow: true)
@@ -1373,7 +1373,7 @@ struct KHHomeComposer {
             dealt.insert(c.name)
             let sorted = list.sorted { a, b in
                 if a.one != b.one { return a.one }
-                return khYearOf(a.n) < khYearOf(b.n)
+                return khSeriesYear(a.n) < khSeriesYear(b.n)
             }
             var sub = c.blurb
             if sub.isEmpty {
@@ -1426,7 +1426,7 @@ struct KHHomeComposer {
             if head.count + evs.count + ps.count < 4 { continue }
             head.sort { a, b in
                 if a.c != b.c { return a.c > b.c }
-                return khYearOf(a.n) < khYearOf(b.n)
+                return khSeriesYear(a.n) < khSeriesYear(b.n)
             }
             var cards = head.prefix(8).map { card($0) }
             for ev in evs.prefix(3) {
@@ -1533,7 +1533,7 @@ struct KHEisnerEntry: Equatable {
 
 /// The web's bookName(path): the file's base name without its
 /// extension — an issue card's title.
-func khBookName(_ path: String) -> String {
+func khBookTitle(_ path: String) -> String {
     ((path as NSString).lastPathComponent as NSString).deletingPathExtension
 }
 
@@ -1678,7 +1678,7 @@ func khInDays(fri: String, today: Date = Date()) -> String {
 // MARK: Name / year helpers
 
 /// yearOf(): the (YYYY) year in a series name, 9999 when absent.
-func khYearOf(_ name: String) -> Int {
+func khSeriesYear(_ name: String) -> Int {
     guard let m = khRegexFirst(#"\((\d{4})(?:\s*-\s*(\d{4})?)?\)"#, name),
           let y = Int(m) else { return 9999 }
     return y
@@ -1696,7 +1696,7 @@ func khRegexFirst(_ pattern: String, _ s: String) -> String? {
 /// nk(): the web's series-key normalization — lowercase, a
 /// leading "the" dropped, "&" becomes "and", non-alphanumerics
 /// stripped.
-func khNk(_ n: String) -> String {
+func khNkKey(_ n: String) -> String {
     var s = n.lowercased()
     if s.hasPrefix("the ") { s = String(s.dropFirst(4)) }
     s = s.replacingOccurrences(of: "&", with: "and")
@@ -1905,14 +1905,14 @@ func khIssReMatch(_ text: String, n: Int, exact: Bool) -> Bool {
 func khSpecSeries(_ sp: KHSpec, series: [KHSeriesLite]) -> [KHSeriesLite] {
     series.filter { s in
         if s.p != "Marvel" { return false }
-        let y = khYearOf(s.n)
+        let y = khSeriesYear(s.n)
         let yy = y == 9999 ? 0 : y
-        if !sp.keys.contains(khNk(s.n)) { return false }
+        if !sp.keys.contains(khNkKey(s.n)) { return false }
         if sp.y != 0 && yy != 0 && yy > sp.y { return false }
         if sp.y0 != 0 && yy < sp.y0 { return false }
         return true
     }.sorted { a, b in
-        let ya = khYearOf(a.n), yb = khYearOf(b.n)
+        let ya = khSeriesYear(a.n), yb = khSeriesYear(b.n)
         return (ya == 9999 ? 0 : ya) > (yb == 9999 ? 0 : yb)
     }
 }
@@ -2454,7 +2454,7 @@ extension KHHomeComposer {
                 && s.n.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
                 && !(exclude != nil && s.n.range(of: exclude!, options: [.regularExpression, .caseInsensitive]) != nil)
         }.sorted { a, b in
-            let ya = khYearOf(a.n), yb = khYearOf(b.n)
+            let ya = khSeriesYear(a.n), yb = khSeriesYear(b.n)
             if ya != yb { return ya > yb }
             return a.n.localizedCaseInsensitiveCompare(b.n) == .orderedAscending
         }
@@ -2472,7 +2472,7 @@ extension KHHomeComposer {
             cards = list.map { card($0) }
         case .newOnes:
             let y = Int(edition.day.prefix(4)) ?? 0
-            let list = series.filter { $0.p == "Marvel" && khYearOf($0.n) == y && $0.one }
+            let list = series.filter { $0.p == "Marvel" && khSeriesYear($0.n) == y && $0.one }
                 .sorted { $0.n.localizedCaseInsensitiveCompare($1.n) == .orderedAscending }
             total = list.reduce(0) { $0 + $1.c }
             cards = list.map { card($0) }
@@ -2570,7 +2570,7 @@ extension KHHomeComposer {
             let m = KHNameMatch.matchAll(rx: c.rx, nameByRegex: nameByRegex, series: series)
             var st = m.filter { $0.one }.sorted { a, b in
                 if a.c != b.c { return a.c < b.c }
-                return khYearOf(a.n) < khYearOf(b.n)
+                return khSeriesYear(a.n) < khSeriesYear(b.n)
             }
             if st.count < 3 { st = Array(m.prefix(10)) } else { st = Array(st.prefix(10)) }
             out.append(KHHomeRow(title: "Character Spotlight: " + c.name,
