@@ -62,6 +62,7 @@ final class AppRouter: ObservableObject {
         didSet {
             refreshActiveCanGoBack()
             activeScrolledDown = scrolledDownByTab[selectedTab] ?? false
+            activeOnReader = onReaderByTab[selectedTab] ?? false
             applyActiveSystemBar()
         }
     }
@@ -151,6 +152,26 @@ final class AppRouter: ObservableObject {
     private var initialRoute: AppNavigationRouter.PendingRoute?
     private var canGoBackByTab: [AppTab: Bool] = [:]
     private var scrolledDownByTab: [AppTab: Bool] = [:]
+    private var onReaderByTab: [AppTab: Bool] = [:]
+
+    /// Whether the selected tab's web view is on the reader route
+    /// (/read). While it is, the shell hides ALL navigation — tab
+    /// bar, sidebar, toolbar — and the reader gets the full screen
+    /// (ShellChrome.chromeHidden). The reader page's own header and
+    /// controls are the page's UI and stay, including its exit.
+    @Published private(set) var activeOnReader = false
+
+    /// Whether the search scene's web view is on the reader route —
+    /// the scene's toolbar (Back/Close) hides then too.
+    @Published private(set) var searchOnReader = false
+
+    /// A destination's web view reports whether it is on the reader
+    /// route whenever its URL changes.
+    func updateOnReader(_ onReader: Bool, for tab: AppTab) {
+        onReaderByTab[tab] = onReader
+        if tab == selectedTab, activeOnReader != onReader { activeOnReader = onReader }
+        if tab == .search, searchOnReader != onReader { searchOnReader = onReader }
+    }
     private var chromeActions: [AppTab: (goBack: () -> Void, scrollToTop: () -> Void)] = [:]
 
     private init() {

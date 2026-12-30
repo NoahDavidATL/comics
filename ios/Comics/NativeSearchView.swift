@@ -46,6 +46,11 @@ struct SearchSceneView: View {
                     }
                 }
             }
+            // The reader rule applies here too: while the result
+            // layer is on /read, the scene's toolbar hides and the
+            // reader gets the full screen (its own header holds
+            // its exit).
+            .toolbar(router.searchOnReader ? .hidden : .visible, for: .navigationBar)
         }
         .onAppear {
             router.registerSearchRootShower {

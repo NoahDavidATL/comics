@@ -44,6 +44,11 @@ import UIKit
 ///   overlay is up, both bars' toolbars are hidden via the standard
 ///   visibility modifiers, so no navigation appears over the
 ///   loading screen.
+/// - READER (build 27): while the active tab's web view is on
+///   /read, ALL shell navigation hides — the reader gets the full
+///   screen, and its own in-page header/controls (its Library
+///   exit, thumbnails, page controls) are the way out. Chrome
+///   restores the moment the web view leaves the reader route.
 /// - The web layer's form contract is unchanged (kh-chrome-sidebar
 ///   / kh-chrome-bottom stamped per page), read from the real tab
 ///   bar's rendered frame — see AppRouter.updateSystemBar.
@@ -70,15 +75,27 @@ struct ComicsTabShell: View {
 
     /// One tab's content: its retained web view inside a
     /// NavigationStack (the stack is what hosts the toolbar), with
-    /// the launch gate applied — while the launch overlay is up,
+    /// the chrome gate applied — while the launch overlay is up,
     /// the tab bar AND the navigation bar's toolbar are hidden, so
-    /// no navigation shows over the loading screen. The gate is
-    /// AppRouter.launchOverlayVisible, cleared by the launch
-    /// controller as its overlay starts fading.
+    /// no navigation shows over the loading screen; and while the
+    /// active tab is on the reader route (/read), ALL shell
+    /// navigation hides and the reader gets the full screen (Noah:
+    /// "No navigation shown when the reader is open please"). The
+    /// reader page's own header/controls are the page's UI and
+    /// stay. Chrome restores the moment the web view leaves /read.
     private func tabContent<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
-            .toolbar(router.launchOverlayVisible ? .hidden : .visible, for: .tabBar)
-            .toolbar(router.launchOverlayVisible ? .hidden : .visible, for: .navigationBar)
+            .toolbar(chromeHidden ? .hidden : .visible, for: .tabBar)
+            .toolbar(chromeHidden ? .hidden : .visible, for: .navigationBar)
+    }
+
+    /// Whether all shell navigation is currently hidden: the
+    /// launch overlay, or the reader route on the active tab
+    /// (ShellChrome is the pure, tested form of this rule).
+    private var chromeHidden: Bool {
+        ShellChrome.chromeHidden(
+            launchOverlayVisible: router.launchOverlayVisible,
+            onReader: router.activeOnReader)
     }
 
     /// The tab's web view plus the toolbar Noah specified: Back

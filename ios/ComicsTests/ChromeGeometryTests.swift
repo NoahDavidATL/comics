@@ -250,7 +250,7 @@ final class ChromeGeometryTests: XCTestCase {
         let shell = try comicsSource("ComicsTabShell.swift")
         XCTAssertFalse(shell.contains("TabSection"),
                        "sidebar-only destinations are banned (build 27)")
-        XCTAssertEqual(shell.components(separatedBy: "Tab(value:").count - 1, 3)
+        XCTAssertEqual(shell.components(separatedBy: "value: AppTab.").count - 1, 3)
         XCTAssertTrue(shell.contains("sidebarAdaptable"))
     }
 
@@ -258,7 +258,35 @@ final class ChromeGeometryTests: XCTestCase {
         let shell = try comicsSource("ComicsTabShell.swift")
         XCTAssertTrue(shell.contains("fullScreenCover"))
         XCTAssertTrue(shell.contains("presentSearch()"))
-        XCTAssertFalse(shell.contains("Tab(value: AppTab.search"))
+        XCTAssertFalse(shell.contains("value: AppTab.search"))
+    }
+
+    // MARK: Reader chrome (build 27)
+
+    func testReaderPathDetection() {
+        XCTAssertTrue(ShellChrome.isReaderPath("/read"))
+        XCTAssertTrue(ShellChrome.isReaderPath("/read/"))
+        XCTAssertFalse(ShellChrome.isReaderPath("/reader"))
+        XCTAssertFalse(ShellChrome.isReaderPath("/library"))
+        XCTAssertFalse(ShellChrome.isReaderPath("/"))
+        XCTAssertFalse(ShellChrome.isReaderPath(""))
+    }
+
+    /// Chrome visibility is a function of the active route (and
+    /// the launch overlay): reader -> hidden, anything else ->
+    /// shown. Noah: "No navigation shown when the reader is open."
+    func testChromeVisibilityFollowsRouteAndLaunch() {
+        XCTAssertTrue(ShellChrome.chromeHidden(launchOverlayVisible: false, onReader: true))
+        XCTAssertTrue(ShellChrome.chromeHidden(launchOverlayVisible: true, onReader: false))
+        XCTAssertTrue(ShellChrome.chromeHidden(launchOverlayVisible: true, onReader: true))
+        XCTAssertFalse(ShellChrome.chromeHidden(launchOverlayVisible: false, onReader: false))
+    }
+
+    func testShellHidesNavigationOnReader() throws {
+        let shell = try comicsSource("ComicsTabShell.swift")
+        XCTAssertTrue(shell.contains("activeOnReader"))
+        let scene = try comicsSource("NativeSearchView.swift")
+        XCTAssertTrue(scene.contains("searchOnReader"))
     }
 
     func testSearchSceneDismissalWiring() throws {

@@ -196,6 +196,27 @@ struct SearchFilterSelection: Equatable {
     }
 }
 
+// MARK: - Shell chrome visibility (build 27)
+
+enum ShellChrome {
+    /// Whether a page path is the site's comic reader. The reader
+    /// route is /read (the reader page itself, /read?path=…).
+    static func isReaderPath(_ path: String) -> Bool {
+        path == "/read" || path.hasPrefix("/read/")
+    }
+
+    /// All shell navigation — tab bar, sidebar, and the toolbar's
+    /// Back/Search — hides while the launch overlay is up, and
+    /// while the active page is the reader (Noah, Dec 30 2026:
+    /// "No navigation shown when the reader is open please"). The
+    /// reader gets the full screen; its own in-page header and
+    /// controls (its Library exit, thumbnails, page controls) are
+    /// the page's UI, not shell navigation, and stay.
+    static func chromeHidden(launchOverlayVisible: Bool, onReader: Bool) -> Bool {
+        launchOverlayVisible || onReader
+    }
+}
+
 // MARK: - The system bar's rendered form
 
 enum SystemBarGeometry {

@@ -195,6 +195,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         }
         urlObservation = webView.observe(\.url, options: [.new]) { [weak self] observed, _ in
             guard let self, let url = observed.url else { return }
+            // The reader route hides all shell navigation while it
+            // is showing (ShellChrome); the report is per tab and
+            // AppRouter surfaces the active tab's value.
+            AppRouter.shared.updateOnReader(ShellChrome.isReaderPath(url.path), for: self.appTab)
             self.handlePossibleCrossSectionURL(url)
         }
         // Back chain: web history first. For the search scene's
