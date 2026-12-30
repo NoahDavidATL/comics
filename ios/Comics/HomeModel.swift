@@ -30,7 +30,7 @@ struct KHRNG {
         var h: Int32 = 0
         var i: Int32 = 0
         for unit in seed.utf16 {
-            h = (KHRNG.imul(h ^ Int32(unit), 2654435761) &+ i)
+            h = (KHRNG.imul(h ^ Int32(unit), Int32(bitPattern: 2654435761)) &+ i)
             i &+= 1
         }
         a = h
