@@ -402,7 +402,9 @@ final class NativeSearchStore: ObservableObject {
                            b: khJArr(e["b"]).compactMap { khJStr($0) },
                            o: parts,
                            app: khJStr(e["app"]),
-                           pub: khJStr(e["pub"]) ?? filePub ?? "Marvel")
+                           pub: khJStr(e["pub"]) ?? filePub ?? "Marvel",
+                           h: khJStr(e["h"]) ?? "",
+                           full: (e["full"] as? NSNumber)?.boolValue ?? false)
         }
         bump()
     }

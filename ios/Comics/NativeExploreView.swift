@@ -797,11 +797,32 @@ struct NativeEventView: View {
     @ObservedObject private var router = AppRouter.shared
     @State private var resolved: [String?]? = nil
     @State private var showFlow = false
+    /// EVINC: session-only on web too (default on).
+    @State private var includeTieIns = true
 
     private var event: KHEvent? { store.events.first { $0.id == id } }
     private var pitch: KHPitch? { store.pitchesFull.first { $0.evid == id } }
-    private var progress: KHEventProgress? {
-        resolved.map { khEventProgress(resolved: $0, reads: store.readsBooks) }
+    private var keepIdx: [Int] {
+        event.map { khEvKeepIndices($0, includeTieIns: includeTieIns) } ?? []
+    }
+    private var ownPaths: [String] {
+        guard let resolved else { return [] }
+        return keepIdx.compactMap { resolved[$0] }
+    }
+    private var readCount: Int {
+        ownPaths.filter { store.readsBooks[$0]?.done == true }.count
+    }
+    private var cta: (path: String, again: Bool)? {
+        guard !ownPaths.isEmpty else { return nil }
+        if let next = ownPaths.first(where: { store.readsBooks[$0]?.done != true }) {
+            return (next, false)
+        }
+        return (ownPaths[0], true)
+    }
+    private var headCoverPath: String? {
+        guard let event, let resolved else { return nil }
+        return khEvHeadCoverIndex(event, resolved: resolved).map { resolved[$0] ?? "" }
+            .flatMap { $0.isEmpty ? nil : $0 }
     }
 
     var body: some View {
@@ -822,9 +843,8 @@ struct NativeEventView: View {
             }
         }
         .fullScreenCover(isPresented: $showFlow) {
-            let owned = (resolved ?? []).compactMap { $0 }
             KHCoverFlowView(
-                items: owned.map { KHCoverFlowItem(path: $0, title: khBookName($0)) }
+                items: ownPaths.map { KHCoverFlowItem(path: $0, title: khBookName($0)) }
             ) { item in
                 showFlow = false
                 _ = router.presentNativeIssue(item.path)
@@ -833,33 +853,91 @@ struct NativeEventView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if let event {
-                Text(event.pub + " event · " + event.y.map { String($0) }.joined(separator: ", "))
+                if let hp = headCoverPath, let url = store.coverCardURL(path: hp) {
+                    Button {
+                        _ = router.presentNativeIssue(hp)
+                    } label: {
+                        KHRemoteImage(urlString: url)
+                            .frame(width: 132, height: 198)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Read " + khBookName(hp))
+                }
+                Text(event.pub + " Event · " + event.y.map { String($0) }.joined(separator: ", "))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.65))
-                if let progress {
-                    Text("\(progress.owned) of \(progress.total) parts in your library"
-                         + (progress.finished > 0 ? " · \(progress.finished) finished" : ""))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
+                if !event.b.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(event.b, id: \.self) { badge in
+                            Text(badge)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.white.opacity(0.9))
+                        }
+                    }
                 }
-            }
-            if let pitch {
-                if !pitch.head.isEmpty {
-                    Text(pitch.head)
-                        .font(.headline)
-                        .foregroundStyle(.white)
+                if !event.full {
+                    Text("Core issues (no full sourced order yet)")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
                 }
-                if !pitch.hook.isEmpty {
-                    Text(pitch.hook)
+                let hook = !event.h.isEmpty ? event.h : (pitch?.hook ?? "")
+                if !hook.isEmpty {
+                    Text(hook)
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                 }
-                if !pitch.cr.isEmpty {
-                    Text(pitch.cr)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.6))
+                if let cta {
+                    HStack(spacing: 10) {
+                        Button {
+                            khOpenIssue(cta.path, router: router) {}
+                        } label: {
+                            Text(cta.again ? "Read Again"
+                                 : khReadLabel(partRead: khPartRead(store.readsBooks[cta.path]),
+                                               path: cta.path))
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.white)
+                        .foregroundStyle(.black)
+                        if !cta.again {
+                            Button {
+                                store.toggleSavedBook(path: cta.path)
+                            } label: {
+                                Image(systemName: store.savedList.contains("bk:" + cta.path)
+                                      ? "bookmark.fill" : "bookmark")
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                            .accessibilityLabel(store.savedList.contains("bk:" + cta.path)
+                                                ? "Remove from My List" : "Save to My List")
+                        }
+                    }
+                }
+                if resolved != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(khEvProgressText(read: readCount, owned: ownPaths.count,
+                                              kept: keepIdx.count))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.white.opacity(0.2))
+                                Rectangle().fill(Color.white)
+                                    .frame(width: ownPaths.isEmpty ? 0
+                                           : geo.size.width * CGFloat(readCount) / CGFloat(ownPaths.count))
+                            }
+                        }
+                        .frame(height: 4)
+                    }
                 }
             }
         }
@@ -869,12 +947,19 @@ struct NativeEventView: View {
 
     private var partsList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Parts")
+            HStack(spacing: 12) {
+                Text("Reading Order")
                     .font(.title3.bold())
                     .foregroundStyle(.white)
                 Spacer()
-                if let resolved, resolved.compactMap({ $0 }).count > 1 {
+                if let event, event.o.contains(where: { $0.kind != "c" }) {
+                    Toggle("Include Tie-Ins", isOn: $includeTieIns)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .fixedSize()
+                        .tint(.white)
+                }
+                if ownPaths.count > 1 {
                     Button {
                         showFlow = true
                     } label: {
@@ -895,8 +980,9 @@ struct NativeEventView: View {
                     .padding(.vertical, 20)
             } else if let event {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(event.o.enumerated()), id: \.offset) { idx, part in
-                        partRow(part, path: resolved![idx])
+                    ForEach(keepIdx, id: \.self) { idx in
+                        partRow(event.o[idx], index: idx, total: event.o.count,
+                                path: resolved![idx])
                         Divider().background(Color.white.opacity(0.12))
                             .padding(.leading, 16)
                     }
@@ -905,33 +991,70 @@ struct NativeEventView: View {
         }
     }
 
-    private func partRow(_ part: KHEventPart, path: String?) -> some View {
-        let done = path.map { store.readsBooks[$0]?.done == true } ?? false
+    private func partRow(_ part: KHEventPart, index: Int, total: Int, path: String?) -> some View {
+        let state = path.flatMap { store.readsBooks[$0] }
+        let done = state?.done == true
+        let role = part.kind == "c" ? "Core" : "Tie-In"
+        let yr = part.year != 0 ? " · \(part.year)" : ""
         return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(part.label.isEmpty ? part.key : part.label)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(path == nil ? .white.opacity(0.45) : .white)
+            if let path, let url = store.coverCardURL(path: path) {
+                KHRemoteImage(urlString: url)
+                    .frame(width: 40, height: 60)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: 40, height: 60)
+            }
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    if part.kind == "c" {
-                        Text("CORE")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.75))
-                    } else if part.kind == "t" {
-                        Text("TIE-IN")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.5))
+                    Text(path.map { khBookName($0) } ?? (part.label.isEmpty ? part.key : part.label))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(path == nil ? .white.opacity(0.45) : .white)
+                        .lineLimit(2)
+                    if done {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
                     }
-                    Text(path == nil ? "Not in your library" : (done ? "Finished" : "In your library"))
+                }
+                if let path {
+                    let relDir = khDirOf(khRelKey(path))
+                    let chip = khBookLabel(path,
+                                           siblings: (store.iss ?? [:]).keys.filter {
+                                               khDirOf($0) == relDir
+                                           },
+                                           iss: store.iss ?? [:])
+                    if !chip.isEmpty {
+                        Text(chip)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text("Part \(index + 1) of \(total) · \(role)\(yr)"
+                         + (path == nil ? " · Not in Your Library" : ""))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.55))
+                    if let path, OfflineComicStore.shared.has(path) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                }
+                if let state, !state.done, state.page > 1, state.pages > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.22))
+                            Rectangle().fill(Color.white)
+                                .frame(width: geo.size.width * CGFloat(state.page) / CGFloat(state.pages))
+                        }
+                    }
+                    .frame(height: 3)
                 }
             }
             Spacer()
-            if done {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-            } else if path != nil {
+            if path != nil {
                 Image(systemName: "chevron.forward")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.35))
@@ -942,6 +1065,14 @@ struct NativeEventView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             if let path { _ = router.presentNativeIssue(path) }
+        }
+        .contextMenu {
+            if let path {
+                let k = khShortHash(path)
+                KHIssueMenuItems(book: KHBookRow(path: path, t: khBookName(path),
+                                                 k: k, v: store.covers[k]),
+                                 dir: khDirOf(path), seriesName: "")
+            }
         }
     }
 }

@@ -94,6 +94,8 @@ struct KHEvent: Equatable {
     var o: [KHEventPart]
     var app: String?
     var pub: String
+    var h: String = ""       // the hook (ev.h)
+    var full: Bool = false   // ev.full — a full sourced order exists
 }
 
 struct KHLocation: Equatable {
@@ -215,4 +217,30 @@ func khEventsByDecade(_ events: [KHEvent], sort: KHEventSort) -> [(decade: Int, 
 func khEventYearsText(_ ev: KHEvent) -> String {
     guard let lo = ev.y.min(), let hi = ev.y.max() else { return "" }
     return lo == hi ? "\(lo)" : "\(lo)–\(hi)"
+}
+
+/// openEvent's part filter: with tie-ins included every part
+/// is kept; without, only Core ('c') parts. Returns indices
+/// into ev.o.
+func khEvKeepIndices(_ ev: KHEvent, includeTieIns: Bool) -> [Int] {
+    ev.o.indices.filter { includeTieIns || ev.o[$0].kind == "c" }
+}
+
+/// openEvent's progress pill: "rd of own read · N parts"
+/// (own = the owned kept parts; rd = the read ones among them).
+func khEvProgressText(read: Int, owned: Int, kept: Int) -> String {
+    "\(read) of \(owned) read · \(kept) part\(kept == 1 ? "" : "s")"
+}
+
+/// evHeadCover's pick: the first owned Core part (in order),
+/// else the first owned part. `resolved` parallels ev.o with
+/// nil for parts not in the library.
+func khEvHeadCoverIndex(_ ev: KHEvent, resolved: [String?]) -> Int? {
+    var any: Int? = nil
+    for i in ev.o.indices {
+        guard i < resolved.count, resolved[i] != nil else { continue }
+        if ev.o[i].kind == "c" { return i }
+        if any == nil { any = i }
+    }
+    return any
 }

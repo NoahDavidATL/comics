@@ -206,7 +206,7 @@ func khSeriesNamesOf(_ p: String) -> [String] {
     return out.sorted { $0.count > $1.count }
 }
 
-private struct KHStripResult {
+struct KHStripResult {
     var rest: String
     var stripped: Bool
     var colon: Bool
