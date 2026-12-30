@@ -192,7 +192,7 @@ struct NativeHomeView: View {
                 // The rotation, with the web's splices: Three
                 // Picks after the 1st row, the drops rows after
                 // the 2nd, the second showcase after the 3rd.
-                ForEach(Array(snap.rows.enumerated()), id: \.offset) { idx, row in
+                ForEach(Array(snap.rows.prefix(4).enumerated()), id: \.offset) { idx, row in
                     seriesRow(row, snapshot: snap)
                     if idx == 0, !snap.three.isEmpty {
                         threeRow(snap)
@@ -220,10 +220,14 @@ struct NativeHomeView: View {
                         .padding(.horizontal, 12)
                 }
 
-                // The More tail: Followed Issues, Eisner Winner,
-                // Character Spotlights, theme sections.
+                // The More tail, in the web's setupMore order:
+                // Followed Issues, the remaining rotating rows,
+                // Eisner Winner, Character Spotlights, themes.
                 if let followed = snap.followedRow {
                     seriesRow(followed, snapshot: snap)
+                }
+                ForEach(Array(snap.rows.dropFirst(4).enumerated()), id: \.offset) { _, row in
+                    seriesRow(row, snapshot: snap)
                 }
                 if snap.eisnerEntry != nil, snap.eisnerSeries != nil {
                     eisnerRow(snap)
@@ -617,6 +621,80 @@ struct NativeHomeView: View {
                                         factor: cardFactor).first
         }
 
+        // enforceHome (HOMECAP): cap the feed at 12 units and
+        // dedupe cards across units, in render order — pinned
+        // New Series + Miller, Milestones, the rotating rows
+        // with the drops rows spliced after the 2nd, then the
+        // More tail (Followed, Eisner, Spotlights, themes).
+        // Continue/Saved/Downloads/Three/heroes are not units.
+        var newSeriesPinned = pinned ? newSeriesRow : nil
+        var milestonesRow = composer.milestonesRow()
+        var dropsRows = composer.dropsRows(latest: store.dropsLatest, soon: store.dropsSoon)
+        var eisnerEntry = eisner?.entry
+        var eisnerSeries = eisner?.series
+        var spotlightRows = spotlights
+        var units: [(id: Int, row: KHHomeRow)] = []
+        var nextId = 0
+        func addUnit(_ row: KHHomeRow?) -> Int? {
+            guard let row else { return nil }
+            let i = nextId
+            nextId += 1
+            units.append((id: i, row: row))
+            return i
+        }
+        let idNew = addUnit(newSeriesPinned)
+        let idMiller = addUnit(millerRow)
+        let idMile = addUnit(milestonesRow)
+        var rowIds: [Int] = []
+        var dropIds: [Int] = []
+        for (i, r) in rows.enumerated() {
+            if let u = addUnit(r) { rowIds.append(u) }
+            if i == 1 {
+                for d in dropsRows {
+                    if let u = addUnit(d) { dropIds.append(u) }
+                }
+            }
+        }
+        if rows.count <= 1 {
+            for d in dropsRows {
+                if let u = addUnit(d) { dropIds.append(u) }
+            }
+        }
+        let idFollowed = addUnit(followedRow)
+        var idEisner: Int? = nil
+        if let eisner {
+            idEisner = addUnit(KHHomeRow(
+                title: "Eisner Winner", subtitle: eisner.entry.award,
+                cards: [KHHomeCard(seriesDir: eisner.series.d,
+                                   title: eisner.series.n, subtitle: "",
+                                   badge: nil, coverKey: eisner.series.k,
+                                   coverVersion: eisner.series.v,
+                                   hasLargeCover: false, done: false)]))
+        }
+        var spotIds: [Int] = []
+        for s in spotlightRows {
+            if let u = addUnit(s) { spotIds.append(u) }
+        }
+        var themeIds: [Int] = []
+        for t in themeRows {
+            if let u = addUnit(t) { themeIds.append(u) }
+        }
+        let keptById = Dictionary(
+            uniqueKeysWithValues: khEnforceHome(units: units, heroDir: hero?.dir)
+                .map { ($0.id, $0.row) })
+        newSeriesPinned = idNew.flatMap { keptById[$0] }
+        millerRow = idMiller.flatMap { keptById[$0] }
+        milestonesRow = idMile.flatMap { keptById[$0] }
+        rows = rowIds.compactMap { keptById[$0] }
+        dropsRows = dropIds.compactMap { keptById[$0] }
+        followedRow = idFollowed.flatMap { keptById[$0] }
+        if let idEisner, keptById[idEisner] == nil {
+            eisnerEntry = nil
+            eisnerSeries = nil
+        }
+        spotlightRows = spotIds.compactMap { keptById[$0] }
+        themeRows = themeIds.compactMap { keptById[$0] }
+
         let downloads = OfflineComicStore.shared.entries().sorted { $0.savedAt > $1.savedAt }
         return KHHomeSnapshot(
             edition: edition, hero: hero, hero2: hero2, three: three, threeN: threeN,
@@ -624,13 +702,13 @@ struct NativeHomeView: View {
             rows: rows, newSeries: newAct, downloads: downloads, byDir: byDir,
             eventNames: Set(store.kdEvents.map { $0.name.lowercased() }),
             savedRow: composer.savedRow(dirs: store.savedDirs),
-            newSeriesRow: pinned ? newSeriesRow : nil,
+            newSeriesRow: newSeriesPinned,
             millerRow: millerRow,
-            milestonesRow: composer.milestonesRow(),
-            dropsRows: composer.dropsRows(latest: store.dropsLatest, soon: store.dropsSoon),
+            milestonesRow: milestonesRow,
+            dropsRows: dropsRows,
             followedRow: followedRow,
-            eisnerEntry: eisner?.entry, eisnerSeries: eisner?.series,
-            spotlightRows: spotlights, themeRows: themeRows)
+            eisnerEntry: eisnerEntry, eisnerSeries: eisnerSeries,
+            spotlightRows: spotlightRows, themeRows: themeRows)
     }
 
     private func rerollThree() {

@@ -533,3 +533,69 @@ final class HomeModelTests: XCTestCase {
         XCTAssertNil(empty.eisnerPick(using: &r2))
     }
 }
+
+// MARK: - enforceHome (§1 leftover: HOMECAP + cross-row dedupe)
+
+final class EnforceHomeTests: XCTestCase {
+    private func card(_ dir: String, path: String? = nil, byPath: Bool = false) -> KHHomeCard {
+        KHHomeCard(seriesDir: dir, title: dir, subtitle: "", badge: nil,
+                   coverKey: "", coverVersion: nil, hasLargeCover: false,
+                   done: false, issuePath: path, dedupeByPath: byPath)
+    }
+    private func row(_ cards: [KHHomeCard]) -> KHHomeRow {
+        KHHomeRow(title: "R", subtitle: "", cards: cards)
+    }
+
+    func testDedupeAcrossRows() {
+        let units: [(id: Int, row: KHHomeRow)] = [
+            (0, row([card("A"), card("B"), card("C")])),
+            (1, row([card("B"), card("D"), card("E")])),
+            (2, row([card("A"), card("D")])),
+        ]
+        let out = khEnforceHome(units: units, heroDir: nil)
+        XCTAssertEqual(out.map { $0.id }, [0, 1])
+        XCTAssertEqual(out[1].row.cards.map { $0.seriesDir }, ["D", "E"])
+    }
+
+    func testHeroSeedsSeen() {
+        let units: [(id: Int, row: KHHomeRow)] = [
+            (0, row([card("H"), card("A"), card("B")])),
+        ]
+        let out = khEnforceHome(units: units, heroDir: "H")
+        XCTAssertEqual(out.first?.row.cards.map { $0.seriesDir }, ["A", "B"])
+    }
+
+    func testDroppedUnitStillClaimsSeen() {
+        // Row 1 keeps only 1 new card after dedupe -> dropped,
+        // but its kept card still blocks row 2 (the web adds
+        // survivors to seen before the <2 check).
+        let units: [(id: Int, row: KHHomeRow)] = [
+            (0, row([card("A"), card("B"), card("C")])),
+            (1, row([card("A"), card("Z")])),
+            (2, row([card("Z"), card("Y"), card("X")])),
+        ]
+        let out = khEnforceHome(units: units, heroDir: nil)
+        XCTAssertEqual(out.map { $0.id }, [0, 2])
+        XCTAssertEqual(out[1].row.cards.map { $0.seriesDir }, ["Y", "X"])
+    }
+
+    func testCapAt12() {
+        let units: [(id: Int, row: KHHomeRow)] = (0..<15).map { i in
+            (i, row([card("S\(i)a"), card("S\(i)b")]))
+        }
+        let out = khEnforceHome(units: units, heroDir: nil)
+        XCTAssertEqual(out.count, 12)
+    }
+
+    func testMilestoneCardsKeyByPath() {
+        let units: [(id: Int, row: KHHomeRow)] = [
+            (0, row([card("A", path: "/c/A/A #1.pdf", byPath: true),
+                     card("A", path: "/c/A/A #2.pdf", byPath: true)])),
+            (1, row([card("A"), card("B")])),
+        ]
+        // Milestone keys are per-path, so the plain series row
+        // for A is NOT deduped against them.
+        let out = khEnforceHome(units: units, heroDir: nil)
+        XCTAssertEqual(out.map { $0.id }, [0, 1])
+    }
+}

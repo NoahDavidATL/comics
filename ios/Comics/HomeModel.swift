@@ -2914,3 +2914,52 @@ func khRatingsHome(_ rows: [KHHomeRow], hasRatings: Bool,
     return out
 }
 
+
+// MARK: - enforceHome (home.js enforceHome + HOMECAP)
+
+/// The home feed's cap-and-dedupe pass. Units are processed
+/// in render order: a card whose key was already seen in an
+/// earlier unit (or the hero's series, which seeds the set)
+/// is removed; a unit left with fewer than 2 kept cards (when
+/// it had any) is dropped; once 12 units survive, the rest
+/// are dropped. Card keys follow the web's cardKey: milestone
+/// cards key by "ms|<path>", other cards by their series dir
+/// (issue cards by the issue's dir). Units with no cards pass
+/// through uncounted (the web skips empty units). Ids are
+/// caller tags so the snapshot can redistribute the result.
+func khEnforceHome(units: [(id: Int, row: KHHomeRow)],
+                   heroDir: String?, cap: Int = 12)
+    -> [(id: Int, row: KHHomeRow)] {
+    var seen = Set<String>()
+    if let heroDir { seen.insert(heroDir) }
+    var keptUnits = 0
+    var out: [(id: Int, row: KHHomeRow)] = []
+    for u in units {
+        if u.row.cards.isEmpty {
+            out.append(u)
+            continue
+        }
+        if keptUnits >= cap { continue }
+        func key(_ c: KHHomeCard) -> String {
+            if c.dedupeByPath {
+                return "ms|" + (c.issuePath ?? c.seriesDir)
+            }
+            return !c.seriesDir.isEmpty ? c.seriesDir
+                : khDirOf(c.issuePath ?? "")
+        }
+        var kept: [KHHomeCard] = []
+        for c in u.row.cards where !seen.contains(key(c)) {
+            kept.append(c)
+        }
+        // The web adds the surviving cards to the seen set
+        // BEFORE the <2 drop check, so a dropped unit still
+        // claims its series against later units.
+        for c in kept { seen.insert(key(c)) }
+        if kept.count < 2 { continue }
+        var row = u.row
+        row.cards = kept
+        out.append((id: u.id, row: row))
+        keptUnits += 1
+    }
+    return out
+}
