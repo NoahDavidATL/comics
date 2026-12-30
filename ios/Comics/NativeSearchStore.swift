@@ -39,16 +39,6 @@ func khJBool(_ v: Any?) -> Bool {
 func khJArr(_ v: Any?) -> [Any] { v as? [Any] ?? [] }
 func khJDict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
 
-struct KHOrderGroup {
-    var n: String
-    var p: [String]
-    var of: Int?
-    /// The web ORD groups' d flag: d == 0 marks the story-arc
-    /// groups (split at the "everything else" group); the main
-    /// orders list skips d-flagged and "everything else" groups.
-    var d: Int?
-}
-
 struct KHPitchRef {
     var id: String
     var dir: String?
@@ -152,6 +142,7 @@ final class NativeSearchStore: ObservableObject {
     /// the creator canon the search matcher folds in.
     private(set) var notesCr: [String: KHCreatorNote] = [:]
     private(set) var notesCh: [String: KHCharNote] = [:]
+    private(set) var notesEv: [String: KHCharNote] = [:]
     /// Marvel drops (/api/marvel-drops): the raw latest/soon week
     /// buckets behind Home's Latest Comics / Coming Soon rows.
     /// khSplitDrops (HomeModel) does the web's re-bucketing.
@@ -330,7 +321,9 @@ final class NativeSearchStore: ObservableObject {
             return KHOrderGroup(n: khJStr(g["n"]) ?? "",
                                 p: khJArr(g["p"]).compactMap { khJStr($0) },
                                 of: khJInt(g["of"]),
-                                d: khJInt(g["d"]))
+                                d: khJInt(g["d"]),
+                                pt: khJStr(g["pt"]),
+                                b: khJStr(g["b"]))
         }
         bump()
     }
@@ -566,8 +559,16 @@ final class NativeSearchStore: ObservableObject {
                                   o: khJStr(n["o"]) ?? "",
                                   src: khJStr(n["src"]))
         }
+        var ev: [String: KHCharNote] = [:]
+        for (name, raw) in khJDict(obj["ev"]) {
+            let n = khJDict(raw)
+            ev[name] = KHCharNote(h: khJStr(n["h"]) ?? "",
+                                  o: khJStr(n["o"]) ?? "",
+                                  src: khJStr(n["src"]))
+        }
         notesCr = cr
         notesCh = ch
+        notesEv = ev
         bump()
     }
 

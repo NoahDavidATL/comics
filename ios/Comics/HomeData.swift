@@ -44,6 +44,18 @@ struct KHNamedRx {
     var rx: String
 }
 
+struct KHOrderGroup {
+    var n: String
+    var p: [String]
+    var of: Int?
+    /// The web ORD groups' d flag: d == 0 marks the story-arc
+    /// groups (split at the "everything else" group); the main
+    /// orders list skips d-flagged and "everything else" groups.
+    var d: Int?
+    var pt: String? = nil   // the group's parent title, when nested
+    var b: String? = nil    // the group's blurb (segment hooks)
+}
+
 /// dirOf(p): everything before the last '/'.
 func khDirOf(_ p: String) -> String {
     guard let idx = p.lastIndex(of: "/") else { return p }

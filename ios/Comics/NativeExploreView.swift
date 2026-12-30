@@ -481,8 +481,15 @@ private struct ExploreOrdersView: View {
 
     private func tile(_ g: KHOrderGroup) -> some View {
         let own = engine.ordOwned(g)
+        let dirs = Set(own.map { khDirOf(khFullPath($0)) })
         return NavigationLink {
-            NativeOrderView(group: g)
+            // openOrder: an order whose owned books live in a
+            // single series opens that series instead.
+            if dirs.count == 1, let d = dirs.first, store.byDir[d] != nil {
+                NativeSeriesView(dir: d)
+            } else {
+                NativeOrderView(group: g)
+            }
         } label: {
             KHExploreTile(
                 title: g.n,
@@ -589,40 +596,123 @@ struct NativeOrderView: View {
     let group: KHOrderGroup
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+    @State private var openSegs: Set<Int>? = nil
+    @State private var showAllSegs: Set<Int> = []
 
-    private var own: [String] { KHSearchEngine(store: store).ordOwned(group) }
+    private var engine: KHSearchEngine { KHSearchEngine(store: store) }
+    private var gi: Int {
+        store.orders.firstIndex { $0.n == group.n && $0.p == group.p } ?? -1
+    }
+    private var own: [String] { engine.ordOwned(group) }
+    private var ownFull: [String] { own.map { khFullPath($0) } }
+    private var note: KHCharNote? {
+        let n = group.n
+        let k = n.lowercased().hasPrefix("the ")
+            ? String(n.dropFirst(4)) : n
+        return store.notesEv[n] ?? store.notesCh[n]
+            ?? store.notesEv[k] ?? store.notesCh[k]
+    }
+    private var kids: [KHOrderKid] {
+        let counts = store.orders.map { engine.ordOwned($0).count }
+        return khOrdKids(store.orders, gi: gi, ownedCounts: counts).map { i in
+            let g = store.orders[i]
+            return KHOrderKid(index: i, title: g.n, blurb: g.b ?? "",
+                              ownedPaths: engine.ordOwned(g).map { khFullPath($0) })
+        }
+    }
+    private var segments: [KHOrderSegment] {
+        khBuildOrderSegments(
+            paths: ownFull, kids: kids, reads: store.readsBooks,
+            iss: store.iss ?? [:], yrs: store.yrs,
+            seriesNames: Dictionary(uniqueKeysWithValues:
+                store.byDir.values.map { ($0.d, $0.n) }))
+    }
+    private var readCount: Int {
+        ownFull.filter { store.readsBooks[$0]?.done == true }.count
+    }
+    private var cta: (path: String, again: Bool)? {
+        guard !ownFull.isEmpty else { return nil }
+        if let next = ownFull.first(where: { store.readsBooks[$0]?.done != true }) {
+            return (next, false)
+        }
+        return (ownFull[0], true)
+    }
+    private var seriesInOrder: [KHSeriesRow] {
+        var seen = Set<String>()
+        var out: [KHSeriesRow] = []
+        for p in ownFull {
+            let d = khDirOf(p)
+            if seen.insert(d).inserted, let row = store.byDir[d] { out.append(row) }
+        }
+        return out
+    }
+    private func isOpen(_ i: Int, segs: [KHOrderSegment]) -> Bool {
+        if let openSegs { return openSegs.contains(i) }
+        if segs.count <= 3 {
+            let firstUnfin = segs.firstIndex { !$0.done } ?? 0
+            return i == firstUnfin
+        }
+        return false
+    }
 
     var body: some View {
-        List {
-            ForEach(Array(own.enumerated()), id: \.offset) { i, rel in
-                let path = khFullPath(rel)
-                Button {
-                    if !router.presentNativeIssue(path) {
-                        router.openFromNativeExplore(["kind": "issue", "path": path]) { _ in }
-                    }
-                } label: {
-                    HStack(spacing: 12) {
-                        KHRemoteImage(urlString: store.coverCardURL(path: path) ?? store.coverURL(path: path))
-                            .frame(width: 44, height: 66)
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(khBookName(path))
+        let segs = segments
+        return List {
+            headerSection
+            if !kids.isEmpty {
+                kidsSection
+            }
+            if ownFull.count == 1, let only = ownFull.first {
+                Section {
+                    Button {
+                        _ = router.presentNativeIssue(only)
+                    } label: {
+                        VStack(spacing: 8) {
+                            KHRemoteImage(urlString: store.coverCardURL(path: only)
+                                          ?? store.coverURL(path: only))
+                                .frame(width: 132, height: 198)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            Text(khBookName(only))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .lineLimit(2)
-                            Text("\(i + 1) of \(own.count)")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
+                                .multilineTextAlignment(.center)
                         }
-                        Spacer()
-                        if store.readsBooks[path]?.done == true {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+            } else {
+                ForEach(Array(segs.enumerated()), id: \.offset) { i, seg in
+                    segmentSection(i, seg, segs: segs)
+                }
+            }
+            if ownFull.count != 1 && !seriesInOrder.isEmpty {
+                Section {
+                    ForEach(seriesInOrder, id: \.d) { row in
+                        NavigationLink {
+                            NativeSeriesView(dir: row.d)
+                        } label: {
+                            HStack(spacing: 12) {
+                                KHRemoteImage(urlString: store.cardCoverURL(k: row.k, v: row.v))
+                                    .frame(width: 44, height: 66)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(row.n)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(2)
+                                    Text(row.p + " · \(row.c) books")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.6))
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("Series in This Order")
+                }
             }
         }
         .listStyle(.plain)
@@ -630,6 +720,282 @@ struct NativeOrderView: View {
         .background(khBG)
         .navigationTitle(group.n)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var headerSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(khNBooksOrIssues(own).lowercased() + " in reading order")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+                if let note, !note.h.isEmpty {
+                    Text(note.h)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                } else if let b = group.b, !b.isEmpty {
+                    Text(b)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                if let cta {
+                    HStack(spacing: 10) {
+                        Button {
+                            khOpenIssue(cta.path, router: router) {}
+                        } label: {
+                            Text(cta.again ? "Read Again"
+                                 : khReadLabel(started: khPartRead(store.readsBooks[cta.path]),
+                                               path: cta.path))
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.white)
+                        .foregroundStyle(.black)
+                        if !cta.again {
+                            Button {
+                                store.toggleSavedBook(path: cta.path)
+                            } label: {
+                                Image(systemName: store.savedList.contains("bk:" + cta.path)
+                                      ? "bookmark.fill" : "bookmark")
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                            .accessibilityLabel(store.savedList.contains("bk:" + cta.path)
+                                                ? "Remove from My List" : "Save to My List")
+                        }
+                    }
+                }
+                if !ownFull.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(readCount > 0
+                             ? khReadPctLabel(readCount, ownFull.count)
+                             : khIssueCountLabel(ownFull.count))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.white.opacity(0.2))
+                                Rectangle().fill(Color.white)
+                                    .frame(width: ownFull.isEmpty ? 0
+                                           : geo.size.width * CGFloat(readCount)
+                                             / CGFloat(ownFull.count))
+                            }
+                        }
+                        .frame(height: 4)
+                    }
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+        }
+    }
+
+    /// The sub-order chapters (the cf-wrap "Events & Eras"
+    /// Cover Flow, as a card strip): tap opens the segment in
+    /// place on web; natively it pushes the kid's order page.
+    private var kidsSection: some View {
+        Section {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(Array(kids.enumerated()), id: \.offset) { _, kid in
+                        NavigationLink {
+                            if kid.index < store.orders.count {
+                                NativeOrderView(group: store.orders[kid.index])
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                KHRemoteImage(urlString: kid.ownedPaths.first.flatMap {
+                                    store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                                })
+                                    .frame(width: 104, height: 156)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                Text(kid.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(2)
+                                    .frame(width: 104, alignment: .leading)
+                                Text(khCfYearRange(kid.ownedPaths, iss: store.iss ?? [:],
+                                                   yrs: store.yrs))
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.6))
+                                Text(khXoProg(kid.ownedPaths.filter {
+                                    store.readsBooks[$0]?.done == true
+                                }.count, kid.ownedPaths.count).text)
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.6))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        } header: {
+            Text("Events & Eras")
+        }
+    }
+
+    private func segmentSection(_ i: Int, _ seg: KHOrderSegment,
+                                segs: [KHOrderSegment]) -> some View {
+        let open = isOpen(i, segs: segs)
+        let showAll = showAllSegs.contains(i)
+        let shown = open ? (showAll ? seg.paths : Array(seg.paths.prefix(8))) : []
+        let nextP = seg.paths.first { store.readsBooks[$0]?.done != true } ?? seg.paths.first
+        return Section {
+            if open {
+                ForEach(Array(shown.enumerated()), id: \.offset) { j, path in
+                    segmentRow(seg, path: path, index: j, nextP: nextP)
+                }
+                if seg.paths.count > 8 {
+                    Button {
+                        if showAll { showAllSegs.remove(i) } else { showAllSegs.insert(i) }
+                    } label: {
+                        Text(showAll ? "Show Less" : "Show More")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+                if seg.type == "event", seg.kidIndex >= 0,
+                   seg.kidIndex < store.orders.count {
+                    NavigationLink {
+                        NativeOrderView(group: store.orders[seg.kidIndex])
+                    } label: {
+                        Text("Open Full Event Page")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+            }
+        } header: {
+            Button {
+                var next = openSegs ?? Set(segs.indices.filter { isOpen($0, segs: segs) })
+                if open { next.remove(i) } else { next.insert(i) }
+                openSegs = next
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        if seg.done {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                        Text((seg.type == "event" ? "Event" : "Ongoing Run")
+                             + (seg.years.isEmpty ? "" : " · " + seg.years))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.6))
+                        Spacer()
+                        Image(systemName: open ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                    Text(seg.title)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.leading)
+                    if !seg.blurb.isEmpty {
+                        Text(seg.blurb)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .multilineTextAlignment(.leading)
+                    }
+                    let prog = khXoProg(seg.read, seg.total)
+                    HStack(spacing: 8) {
+                        Text(prog.text)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.7))
+                        if prog.pct > 0 {
+                            Text("\(prog.pct)%")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .textCase(nil)
+        }
+    }
+
+    private func segmentRow(_ seg: KHOrderSegment, path: String,
+                            index: Int, nextP: String?) -> some View {
+        let state = store.readsBooks[path]
+        let done = state?.done == true
+        let isNext = path == nextP && !seg.done
+        return HStack(spacing: 10) {
+            Text("\(index + 1)")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white.opacity(0.5))
+                .frame(width: 22)
+            KHRemoteImage(urlString: store.coverCardURL(path: path)
+                          ?? store.coverURL(path: path))
+                .frame(width: 40, height: 60)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(khBookName(path))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    if done {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text("Part \(index + 1) of \(seg.total)"
+                         + (isNext && seg.read > 0 ? " · Next Unread" : ""))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                    if OfflineComicStore.shared.has(path) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                }
+                if let state, !state.done, state.page > 1, state.pages > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.22))
+                            Rectangle().fill(Color.white)
+                                .frame(width: geo.size.width * CGFloat(state.page)
+                                       / CGFloat(state.pages))
+                        }
+                    }
+                    .frame(height: 3)
+                }
+            }
+            Spacer()
+            if isNext {
+                Button {
+                    khOpenIssue(path, router: router) {}
+                } label: {
+                    Text(seg.read > 0 ? "Continue" : "Read")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(.black)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            _ = router.presentNativeIssue(path)
+        }
+        .contextMenu {
+            let k = khShortHash(path)
+            KHIssueMenuItems(book: KHBookRow(path: path, t: khBookName(path),
+                                             k: k, v: store.covers[k]),
+                             dir: khDirOf(path), seriesName: "")
+        }
     }
 }
 
