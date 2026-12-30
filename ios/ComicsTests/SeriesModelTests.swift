@@ -152,6 +152,35 @@ final class SeriesModelTests: XCTestCase {
         XCTAssertEqual(khBookStateText(KHReadState(page: 12, pages: 48, done: false)), "Page 12 of 48")
         XCTAssertEqual(khBookStateText(KHReadState(page: 3, pages: 0, done: false)), "Page 3")
     }
+
+    // Build 99, Item 3: only the year digits link. The
+    // split pins all three label forms khReleaseLabel
+    // produces — month+year, bare year, and the span,
+    // where only the START year's digits link.
+    func testReleaseLinkParts() {
+        var p = khReleaseLinkParts(label: "Dec 2026", year: 2026)
+        XCTAssertEqual(p.prefix, "Dec ")
+        XCTAssertEqual(p.link, "2026")
+        XCTAssertEqual(p.suffix, "")
+        p = khReleaseLinkParts(label: "2026", year: 2026)
+        XCTAssertEqual(p.prefix, "")
+        XCTAssertEqual(p.link, "2026")
+        XCTAssertEqual(p.suffix, "")
+        p = khReleaseLinkParts(label: "2025-26", year: 2025)
+        XCTAssertEqual(p.prefix, "")
+        XCTAssertEqual(p.link, "2025")
+        XCTAssertEqual(p.suffix, "-26")
+        // A label without the year's digits renders no link.
+        p = khReleaseLinkParts(label: "Unknown", year: 2026)
+        XCTAssertEqual(p.prefix, "Unknown")
+        XCTAssertEqual(p.link, "")
+        XCTAssertEqual(p.suffix, "")
+        // The parts always reassemble into the label.
+        for (label, year) in [("Dec 2026", 2026), ("2025-26", 2025), ("2026", 2026)] {
+            let q = khReleaseLinkParts(label: label, year: year)
+            XCTAssertEqual(q.prefix + q.link + q.suffix, label)
+        }
+    }
 }
 
 // MARK: - Item H #10: seriesDesc fallback

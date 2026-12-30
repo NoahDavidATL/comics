@@ -300,7 +300,8 @@ final class FAIconPathTests: XCTestCase {
         let cases: [(KHFAIconDef, Double, Double)] = [
             (KHFA.plus, 448, 512), (KHFA.check, 448, 512),
             (KHFA.arrowDown, 384, 512), (KHFA.info, 192, 512),
-            (KHFA.bell, 448, 512), (KHFA.book, 448, 512),
+            (KHFA.bell, 448, 512), (KHFA.bolt, 448, 512),
+            (KHFA.book, 448, 512),
             (KHFA.trash, 448, 512), (KHFA.xmark, 384, 512),
             (KHFA.ellipsisVertical, 128, 512),
             (KHFA.thumbsDown, 512, 512), (KHFA.thumbsUp, 512, 512),
@@ -481,6 +482,63 @@ final class ReleaseMonthTests: XCTestCase {
     func testHeroTextReserve() {
         XCTAssertEqual(khHeroTextReserve(390), 44)
         XCTAssertEqual(khHeroTextReserve(1000), 420, accuracy: 0.001)
+    }
+
+    // Build 99, Items 1+2: the hero text column is a hard
+    // width with rail-aware insets — the reserve follows
+    // the rail to whichever side it floats, at compact
+    // widths too, and the logo's max width IS the column
+    // width (the whole mark fits inside it).
+    func testHeroTextColumnNoRail() {
+        let c = khHeroTextColumn(cardWidth: 390, railSide: nil, railStrip: 0)
+        XCTAssertEqual(c.leading, 16, accuracy: 0.001)
+        XCTAssertEqual(c.trailing, 60, accuracy: 0.001) // 16 + 44 reserve
+        XCTAssertEqual(c.width, 314, accuracy: 0.001)
+        let w = khHeroTextColumn(cardWidth: 1000, railSide: nil, railStrip: 0)
+        XCTAssertEqual(w.trailing, 436, accuracy: 0.001) // 16 + 420
+        XCTAssertEqual(w.width, 548, accuracy: 0.001)
+    }
+
+    func testHeroTextColumnClearsTheRailOnItsOwnSide() {
+        // The Duo pose: rail on the RIGHT, strip 90 (the
+        // screenshot's layout) — the trailing inset grows
+        // past the flat 44pt reserve to clear the strip.
+        let t = khHeroTextColumn(cardWidth: 390, railSide: .trailing, railStrip: 90)
+        XCTAssertEqual(t.leading, 16, accuracy: 0.001)
+        XCTAssertEqual(t.trailing, 86, accuracy: 0.001) // 16 + max(44, 90-20)
+        XCTAssertEqual(t.width, 288, accuracy: 0.001)
+        // Rail on the LEFT (iPad sidebar): the leading
+        // inset carries the clearance instead.
+        let l = khHeroTextColumn(cardWidth: 390, railSide: .leading, railStrip: 90)
+        XCTAssertEqual(l.leading, 86, accuracy: 0.001)
+        XCTAssertEqual(l.trailing, 60, accuracy: 0.001)
+        XCTAssertEqual(l.width, 244, accuracy: 0.001)
+        // A thin strip never shrinks the base reserve.
+        let thin = khHeroTextColumn(cardWidth: 390, railSide: .trailing, railStrip: 40)
+        XCTAssertEqual(thin.trailing, 60, accuracy: 0.001)
+        // The parts always sum to the card width.
+        for c in [t, l, thin] {
+            XCTAssertEqual(c.leading + c.width + c.trailing, 390, accuracy: 0.001)
+        }
+    }
+
+    func testHeroLogoMaxWidthIsTheColumnWidth() {
+        XCTAssertEqual(
+            khHeroLogoMaxWidth(cardWidth: 390, railSide: nil, railStrip: 0),
+            314, accuracy: 0.001)
+        XCTAssertEqual(
+            khHeroLogoMaxWidth(cardWidth: 390, railSide: .trailing, railStrip: 90),
+            khHeroTextColumn(cardWidth: 390, railSide: .trailing, railStrip: 90).width,
+            accuracy: 0.001)
+    }
+
+    // Build 99, Item 9: the character page's Start button
+    // shows the web's readLabel — "Start Reading #30",
+    // one line — derived from the book's path and state.
+    func testCharStartButtonLabelIsTheWebReadLabel() {
+        let p = "Marvel/Amazing Spider-Man (1999)/Amazing Spider-Man (1999) #30.pdf"
+        XCTAssertEqual(khReadLabel(started: false, path: p), "Start Reading #30")
+        XCTAssertEqual(khReadLabel(started: true, path: p), "Continue Reading #30")
     }
 }
 

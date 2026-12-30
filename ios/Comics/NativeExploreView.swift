@@ -72,8 +72,16 @@ struct NativeExploreView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 38)
+                                // Build 99, Item 4 (Noah):
+                                // more breathing room inside
+                                // the tab chips — horizontal
+                                // padding 14 -> 18 (the web's
+                                // .seg is 0 14px; Noah asked
+                                // for more, owner-directed).
+                                // Item 5: the height is the ONE
+                                // shared chip height, exact.
+                                .padding(.horizontal, 18)
+                                .frame(height: khExploreChipHeight)
                                 .background(tab == t ? Color.white : Color.clear,
                                             in: Capsule())
                                 .overlay {
@@ -433,7 +441,11 @@ private struct KHExploreTile: View {
                     fan
                 }
             }
-            .frame(height: 168)
+            // Build 99, Item 6: ONE box height for every
+            // tile in the grid (khTileBoxHeight) — build
+            // 98's 168pt box let each fan's height read
+            // differently by cover count.
+            .frame(height: khTileBoxHeight)
             .frame(maxWidth: .infinity)
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -468,23 +480,25 @@ private struct KHExploreTile: View {
     }
 
     private var fan: some View {
-        // Item L: the web's tile fan (home.css .tile .fan)
-        // — the covers SHARE the tile's width: each is
-        // (tileWidth + 20*(n-1)) / n wide, overlapped by
-        // 20pt, flat (no rotation on Explore tiles), the
-        // middle cover on top. The fan's total width is
-        // exactly the tile's, so it is self-contained —
-        // no cover can bleed into the neighbouring tile
-        // (Noah's shot: Big Guns' third cover slid behind
-        // DNX's first).
+        // Item L geometry kept: covers overlapped by 20pt,
+        // flat, the middle cover on top, the fan centered
+        // inside its own tile so nothing bleeds into the
+        // neighbouring tile. Build 99, Items 6–8: the
+        // heights come from khTileFanCoverHeights — the
+        // center cover at the web's two-cover size (capped
+        // so the box keeps exactly khTileBoxVPadding above
+        // and below it), the side covers at
+        // khTileSideRatio of the center so the middle comic
+        // stands out (the web's round-8 fan rule).
         GeometryReader { geo in
             let urls = Array(fanURLs.prefix(3))
             let n = urls.count
-            let w = n > 0 ? (geo.size.width + CGFloat(20 * (n - 1))) / CGFloat(n) : 0
+            let hs = khTileFanCoverHeights(tileWidth: Double(geo.size.width))
             HStack(spacing: -20) {
                 ForEach(Array(urls.enumerated()), id: \.offset) { i, url in
+                    let h = (n >= 3 && i != 1) ? hs.side : hs.center
                     KHRemoteImage(urlString: url)
-                        .frame(width: w, height: w * 1.5)
+                        .frame(width: h * 2 / 3, height: h)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .zIndex(i == min(1, n - 1) ? 2 : 1)
                         .shadow(color: .black.opacity(0.45), radius: 4, x: 0, y: 2)
@@ -832,12 +846,13 @@ private struct ExploreEventsView: View {
         return what.joined(separator: " in ")
     }
 
-    /// Item B: the web's .fp filter pill (home.css): 34pt
-    /// tall, 12pt horizontal padding, 14pt semibold, 1pt
-    /// white-16% border on white-6% when idle, solid white
-    /// with black text when active. The capsule stays
-    /// web-sized; each button's hit area reaches 44pt via
-    /// the clear vertical padding around the capsule.
+    /// Item B: the web's .fp filter pill (home.css): 12pt
+    /// horizontal padding, 14pt semibold, 1pt white-16%
+    /// border on white-6% when idle, solid white with
+    /// black text when active. Build 99, Item 5: the
+    /// capsule is exactly khExploreChipHeight (the tab
+    /// chips' height); the hit area reaches 44pt via clear
+    /// vertical padding OUTSIDE the capsule.
     private func evfPill(title: String, icon: String?, active: Bool,
                          clear: (() -> Void)? = nil,
                          action: @escaping () -> Void) -> some View {
@@ -859,22 +874,20 @@ private struct ExploreEventsView: View {
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, clear == nil ? 12 : 4)
-                // Item L: ONE chip height across Explore —
-                // the sort/filter pills match the tab
-                // chips (38pt visual; the hit area stays
-                // 44+ via the vertical padding).
-                .frame(height: 38)
-                .contentShape(Rectangle())
-                .padding(.vertical, 5)
+                // Build 99, Item 5: the capsule is EXACTLY
+                // the shared chip height — build 98 put
+                // +5pt of hit padding INSIDE the capsule
+                // background, rendering the pills 48pt
+                // against the tab chips' 38. The hit area
+                // now lives OUTSIDE the capsule (below).
+                .frame(height: khExploreChipHeight)
                 .contentShape(Rectangle())
             }
             if let clear {
                 Button(action: clear) {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .bold))
-                        .frame(width: 26, height: 38)
-                        .contentShape(Rectangle())
-                        .padding(.vertical, 5)
+                        .frame(width: 26, height: khExploreChipHeight)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Clear \(title)")
@@ -887,6 +900,9 @@ private struct ExploreEventsView: View {
             }
         }
         .foregroundStyle(active ? Color.black : Color.white)
+        // Hit area 44pt total, OUTSIDE the capsule — the
+        // visible pill stays exactly khExploreChipHeight.
+        .padding(.vertical, 3)
         .buttonStyle(.plain)
     }
 
@@ -1652,6 +1668,19 @@ struct NativeCharView: View {
         }
     }
 
+    /// Build 99, Item 9: the Start button's visible label —
+    /// the web's readLabel for the CTA's book ("Start
+    /// Reading #30" / "Continue Reading #30"), or "Read
+    /// Again" when the CTA says so. The model's long label
+    /// ("Start Reading: <series>") is NOT what the button
+    /// shows; it stays as the accessibility name.
+    private var ctaButtonLabel: String {
+        guard let cta else { return "" }
+        if cta.label == "Read Again" { return "Read Again" }
+        return khReadLabel(started: khPartRead(store.readsBooks[cta.path]),
+                           path: cta.path)
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -1661,14 +1690,28 @@ struct NativeCharView: View {
                         powersBox
                     }
                     if let cta {
+                        // Build 99, Item 9 (Noah): the Start
+                        // button is the web's .b-pri — a
+                        // white pill, black text, ONE line:
+                        // "Start Reading #30" (the web's
+                        // readLabel), never the two-line
+                        // "Start Here: <series> #30" blue
+                        // block. The long label stays as the
+                        // accessibility name.
                         Button { openBook(cta.path) } label: {
-                            Text(cta.label)
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
+                            Text(ctaButtonLabel)
+                                .font(.subheadline.weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .padding(.horizontal, 22)
+                                .frame(height: 44)
+                                .background(Color.white, in: Capsule())
+                                .foregroundStyle(.black)
+                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.blue)
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(cta.label)
                     }
                     if let intro {
                         Text(intro).font(.body).foregroundStyle(.white.opacity(0.85))
@@ -1751,10 +1794,14 @@ struct NativeCharView: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: 14) {
+            // Build 99, Item 12: the portrait is the web's
+            // circle crop (.chh.av: 64x64, radius 999) in
+            // every branch — dedicated art, cover fallback,
+            // initials tile.
             if let url = portraitURL {
                 KHRemoteImage(urlString: url)
-                    .frame(width: 110, height: 150)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .frame(width: 64, height: 64)
+                    .clipShape(Circle())
                     .onTapGesture { lightbox = true }
             } else if let first = m.first,
                       let url = store.cardCoverURL(k: first.k, v: first.v) {
@@ -1763,48 +1810,67 @@ struct NativeCharView: View {
                 // no dedicated art; native rendered NOTHING
                 // (a hole in the header).
                 KHRemoteImage(urlString: url)
-                    .frame(width: 110, height: 150)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .frame(width: 64, height: 64)
+                    .clipShape(Circle())
             } else {
                 // And with no art at all, the initials tile —
                 // never an empty slot.
                 Text(String(name.prefix(1)))
-                    .font(.system(size: 44, weight: .bold))
+                    .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 110, height: 150)
+                    .frame(width: 64, height: 64)
                     .background(Color.white.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(Circle())
             }
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+                // Build 99, Items 13 + 14 + 15: ONE name row,
+                // one centerline — the powers button beside
+                // the name, the follow bell at the row's
+                // right end (the header's top right, in the
+                // web's bordered circle). Both glyphs are
+                // 15pt tall and the row centers them on the
+                // same line.
+                HStack(alignment: .center, spacing: 8) {
                     Text(name).font(.title2.bold()).foregroundStyle(.white)
                     if let pw = fact?.pw, !pw.isEmpty {
-                        // Items 27 + 28: on the web this button
-                        // is the fa-info icon (the "pinfo"
-                        // button) and it toggles the Powers &
-                        // Abilities popover box under the
-                        // header. (It was a yellow SF lightning
-                        // bolt opening a sheet — neither the
-                        // web's icon nor its presentation.)
+                        // Item 15 (owner-directed, supersedes
+                        // items 27/28's web-parity fa-info):
+                        // Noah picked the white FA6 solid
+                        // BOLT for this button — "I like a
+                        // white lightning bolt instead of the
+                        // i" — and then, "No circle. Just
+                        // the bolt": the glyph is BARE, no
+                        // border, no background, with an
+                        // invisible 44pt tap area. It still
+                        // toggles the Powers & Abilities box.
                         Button {
                             withAnimation { showPowers.toggle() }
                         } label: {
-                            KHFAIcon(def: KHFA.info, height: 17)
-                                .foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 32, height: 32)
+                            KHFAIcon(def: KHFA.bolt, height: 15)
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Powers and Abilities")
                     }
+                    Spacer()
+                    // Item 13: the bell in its own bordered
+                    // circle at the top right, the web's
+                    // .wbell (38x38, 1.5px white-55% border);
+                    // the glyph turns yellow while following
+                    // (the app's established follow state).
                     Button {
                         store.toggleWatch(kind: "c", name: name)
                     } label: {
-                        KHFAIcon(def: KHFA.bell, height: 17)
-                            .foregroundStyle(store.wfHas(kind: "c", name: name)
-                                             ? Color.yellow : .white)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
+                        KHFAIcon(def: KHFA.bell, height: 15)
+                            .frame(width: 38, height: 38)
+                            .background(Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 1.5))
+                            .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(store.wfHas(kind: "c", name: name)
+                                     ? Color.yellow : .white)
                     .accessibilityLabel("Follow")
                 }
                 Text(model == nil ? "Loading…" : khSeriesIssuesText(m))
@@ -1831,11 +1897,17 @@ struct NativeCharView: View {
                     // "this character has no entry"): offer
                     // the retry rather than a permanently
                     // thinner page.
-                    Button("Character details failed to load — Retry") {
+                    // Build 99, Item 11: white + underline
+                    // like the web's links — no blue.
+                    Button {
                         store.retry()
+                    } label: {
+                        Text("Character details failed to load — Retry")
+                            .underline()
                     }
+                    .buttonStyle(.plain)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
+                    .foregroundStyle(.white)
                 }
             }
             Spacer()
@@ -1877,8 +1949,13 @@ struct NativeCharView: View {
                 }
             }
             if let src = fact?.src, let url = URL(string: src) {
-                Link("Source", destination: url)
-                    .font(.caption.weight(.semibold))
+                // Build 99, Item 11: white + underlined,
+                // the web's link treatment — no blue.
+                Link(destination: url) {
+                    Text("Source").underline()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1940,28 +2017,37 @@ struct NativeCharView: View {
         }
     }
 
-    /// The middle of the appearances row: the web's cf-mid —
-    /// a compact, SWIPEABLE cover fan of the character's
-    /// events (current event flat in the center, previous /
-    /// next angled at the sides). Selecting the center cover
-    /// switches to Events mode scrolled to that event, the
-    /// web's onSelect exactly. (The old strip was a static
-    /// 3-cover fan that opened the full-screen flow, and it
-    /// vanished entirely whenever the events dataset hadn't
-    /// landed — the empty black gap in Noah's screenshot.)
+    /// The middle of the appearances row. Build 99, Item
+    /// 10 (Noah, with the web page as the spec): the web's
+    /// cf-mid is a horizontally scrollable strip of
+    /// FULL-SIZE covers — the character's event covers in
+    /// timeline order, between the First and Latest tiles.
+    /// The build-98 miniature angled fan is replaced by
+    /// that strip: covers at the same 72x108 as the
+    /// flanking tiles, in khCfEventsForApps order (already
+    /// the web's filter: timeline events, deduplicated
+    /// against First/Latest), starting at the first cover.
+    /// Tapping a cover keeps the web's behavior — switch
+    /// to Events mode scrolled to that event.
     private func charCfStrip(apps: [KHCharTlItem]) -> some View {
-        KHInlineCoverFan(
-            items: apps.map { a in
-                KHInlineCoverFan.Item(
-                    id: a.id, title: a.title,
-                    coverURL: a.cover.flatMap {
-                        store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
-                    })
-            },
-            startIndex: apps.count > 1 ? Int.random(in: 0..<apps.count) : 0
-        ) { item in
-            mode = "events"
-            scrollTarget = item.id
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(apps, id: \.id) { a in
+                    Button {
+                        mode = "events"
+                        scrollTarget = a.id
+                    } label: {
+                        KHRemoteImage(urlString: a.cover.flatMap {
+                            store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                        })
+                        .frame(width: 72, height: 108)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(a.title)
+                }
+            }
         }
     }
 
@@ -2400,15 +2486,25 @@ struct NativeCharView: View {
             }
             .buttonStyle(.plain)
             if let np = t.nextPath {
+                // Build 99, Item 11: the timeline's Start
+                // button takes the web's .b-pri treatment
+                // (white pill, black text) like the header
+                // Start button — no blue.
                 Button {
                     openBook(np)
                 } label: {
                     Text((t.done ? "Read Again" : (t.read > 0 ? "Continue Reading" : "Start Reading"))
                          + khCfIssueSuffix(t.nextName))
                         .font(.subheadline.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 18)
+                        .frame(height: 40)
+                        .background(Color.white, in: Capsule())
+                        .foregroundStyle(.black)
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.blue)
+                .buttonStyle(.plain)
             }
             if open {
                 Text("Reading Order").font(.subheadline.bold()).foregroundStyle(.white)
@@ -2432,8 +2528,12 @@ struct NativeCharView: View {
                                 KHFAIcon(def: KHFA.check, height: 12).foregroundStyle(.green)
                             }
                             if x.next && !t.done {
+                                // Build 99, Item 11: white +
+                                // underlined, the web's link
+                                // treatment — no blue.
                                 Text(t.read > 0 ? "Continue" : "Read")
-                                    .font(.caption.bold()).foregroundStyle(.blue)
+                                    .font(.caption.bold()).foregroundStyle(.white)
+                                    .underline()
                             }
                         }
                         .contentShape(Rectangle())
@@ -2481,7 +2581,12 @@ struct NativeCharView: View {
                                     NavigationLink {
                                         NativeCharView(name: member, rx: entry.rx)
                                     } label: {
-                                        Text(member).font(.headline).foregroundStyle(.blue)
+                                        // Build 99, Item 11:
+                                        // white + underlined —
+                                        // no blue links.
+                                        Text(member).font(.headline)
+                                            .foregroundStyle(.white)
+                                            .underline()
                                     }
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 10) {
@@ -4644,8 +4749,13 @@ struct NativeCreatorView: View {
                             .foregroundStyle(.white.opacity(0.75))
                     }
                     if let src = note.src, let url = URL(string: src) {
-                        Link("Source", destination: url)
-                            .font(.caption.weight(.semibold))
+                        // Build 99, Item 11: white +
+                        // underlined — no blue links.
+                        Link(destination: url) {
+                            Text("Source").underline()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
                     }
                 }
             }

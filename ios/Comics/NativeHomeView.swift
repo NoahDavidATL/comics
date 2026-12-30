@@ -449,8 +449,14 @@ struct NativeHomeView: View {
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
                     if let src = entry.src, let url = URL(string: src) {
-                        Link("Source", destination: url)
-                            .font(.caption.weight(.semibold))
+                        // Build 99, Item 11: links are white
+                        // + underlined like the web's — no
+                        // blue links anywhere.
+                        Link(destination: url) {
+                            Text("Source").underline()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
                     }
                     Button {
                         if !router.presentNativeSeries(s.d) {
@@ -1186,6 +1192,12 @@ struct HeroCardView: View {
     var body: some View {
         VStack(spacing: 0) {
         GeometryReader { geo in
+        // Build 99, Items 1+2: the text column's hard
+        // width + rail-aware insets (khHeroTextColumn).
+        let column = khHeroTextColumn(
+            cardWidth: Double(geo.size.width),
+            railSide: router.systemBarReading?.side,
+            railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
         ZStack(alignment: .bottomLeading) {
             if isCustom {
                 KHRemoteImage(urlString: artURL)
@@ -1236,9 +1248,15 @@ struct HeroCardView: View {
                 // the title block follows). Logo first, then
                 // the tag line, then the text.
                 if isCustom, let logoURL {
-                    KHRemoteImage(urlString: logoURL)
-                        .frame(height: 64)
-                        .frame(maxWidth: 280, alignment: .leading)
+                    // Build 99, Item 1: the logo renders .fit
+                    // inside a box exactly the text column's
+                    // width — the whole mark scales down to
+                    // fit entirely, never clipped at either
+                    // edge (the .fill + 280pt max-width frame
+                    // let a wide logo run past the card).
+                    KHRemoteImage(urlString: logoURL, contentMode: .fit)
+                        .frame(width: column.width, height: 64, alignment: .leading)
+                        .clipped()
                 }
                 HStack(spacing: 8) {
                     Text(pill)
@@ -1269,9 +1287,16 @@ struct HeroCardView: View {
                     }
                 }
                 Text(pitch.name)
-                    .font(.largeTitle.bold())
+                    // Build 99, Item 2 (Noah): "Make the
+                    // font smaller. Text shouldn't go off
+                    // screen." largeTitle (34) -> title (28),
+                    // still wrapping to two lines inside the
+                    // hard column, with a scale floor so a
+                    // long name shrinks rather than clips.
+                    .font(.title.bold())
                     .foregroundStyle(.white)
                     .lineLimit(2)
+                    .minimumScaleFactor(0.8)
                 if !pitch.head.isEmpty {
                     Text(pitch.head)
                         .font(.headline)
@@ -1400,24 +1425,41 @@ struct HeroCardView: View {
                         .foregroundStyle(.white.opacity(0.65))
                 }
                 if let rel = heroRelease {
-                    Button {
-                        router.openExploreYear(rel.year)
-                    } label: {
-                        Text("Released: \(rel.label)")
-                            .font(.caption.weight(.semibold))
-                            .underline()
+                    // Build 99, Items 3 + 11: only the year
+                    // digits are the link ("Released: Dec "
+                    // and any span suffix stay plain), and
+                    // the link is white + underlined like
+                    // the web's links — no blue anywhere.
+                    let parts = khReleaseLinkParts(label: rel.label, year: rel.year)
+                    HStack(spacing: 0) {
+                        Text("Released: \(parts.prefix)")
+                        if !parts.link.isEmpty {
+                            Button {
+                                router.openExploreYear(rel.year)
+                            } label: {
+                                Text(parts.link).underline()
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.white)
+                        }
+                        if !parts.suffix.isEmpty {
+                            Text(parts.suffix)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.65))
                 }
             }
-            .padding(16)
-            // Item 32 + Item J (Noah, Dec 30): reserve the
-            // right rail — hero text wraps within the
-            // content area EXCLUDING the rail zone, like
-            // the web's hero body (right: 42% at ≥700px);
-            // only the background art bleeds full width.
-            .padding(.trailing, khHeroTextReserve(geo.size.width))
+            // Build 99, Items 1+2: the text block is a HARD
+            // frame of exactly the column width (a padded
+            // proposal could be defeated by fixed-size
+            // children — khHeroTextColumn), with the
+            // rail-aware insets around it; only the
+            // background art bleeds full width.
+            .frame(width: column.width, alignment: .leading)
+            .padding(.leading, column.leading)
+            .padding(.trailing, column.trailing)
+            .padding(.vertical, 16)
         }
         }
         .frame(height: 470)
@@ -2034,6 +2076,12 @@ struct EditionHeroView: View {
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
+            // Build 99, Items 1+2: same hard text column
+            // as the local hero (khHeroTextColumn).
+            let column = khHeroTextColumn(
+                cardWidth: Double(geo.size.width),
+                railSide: router.systemBarReading?.side,
+                railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
             ZStack(alignment: .bottomLeading) {
                 KHRemoteImage(urlString: artURL)
                     .frame(maxWidth: .infinity)
@@ -2043,9 +2091,13 @@ struct EditionHeroView: View {
                                startPoint: .center, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: 8) {
                     if let logoURL {
-                        KHRemoteImage(urlString: logoURL)
-                            .frame(height: 64)
-                            .frame(maxWidth: 280, alignment: .leading)
+                        // Build 99, Item 1: .fit inside a box
+                        // exactly the text column's width —
+                        // the whole logo scales down to fit,
+                        // never clipped at either edge.
+                        KHRemoteImage(urlString: logoURL, contentMode: .fit)
+                            .frame(width: column.width, height: 64, alignment: .leading)
+                            .clipped()
                     }
                     HStack(spacing: 8) {
                         Text(khShowcasePill(pitch, seriesName: nil, seriesCount: 0,
@@ -2065,9 +2117,14 @@ struct EditionHeroView: View {
                             .lineLimit(1)
                     }
                     Text(pitch.name)
-                        .font(.largeTitle.bold())
+                        // Build 99, Item 2: smaller title
+                        // (title, not largeTitle), wrapping
+                        // inside the hard column, scale floor
+                        // instead of clipping.
+                        .font(.title.bold())
                         .foregroundStyle(.white)
                         .lineLimit(2)
+                        .minimumScaleFactor(0.8)
                     if !pitch.head.isEmpty {
                         Text(pitch.head)
                             .font(.headline)
@@ -2124,22 +2181,36 @@ struct EditionHeroView: View {
                             .foregroundStyle(.white.opacity(0.65))
                     }
                     if let rel = heroRelease {
-                        Button {
-                            router.openExploreYear(rel.year)
-                        } label: {
-                            Text("Released: \(rel.label)")
-                                .font(.caption.weight(.semibold))
-                                .underline()
+                        // Build 99, Items 3 + 11: only the
+                        // year digits link; links are white
+                        // + underlined like the web's.
+                        let parts = khReleaseLinkParts(label: rel.label, year: rel.year)
+                        HStack(spacing: 0) {
+                            Text("Released: \(parts.prefix)")
+                            if !parts.link.isEmpty {
+                                Button {
+                                    router.openExploreYear(rel.year)
+                                } label: {
+                                    Text(parts.link).underline()
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.white)
+                            }
+                            if !parts.suffix.isEmpty {
+                                Text(parts.suffix)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.65))
                     }
                 }
-                .padding(16)
-                // Item J: same rail reserve as the local
-                // hero — text wraps clear of the floating
-                // sidebar (the edition hero missed it).
-                .padding(.trailing, khHeroTextReserve(geo.size.width))
+                // Build 99, Items 1+2: hard column frame +
+                // rail-aware insets (see HeroCardView) —
+                // supersedes the Item J padding reserve.
+                .frame(width: column.width, alignment: .leading)
+                .padding(.leading, column.leading)
+                .padding(.trailing, column.trailing)
+                .padding(.vertical, 16)
             }
             }
             .frame(height: 470)

@@ -33,6 +33,13 @@ enum KHFA {
     static let info = KHFAIconDef(viewW: 192, viewH: 512, path: "M48 80a48 48 0 1 1 96 0A48 48 0 1 1 48 80zM0 224c0-17.7 14.3-32 32-32l64 0c17.7 0 32 14.3 32 32l0 224 32 0c17.7 0 32-14.3 32 32s-14.3 32-32 32L32 512c-17.7 0-32-14.3-32-32s14.3-32 32-32l32 0 0-192-32 0c-17.7 0-32-14.3-32-32z")
     /// fa-bell (home.js BELLI).
     static let bell = KHFAIconDef(viewW: 448, viewH: 512, path: "M224 0c-17.7 0-32 14.3-32 32l0 19.2C119 66 64 130.6 64 208l0 18.8c0 47-17.3 92.4-48.5 127.6l-7.4 8.3c-8.4 9.4-10.4 22.9-5.3 34.4S19.4 416 32 416l384 0c12.6 0 24-7.4 29.2-18.9s3.1-25-5.3-34.4l-7.4-8.3C401.3 319.2 384 273.9 384 226.8l0-18.8c0-77.4-55-142-128-156.8L256 32c0-17.7-14.3-32-32-32zm45.3 493.3c12-12 18.7-28.3 18.7-45.3l-64 0-64 0c0 17 6.7 33.3 18.7 45.3s28.3 18.7 45.3 18.7s33.3-6.7 45.3-18.7z")
+    /// fa-bolt, solid (Font Awesome 6 path data). NOT a
+    /// web-parity glyph: Noah directed it for the character
+    /// page's powers button (build 99, Item 15 — "I like a
+    /// white lightning bolt instead of the i"), where the
+    /// web uses fa-info. Owner-directed divergence, kept to
+    /// that one button.
+    static let bolt = KHFAIconDef(viewW: 448, viewH: 512, path: "M349.4 44.6c5.9-13.7 1.5-29.7-10.6-38.5s-28.6-8-39.9 1.8l-256 224c-10 8.8-13.6 22.9-8.9 35.3S50.7 288 64 288H175.5L98.6 467.4c-5.9 13.7-1.5 29.7 10.6 38.5s28.6 8 39.9-1.8l256-224c10-8.8 13.6-22.9 8.9-35.3s-16.6-20.7-30-20.7H272.5L349.4 44.6z")
     /// fa-book (home.js BOOKI).
     static let book = KHFAIconDef(viewW: 448, viewH: 512, path: "M96 0C43 0 0 43 0 96L0 416c0 53 43 96 96 96l288 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-16 0 0-64 16 0c17.7 0 32-14.3 32-32l0-320c0-17.7-14.3-32-32-32L96 0zM64 416c0-17.7 14.3-32 32-32l208 0 0 64L96 448c-17.7 0-32-14.3-32-32z")
     /// fa-trash (home.js TRASHI).

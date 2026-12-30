@@ -229,6 +229,27 @@ final class ChromeGeometryTests: XCTestCase {
         XCTAssertFalse(reading.isCompactPill)
     }
 
+    func testReadingReportsWhichSideTheBarHugs() {
+        // Build 99, Item 2: the hero text column clears the
+        // rail on whichever side it floats — the reading now
+        // carries the side. The Duo pose floats the pill on
+        // the RIGHT (Noah's Dec 30 screenshot); the iPad
+        // sidebar hugs the leading edge; a bottom bar has
+        // no side.
+        let duo = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 322, y: 327, width: 78, height: 261),
+            windowSize: CGSize(width: 412, height: 915))
+        XCTAssertEqual(duo.side, .trailing)
+        let ipad = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 0, y: 0, width: 302, height: 1112),
+            windowSize: CGSize(width: 834, height: 1112))
+        XCTAssertEqual(ipad.side, .leading)
+        let bottom = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 0, y: 769, width: 393, height: 83),
+            windowSize: CGSize(width: 393, height: 852))
+        XCTAssertNil(bottom.side)
+    }
+
     // MARK: Shell wiring (source checks)
     //
     // The shell needs the full app to run, so these pin build 27's

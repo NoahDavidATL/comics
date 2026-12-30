@@ -227,6 +227,11 @@ final class KHImageLoader {
 
 struct KHRemoteImage: View {
     let urlString: String?
+    /// .fill everywhere except the hero logos (build 99,
+    /// Item 1): a logo must render .fit so the WHOLE mark
+    /// scales inside its box — .fill let a wide logo's
+    /// aspect width run past the hero card and clip.
+    var contentMode: ContentMode = .fill
     @State private var image: UIImage? = nil
 
     var body: some View {
@@ -234,7 +239,7 @@ struct KHRemoteImage: View {
             if let image {
                 Image(uiImage: image)
                     .resizable()
-                    .aspectRatio(contentMode: .fill)
+                    .aspectRatio(contentMode: contentMode)
             } else {
                 Rectangle().fill(Color.secondary.opacity(0.15))
             }

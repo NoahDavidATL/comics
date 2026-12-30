@@ -672,6 +672,24 @@ func khReleaseLabel(iss: [String: KHIssueMeta],
     return ("\(fy)-\(String(format: "%02d", ly % 100))", fy)
 }
 
+/// Build 99, Item 3 (Noah, Dec 30): "Only the year links."
+/// The release line renders as plain text + linked year
+/// digits + plain text — in "Released: Dec 2026" only
+/// "2026" is the link; in the span form "Released:
+/// 2025-26" only the start-year digits "2025" link (to
+/// the start year in Explore Years, per the earlier
+/// ruling) and "-26" stays plain. Splits the label around
+/// the FIRST occurrence of the start year's digits; a
+/// label that doesn't contain them comes back all-prefix
+/// (no link rendered).
+func khReleaseLinkParts(label: String, year: Int)
+    -> (prefix: String, link: String, suffix: String) {
+    let ys = "\(year)"
+    guard let r = label.range(of: ys) else { return (label, "", "") }
+    return (String(label[..<r.lowerBound]), ys,
+            String(label[r.upperBound...]))
+}
+
 /// "Dec 2026" from a yyyy-MM-dd date (khFmtMonth with the
 /// abbreviated month Noah's label format uses).
 func khFmtMonthShort(_ iso: String) -> String {

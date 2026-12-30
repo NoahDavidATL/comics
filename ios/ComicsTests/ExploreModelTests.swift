@@ -289,3 +289,69 @@ final class Dec30EventHeaderTests: XCTestCase {
         XCTAssertEqual(khEventYearsText(ev([2019, 2021])), "2019–2021")
     }
 }
+
+// MARK: - Build 99: Explore chips + tile fan (Items 4–8)
+
+final class Build99ExploreTests: XCTestCase {
+    /// Item 5: ONE chip height across Explore — the tab
+    /// chips and the sort/filter pills both render at
+    /// exactly this constant (the web .seg height).
+    func testSingleChipHeight() {
+        XCTAssertEqual(khExploreChipHeight, 38, accuracy: 0.001)
+    }
+
+    /// Items 6+7: the tile box is one fixed height, and
+    /// the fan's center cover is capped at the box minus
+    /// exactly twice the reduced vertical padding.
+    func testTileBoxFormula() {
+        XCTAssertEqual(khTileBoxHeight, 128, accuracy: 0.001)
+        XCTAssertEqual(khTileBoxVPadding, 10, accuracy: 0.001)
+        XCTAssertEqual(khTileBoxHeight - 2 * khTileBoxVPadding, 108,
+                       accuracy: 0.001)
+        // A wide tile's center cover hits the cap exactly.
+        let hs = khTileFanCoverHeights(tileWidth: 400)
+        XCTAssertEqual(hs.center, 108, accuracy: 0.001)
+    }
+
+    /// The center cover takes the web's two-cover size —
+    /// (tileWidth + 20) / 2 wide at the 2:3 aspect — under
+    /// the cap, whatever the fan's count (the function
+    /// takes no count: 1-, 2- and 3-cover fans stand the
+    /// same height by construction).
+    func testTileFanCenterUsesTwoCoverSize() {
+        // Phone tile, 171pt: (171 + 20) * 0.75 = 143.25
+        // uncapped — the box cap binds first, and the fan
+        // (144.3pt wide at the cap) still fits the tile.
+        XCTAssertEqual(khTileFanCoverHeights(tileWidth: 171).center, 108,
+                       accuracy: 0.001)
+        // Below ~144pt of tile the fan-fit pass binds
+        // before the two-cover size does: at 120 the raw
+        // center would be 105 with a 139.2pt fan, so it
+        // scales to keep the whole fan inside the tile.
+        let hs = khTileFanCoverHeights(tileWidth: 120)
+        XCTAssertEqual(hs.center, 105 * 120 / 139.2, accuracy: 0.01)
+        XCTAssertLessThan(hs.center, 105)
+    }
+
+    /// Item 8: side covers are khTileSideRatio of the
+    /// center (the web's 78%).
+    func testTileFanSideRatio() {
+        XCTAssertEqual(khTileSideRatio, 0.78, accuracy: 0.001)
+        let hs = khTileFanCoverHeights(tileWidth: 400)
+        XCTAssertEqual(hs.side, hs.center * 0.78, accuracy: 0.001)
+        XCTAssertLessThan(hs.side, hs.center)
+    }
+
+    /// Item L kept: on a very narrow tile the fan shrinks
+    /// to stay inside its own tile — total overlapped
+    /// width never exceeds the tile width.
+    func testTileFanStaysInsideNarrowTiles() {
+        for w in [80.0, 100.0, 120.0] {
+            let hs = khTileFanCoverHeights(tileWidth: w)
+            let fanWidth = hs.center * 2 / 3 + 2 * (hs.side * 2 / 3) - 40
+            XCTAssertLessThanOrEqual(fanWidth, w + 0.001,
+                                     "fan overflows a \(w)pt tile")
+            XCTAssertGreaterThan(hs.center, 0)
+        }
+    }
+}

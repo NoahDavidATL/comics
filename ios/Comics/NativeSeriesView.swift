@@ -580,16 +580,36 @@ struct KHSeriesDetailsSheet: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.white.opacity(0.55))
                                     .frame(width: 76, alignment: .leading)
-                                Button {
-                                    dismiss()
-                                    router.openExploreYear(release.year)
-                                } label: {
-                                    Text(release.label)
-                                        .font(.subheadline.weight(.semibold))
-                                        .underline()
+                                // Build 99, Items 3 + 11: only
+                                // the year digits link, white +
+                                // underlined like the web's —
+                                // the rest of the label is a
+                                // plain detail value.
+                                let parts = khReleaseLinkParts(label: release.label, year: release.year)
+                                HStack(spacing: 0) {
+                                    if !parts.prefix.isEmpty {
+                                        Text(parts.prefix)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.white.opacity(0.9))
+                                    }
+                                    if !parts.link.isEmpty {
+                                        Button {
+                                            dismiss()
+                                            router.openExploreYear(release.year)
+                                        } label: {
+                                            Text(parts.link)
+                                                .font(.subheadline.weight(.semibold))
+                                                .underline()
+                                        }
+                                        .buttonStyle(.plain)
+                                        .foregroundStyle(.white)
+                                    }
+                                    if !parts.suffix.isEmpty {
+                                        Text(parts.suffix)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.white.opacity(0.9))
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
                             }
                         }
                     }
@@ -1106,21 +1126,34 @@ struct KHCredText: View {
 
     var body: some View {
         let segs = khCredSegments(text, names: names)
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
-                if let name = seg.name {
-                    Button {
-                        if !router.presentNativeCreator(name) {
-                            router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
+        // Build 99, Item 2: the credit line must WRAP. As a
+        // plain HStack of segments it could never wrap —
+        // its ideal width defeated the hero's proposal and
+        // every hero text then laid out at that width and
+        // clipped (Noah's Dec 30 screenshot). The flow
+        // layout wraps segment-by-segment inside whatever
+        // width the parent offers; when every segment is
+        // plain text the line is one Text, so it wraps
+        // word-by-word like the web's.
+        if segs.allSatisfy({ $0.name == nil }) {
+            Text(text)
+        } else {
+            KHFlowLayout(spacing: 0) {
+                ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
+                    if let name = seg.name {
+                        Button {
+                            if !router.presentNativeCreator(name) {
+                                router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
+                            }
+                        } label: {
+                            Text(seg.text)
+                                .underline()
                         }
-                    } label: {
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                    } else {
                         Text(seg.text)
-                            .underline()
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white)
-                } else {
-                    Text(seg.text)
                 }
             }
         }

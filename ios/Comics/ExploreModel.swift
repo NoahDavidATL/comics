@@ -174,6 +174,56 @@ func khLibraryPath(forVariantRel rel: String) -> String {
 /// "More Events" section.)
 let khExploreTabs = ["Events", "Characters", "Locations", "Creators", "Reading Orders", "Years"]
 
+/// Build 99, Item 5 (Noah, Dec 30): ONE chip height across
+/// Explore — the tab chips and the Events sort/filter
+/// pills are both exactly this tall, from this one
+/// constant. (Build 98 claimed the unification but the
+/// pills' capsule quietly carried +10pt of "hit area"
+/// padding INSIDE the background, rendering 48pt against
+/// the tabs' 38.) It is also the web .seg chip height
+/// (min-height 38px). Any extra hit area lives OUTSIDE
+/// the capsule.
+let khExploreChipHeight: Double = 38
+
+/// Build 99, Items 6–8 (Noah, Dec 30): the Explore tile's
+/// cover box is ONE fixed height for every tile in the
+/// grid — event, character, location, whatever the covers
+/// inside it — and the fan's covers fill it to exactly
+/// the reduced vertical padding (build 98: a 168pt box
+/// with ~31pt of empty dark space above and below a
+/// 3-cover fan on a phone-width tile).
+let khTileBoxHeight: Double = 128
+/// The box's vertical padding: the center cover never
+/// gets taller than the box minus twice this.
+let khTileBoxVPadding: Double = 10
+/// The fan's side covers render at this fraction of the
+/// center cover's height — the web's own round-8 rule
+/// (.fan.f3 img:not(.mid) at 78% of the mid cover).
+let khTileSideRatio: Double = 0.78
+
+/// The fan's cover heights for a tile of the given width.
+/// The center cover takes the web's TWO-cover size —
+/// width (tileWidth + 20) / 2 at the 2:3 cover aspect —
+/// whatever the fan's count, so a 1-, 2- and 3-cover fan
+/// all stand the same height; the box cap then keeps the
+/// vertical padding exact, and a final fit pass shrinks
+/// the fan (never the box) if its overlapped width would
+/// exceed a very narrow tile (Item L: the fan stays
+/// self-contained). Side covers follow khTileSideRatio.
+func khTileFanCoverHeights(tileWidth: Double)
+    -> (center: Double, side: Double) {
+    var center = min((tileWidth + 20) * 0.75,
+                     khTileBoxHeight - 2 * khTileBoxVPadding)
+    center = max(0, center)
+    // Fan width at these heights: center cover + two side
+    // covers, each side overlapped by 20pt.
+    let fanWidth = center * (2.0 / 3.0) * (1 + 2 * khTileSideRatio) - 40
+    if fanWidth > tileWidth, fanWidth > 0 {
+        center *= tileWidth / fanWidth
+    }
+    return (center, center * khTileSideRatio)
+}
+
 enum KHEventSort: Equatable {
     case newest, oldest, az
 }

@@ -3491,6 +3491,56 @@ func khHeroTextReserve(_ width: Double) -> Double {
     width >= 700 ? width * 0.42 : 44
 }
 
+/// Build 99, Items 1+2 (Noah, Dec 30): the hero text
+/// column, computed from the card's own width and the
+/// shell's REAL bar reading. Build 98's heroes padded the
+/// text block, but a padded proposal can be defeated —
+/// the tag line's fixed-size pill and the .fill logo
+/// report ideal widths past the proposal, the stack then
+/// lays every text out at that wider width, and the card's
+/// clip cuts them at its edge (Noah's shot: the title,
+/// hook, description and credits all ran to the card's
+/// right edge and off). The views now give the column an
+/// explicit frame of exactly `width`, so no child can
+/// widen it: every hero text wraps inside the column,
+/// always.
+///
+/// The reserve also follows the rail: when the chrome is
+/// in sidebar form, the bar floats over the content on
+/// its own side (the Duo pose puts it on the RIGHT, where
+/// the old trailing-only 44pt reserve was measured against
+/// nothing) — the column clears the strip the bar
+/// actually occupies, on whichever side that is, at
+/// compact widths too. The card sits 12pt inside the
+/// window and the column's base inset is 16pt, so the
+/// strip needs `strip - 20` of reserve to leave the text
+/// clear of the bar.
+func khHeroRailClearance(_ strip: Double) -> Double {
+    max(0, strip - 20)
+}
+
+func khHeroTextColumn(cardWidth: Double, railSide: KHBarSide?,
+                      railStrip: Double)
+    -> (leading: Double, trailing: Double, width: Double) {
+    let clearance = khHeroRailClearance(railStrip)
+    let leading = 16 + (railSide == .leading ? clearance : 0)
+    let trailing = 16 + max(khHeroTextReserve(cardWidth),
+                            railSide == .trailing ? clearance : 0)
+    return (leading, trailing, max(0, cardWidth - leading - trailing))
+}
+
+/// The showcase logo lives in the same column as the
+/// text: its box is exactly the column's width, so a wide
+/// logo scales DOWN to fit entirely — never clipped at
+/// either edge (build 98 rendered it .fill inside a
+/// 280pt max-width frame, and a wide logo's aspect-fill
+/// width ran past the card).
+func khHeroLogoMaxWidth(cardWidth: Double, railSide: KHBarSide?,
+                        railStrip: Double) -> Double {
+    khHeroTextColumn(cardWidth: cardWidth, railSide: railSide,
+                     railStrip: railStrip).width
+}
+
 // MARK: - Item K: wide-row spacing (Noah's Home rhythm rule)
 //
 // Wide-card sections (rows rendered as wide pitch cards:

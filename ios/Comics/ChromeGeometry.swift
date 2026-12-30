@@ -228,6 +228,14 @@ enum ShellChrome {
 
 // MARK: - The system bar's rendered form
 
+/// Which vertical edge a sidebar-form bar hugs (nil when the
+/// bar is a bottom bar). Content that must clear the bar —
+/// the hero text column — needs the side, not just the strip.
+enum KHBarSide: Equatable {
+    case leading
+    case trailing
+}
+
 enum SystemBarGeometry {
     enum Form: Equatable {
         case sidebar
@@ -236,6 +244,9 @@ enum SystemBarGeometry {
 
     struct Reading: Equatable {
         var form: Form
+        /// The vertical edge a sidebar-form bar hugs; nil for
+        /// the bottom form.
+        var side: KHBarSide? = nil
         /// How much of the window's edge the bar occupies on its own
         /// side: for a sidebar, the distance from the nearer vertical
         /// edge to the bar's far edge; for a bottom bar, from the
@@ -276,7 +287,8 @@ enum SystemBarGeometry {
             let leading = frame.minX < windowSize.width / 2
             let strip = leading ? frame.maxX : windowSize.width - frame.minX
             let pill = frame.minY > 8 && frame.maxY < windowSize.height - 8
-            return Reading(form: .sidebar, occupiedStrip: strip, isCompactPill: pill)
+            return Reading(form: .sidebar, side: leading ? .leading : .trailing,
+                           occupiedStrip: strip, isCompactPill: pill)
         }
         return Reading(
             form: .bottomBar,
