@@ -1,5 +1,4 @@
 import XCTest
-@testable import Comics
 
 /// Phase 1 (native Home) model tests. The golden values were
 /// produced by running home.js's own functions in node against the
