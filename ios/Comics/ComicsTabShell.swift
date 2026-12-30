@@ -119,24 +119,7 @@ struct ComicsTabShell: View {
 
             VStack(spacing: 4) {
                 ForEach(tabs, id: \.tab) { item in
-                    let selected = router.selectedTab == item.tab
-                    Button {
-                        router.selectedTab = item.tab
-                    } label: {
-                        Image(systemName: selected ? item.selectedIcon : item.icon)
-                            .font(.system(size: 21))
-                            .foregroundStyle(selected ? accent : Color.white.opacity(0.78))
-                            .frame(width: 48, height: 48)
-                            .background {
-                                if selected {
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(Color.white.opacity(0.16))
-                                }
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.title)
+                    railTabButton(item)
                 }
             }
 
@@ -149,22 +132,52 @@ struct ComicsTabShell: View {
         .padding(.vertical, 10)
         .frame(width: 62)
         .frame(maxHeight: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .fill(Color.black.opacity(0.45))
-                )
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
-        )
+        .background { railBackground }
+        .overlay { railBorder }
         .shadow(color: .black.opacity(0.4), radius: 14, x: -4)
         .padding(.top, geo.safeAreaInsets.top + 8)
         .padding(.bottom, geo.safeAreaInsets.bottom + 8)
         .padding(.trailing, geo.safeAreaInsets.right + 10)
+    }
+
+    private var railBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        return shape
+            .fill(.ultraThinMaterial)
+            .overlay(shape.fill(Color.black.opacity(0.45)))
+    }
+
+    private var railBorder: some View {
+        RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
+    }
+
+    private func railTabButton(_ item: TabItem) -> some View {
+        let selected = router.selectedTab == item.tab
+        return Button {
+            router.selectedTab = item.tab
+        } label: {
+            railTabIcon(item, selected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.title)
+    }
+
+    private func railTabIcon(_ item: TabItem, selected: Bool) -> some View {
+        Image(systemName: selected ? item.selectedIcon : item.icon)
+            .font(.system(size: 21))
+            .foregroundStyle(selected ? accent : Color.white.opacity(0.78))
+            .frame(width: 48, height: 48)
+            .background { railTabHighlight(selected: selected) }
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func railTabHighlight(selected: Bool) -> some View {
+        if selected {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(0.16))
+        }
     }
 
     private func railUtilityButton(systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
