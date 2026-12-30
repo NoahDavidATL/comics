@@ -911,16 +911,17 @@ extension KHSearchEngine {
     // MARK: Creators (splitNames / fixName / creatorIndex)
 
 
-    /// canon(): the web's canonical-name map. NOTE: the web also folds in
-    /// KN.cr from explore-notes.js, which is not part of the search data
-    /// layer (not fetched by the sheet either — it arrives with another
-    /// page script); v1 builds canon from the hardcoded list + KD
-    /// creators only.
+    /// canon(): the web's canonical-name map — the hardcoded
+    /// list, KD creators, and the notes.json creator names
+    /// (KN.cr), folded in exactly as home.js canon() does. The
+    /// store loads notes.json with the rest of the Explore data,
+    /// so the v1 compromise noted in the Dec 30 audit is closed.
     func canonMap() -> [String: String] {
         if let c = canonMapCache { return c }
         var m: [String: String] = [:]
         for n in Self.canonNames { m[n.lowercased()] = n }
         for c in store.kdCreators { m[c.name.lowercased()] = c.name }
+        for n in store.notesCr.keys { m[n.lowercased()] = n }
         canonMapCache = m
         return m
     }
@@ -1493,4 +1494,253 @@ extension KHSearchEngine {
         }
         return out
     }
+
+    // MARK: Explore global search (KH_GS.query, home.js)
+
+    /// One KH_GS group result set, in web group order.
+    func gsQuery(_ text: String) -> [String: [KHGsRow]] {
+        var out: [String: [KHGsRow]] = [
+            "chars": [], "teams": [], "events": [], "series": [],
+            "orders": [], "creators": [], "locs": [], "pubs": [], "years": [],
+        ]
+        let parsed = khSearchParse(text)
+        let terms = parsed.textTerms
+        let qn = terms.map { KHU.string($0) }.joined(separator: " ")
+        if terms.isEmpty && parsed.num == nil { return out }
+        let sterms = terms
+        // Series: searchHit over non-dup rows; the numeric-only
+        // query falls back to hitting on the number itself.
+        var res: [KHSeriesRow] = []
+        if !sterms.isEmpty {
+            res = store.series.filter { !$0.dup && matcher.searchHit($0.n, sterms) }
+        } else if let num = parsed.num {
+            let nt = [KHU.units(num)]
+            res = store.series.filter { !$0.dup && matcher.searchHit($0.n, nt) }
+        }
+        res.sort { a, b in
+            let xa = !sterms.isEmpty && !matcher.searchExact(a.n, sterms) ? 1 : 0
+            let xb = !sterms.isEmpty && !matcher.searchExact(b.n, sterms) ? 1 : 0
+            if xa != xb { return xa < xb }
+            let ra = khGsRank(khPlain(a.n), qn) == 0 ? 0 : 1
+            let rb = khGsRank(khPlain(b.n), qn) == 0 ? 0 : 1
+            if ra != rb { return ra < rb }
+            return a.c > b.c
+        }
+        out["series"] = res.map { s in
+            KHGsRow(title: s.n, sub: s.p + " \u{00B7} " + khGsTitle(countText(s)),
+                    imgPath: s.f, seriesDir: s.d)
+        }
+        // Years: a 4-digit numeric query prefix-matches year keys.
+        if let num = parsed.num, num.count == 4, Int(num) != nil, let yrs = store.yrs {
+            var byYear: [Int: [KHSeriesRow]] = [:]
+            for (dir, ymap) in yrs {
+                guard let row = store.byDir[dir] else { continue }
+                for yk in ymap.keys {
+                    if let y = Int(yk) { byYear[y, default: []].append(row) }
+                }
+            }
+            let years = byYear.keys.filter { $0 <= 2026 && String($0).hasPrefix(num) }
+                .sorted(by: >)
+            out["years"] = years.compactMap { y in
+                guard let list = byYear[y], !list.isEmpty else { return nil }
+                let fanS = list.filter { store.covers[$0.k] != nil || ($0.v != nil && $0.v != "0") }
+                return KHGsRow(title: String(y), sub: "\(list.count) Series",
+                               imgPath: fanS.first?.f ?? list.first?.f, year: y)
+            }
+        }
+        if terms.isEmpty { return out }
+        // Characters (+ Teams split by R9.TEAMS membership).
+        var charRows: [KHGsRow] = []
+        for c in store.kdChars where matcher.qHit(c.name, terms) {
+            let m = matchAll(c.rx)
+            if m.isEmpty { continue }
+            charRows.append(KHGsRow(
+                title: c.name, sub: "\(m.count) Series",
+                imgURL: store.charArtURL(name: c.name),
+                imgPath: m.first?.f,
+                charName: c.name, charRx: c.rx,
+                rank: khGsRank(c.name, qn), count: m.count))
+        }
+        charRows.sort { ($0.rank, -$0.count) < ($1.rank, -$1.count) }
+        out["teams"] = charRows.filter { store.r9Teams[$0.title] != nil }
+        out["chars"] = charRows.filter { store.r9Teams[$0.title] == nil }
+        // Events: r10 events first, then KD topic events with no
+        // r10 namesake.
+        var evs: [KHGsRow] = []
+        var seen = Set<String>()
+        for ev in store.events {
+            if !evVisible(ev) { continue }
+            let key = khGsNorm(ev.n)
+            if seen.contains(key) { continue }
+            let hay = ev.n + " " + evName(ev) + " " + ev.b.joined(separator: " ")
+                + " " + (ev.app ?? "")
+            if !matcher.qHit(hay, terms) { continue }
+            seen.insert(key)
+            let lead = khGsFanPaths(evLead(ev)) { p in
+                store.coverURL(path: p) != nil ? p : nil
+            }
+            evs.append(KHGsRow(
+                title: evName(ev),
+                sub: evYears(ev) + " \u{00B7} " + evCount(ev),
+                imgPath: lead.first, eventId: ev.id,
+                tag: ev.b.first ?? "",
+                rank: min(khGsRank(evName(ev), qn), khGsRank(ev.n, qn)),
+                count: ev.y.count > 1 ? ev.y[1] : (ev.y.first ?? 0)))
+        }
+        for e in store.kdEvents {
+            let key = khGsNorm(e.name)
+            if seen.contains(key) { continue }
+            if store.events.contains(where: {
+                ($0.app ?? "").split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.contains(e.name)
+            }) { continue }
+            if !matcher.qHit(e.name, terms) { continue }
+            let m = matchAll(e.rx)
+            if m.isEmpty { continue }
+            seen.insert(key)
+            let fanS = m.filter { store.covers[$0.k] != nil || ($0.v != nil && $0.v != "0") }
+            evs.append(KHGsRow(
+                title: e.name, sub: "\(m.count) Series",
+                imgPath: fanS.first?.f ?? m.first?.f,
+                topicName: e.name, topicRx: e.rx,
+                rank: khGsRank(e.name, qn), count: 0))
+        }
+        evs.sort { ($0.rank, -$0.count) < ($1.rank, -$1.count) }
+        out["events"] = evs
+        // Reading Orders: owned, deduped by normalized name,
+        // "Everything Else" excluded.
+        var ords: [KHGsRow] = []
+        var ordSeen = Set<String>()
+        for (i, g) in store.orders.enumerated() {
+            if g.n.range(of: "^everything else", options: [.regularExpression, .caseInsensitive]) != nil { continue }
+            if !matcher.qHit(g.n, terms) { continue }
+            let own = ordOwned(g)
+            if own.isEmpty { continue }
+            let key = khGsNorm(g.n)
+            if ordSeen.contains(key) { continue }
+            ordSeen.insert(key)
+            let full = own.map { khFullPath($0) }
+            let fanP = khGsFanPaths(full) { p in
+                store.coverURL(path: p) != nil ? p : nil
+            }
+            ords.append(KHGsRow(
+                title: g.n, sub: khGsTitle(khNBooksOrIssues(full)),
+                imgPath: fanP.first, ordIndex: i,
+                rank: khGsRank(g.n, qn)))
+        }
+        ords.sort { $0.rank < $1.rank }
+        out["orders"] = ords
+        // Creators: the credit index first, then KD creators
+        // whose showcase pitches are not already covered.
+        var crs: [KHGsRow] = []
+        var cseen = Set<String>()
+        if store.iss != nil {
+            let cx = creatorIndex()
+            for n in cx.keys.filter({ matcher.qHit($0, terms) }) {
+                guard let x = cx[n] else { continue }
+                let list = x.dirs.compactMap { store.byDir[$0] }
+                let ps = x.cv.sorted { khNatLess($0, $1) }
+                var imgs: [String] = []
+                if !ps.isEmpty && x.wr == 0 {
+                    imgs = khGsFanPaths(ps) { p in store.coverURL(path: p) != nil ? p : nil }
+                } else {
+                    imgs = list.filter { store.covers[$0.k] != nil || ($0.v != nil && $0.v != "0") }
+                        .prefix(3).map { $0.f ?? "" }.filter { !$0.isEmpty }
+                }
+                if imgs.isEmpty {
+                    let extra = khGsFanPaths(ps) { p in store.coverURL(path: p) != nil ? p : nil }
+                    imgs = (list.filter { store.covers[$0.k] != nil || ($0.v != nil && $0.v != "0") }
+                        .prefix(3).map { $0.f ?? "" }.filter { !$0.isEmpty } + extra).prefix(3).map { $0 }
+                }
+                if list.isEmpty && ps.isEmpty { continue }
+                let role = x.wr > 0 && (x.ar > 0 || !ps.isEmpty) ? "Writer & Artist"
+                    : x.wr > 0 ? "Writer"
+                    : (x.ar > 0 || !ps.isEmpty) ? "Artist" : "Creator"
+                cseen.insert(khCrNameKey(n))
+                crs.append(KHGsRow(
+                    title: n, sub: role + " \u{00B7} \(list.count) Series",
+                    fanPaths: imgs, creatorName: n,
+                    rank: khGsRank(n, qn), count: max(list.count, x.n)))
+            }
+        }
+        for c in store.kdCreators {
+            if cseen.contains(khCrNameKey(c.name)) { continue }
+            if !matcher.qHit(c.name, terms) { continue }
+            let ss = store.pitches.filter { c.ids.contains($0.id) }
+                .compactMap { store.byDir[$0.dir] }
+            if ss.isEmpty { continue }
+            cseen.insert(khCrNameKey(c.name))
+            let fanS = ss.filter { store.covers[$0.k] != nil || ($0.v != nil && $0.v != "0") }
+            crs.append(KHGsRow(
+                title: c.name, sub: "Creator \u{00B7} \(ss.count) Series",
+                fanPaths: fanS.prefix(3).map { $0.f ?? "" }.filter { !$0.isEmpty },
+                creatorName: c.name,
+                rank: khGsRank(c.name, qn), count: ss.count))
+        }
+        crs.sort { a, b in
+            let xa = matcher.qExact(a.title, terms) ? 0 : 1
+            let xb = matcher.qExact(b.title, terms) ? 0 : 1
+            if xa != xb { return xa < xb }
+            if a.rank != b.rank { return a.rank < b.rank }
+            return a.count > b.count
+        }
+        out["creators"] = crs
+        // Locations.
+        var locs: [KHGsRow] = []
+        for l in store.r9Locations where matcher.qHit(l.n + " " + l.g, terms) {
+            let m = matchAll(l.rx).filter { !$0.m }
+            if m.isEmpty { continue }
+            let pick = m.sorted { $0.c > $1.c }
+                .first { store.covers[$0.k] != nil || ($0.v != nil && $0.v != "0") } ?? m.first
+            locs.append(KHGsRow(
+                title: l.n,
+                sub: (l.g.isEmpty ? "" : l.g + " \u{00B7} ") + "\(m.count) Series",
+                imgPath: pick?.f, imgURL: store.locArtURL(id: l.id),
+                locId: l.id, rank: khGsRank(l.n, qn), count: m.count))
+        }
+        locs.sort { ($0.rank, -$0.count) < ($1.rank, -$1.count) }
+        out["locs"] = locs
+        // Publishers.
+        var byPub: [String: [KHSeriesRow]] = [:]
+        for s in store.series where !s.p.isEmpty {
+            byPub[s.p, default: []].append(s)
+        }
+        var pubs: [KHGsRow] = []
+        for (n, list) in byPub where matcher.qHit(n, terms) {
+            let sorted = list.sorted { $0.c > $1.c }
+            let fanS = sorted.filter { store.covers[$0.k] != nil || ($0.v != nil && $0.v != "0") }
+            pubs.append(KHGsRow(
+                title: n, sub: "\(list.count) Series",
+                fanPaths: fanS.prefix(3).map { $0.f ?? "" }.filter { !$0.isEmpty },
+                pubName: n, rank: khGsRank(n, qn), count: list.count))
+        }
+        pubs.sort { ($0.rank, -$0.count) < ($1.rank, -$1.count) }
+        out["pubs"] = pubs
+        return out
+    }
+}
+
+/// One Explore global-search result row (KH_GS.query's row
+/// shapes): a title/sub line, a cover path or direct art URL,
+/// an optional 3-cover fan, and the navigation payload.
+struct KHGsRow {
+    var title: String
+    var sub: String
+    var imgPath: String? = nil
+    var imgURL: String? = nil
+    var fanPaths: [String] = []
+    var seriesDir: String? = nil
+    var eventId: String? = nil
+    var topicName: String? = nil
+    var topicRx: String? = nil
+    var ordIndex: Int? = nil
+    var locId: String? = nil
+    var pubName: String? = nil
+    var year: Int? = nil
+    var creatorName: String? = nil
+    var charName: String? = nil
+    var charRx: String? = nil
+    var tag: String = ""
+    var rank: Int = 3
+    var count: Int = 0
 }

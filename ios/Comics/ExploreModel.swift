@@ -1411,3 +1411,92 @@ func khEvsForChar(_ events: [KHEvent], name: String, rx: String,
     }
     return list.sorted { ownCount($0) > ownCount($1) }.prefix(limit).map { $0 }
 }
+
+// MARK: - Explore global search (§13, KH_GS.query / explore-tools)
+//
+// The grouping rules live in the engine (SearchMatcher); what
+// lives here is the pure ranking/ titling the results use.
+
+/// The KH_GS groups in web order.
+let khGsGroups: [(id: String, label: String)] = [
+    ("chars", "Characters"), ("teams", "Teams"), ("events", "Events"),
+    ("series", "Series"), ("orders", "Reading Orders"),
+    ("creators", "Creators"), ("locs", "Locations"),
+    ("pubs", "Publishers"), ("years", "Years"),
+]
+
+/// normQ for ranking: lowercase, non-alphanumeric runs become
+/// one space, trimmed.
+func khGsNorm(_ s: String) -> String {
+    var out = ""
+    var lastSpace = true
+    for ch in s.lowercased() {
+        if ch.isLetter || ch.isNumber {
+            out.append(ch); lastSpace = false
+        } else if !lastSpace {
+            out.append(" "); lastSpace = true
+        }
+    }
+    return out.trimmingCharacters(in: .whitespaces)
+}
+
+/// gsRank: exact 0, prefix 1, word-boundary contains 2, else 3.
+func khGsRank(_ name: String, _ qn: String) -> Int {
+    let n = khGsNorm(name)
+    if n == qn { return 0 }
+    if n.hasPrefix(qn) { return 1 }
+    if (" " + n + " ").contains(" " + qn) { return 2 }
+    return 3
+}
+
+/// gsTitle: capitalize the count unit after a number
+/// ("12 issues" -> "12 Issues").
+func khGsTitle(_ s: String) -> String {
+    guard let re = try? NSRegularExpression(
+        pattern: "(\\d[\\d,]*) (issues?|books?|series|covers?)\\b",
+        options: [.caseInsensitive]) else { return s }
+    let ns = s as NSString
+    var out = ""
+    var cursor = 0
+    for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+        out += ns.substring(with: NSRange(location: cursor,
+                                          length: m.range.location - cursor))
+        let num = ns.substring(with: m.range(at: 1))
+        let word = ns.substring(with: m.range(at: 2))
+        out += num + " " + word.prefix(1).uppercased() + word.dropFirst().lowercased()
+        cursor = m.range.location + m.range.length
+    }
+    out += ns.substring(from: cursor)
+    return out
+}
+
+/// gsFanPaths: the first cover-bearing path per distinct
+/// series directory, at most 3 (coverOf returns nil for a
+/// path with no cover).
+func khGsFanPaths(_ paths: [String], coverOf: (String) -> String?) -> [String] {
+    var seen = Set<String>(), out: [String] = []
+    for p in paths {
+        if out.count >= 3 { break }
+        let d = khDirOf(p)
+        if seen.contains(d) { continue }
+        if let c = coverOf(p) { seen.insert(d); out.append(c) }
+    }
+    return out
+}
+
+/// The group order for the results: the active tab's group(s)
+/// first (the Characters tab leads with Characters + Teams),
+/// then the rest in web order.
+func khGsGroupOrder(activeTab: String) -> [String] {
+    let first: [String]
+    switch activeTab {
+    case "Characters": first = ["chars", "teams"]
+    case "Events": first = ["events"]
+    case "Locations": first = ["locs"]
+    case "Creators": first = ["creators"]
+    case "Reading Orders": first = ["orders"]
+    case "Years": first = ["years"]
+    default: first = []
+    }
+    return first + khGsGroups.map { $0.id }.filter { !first.contains($0) }
+}

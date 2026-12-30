@@ -46,9 +46,40 @@ private let khBG = Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255)
 struct NativeExploreView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @State private var tab = "Events"
+    @State private var gsQuery = ""
+    @AppStorage("kh.gsYear") private var gsYear = 0
+
+    private var gsActive: Bool {
+        !gsQuery.trimmingCharacters(in: .whitespaces).isEmpty
+    }
 
     var body: some View {
         VStack(spacing: 0) {
+            // The web's per-tab search box (explore-tools):
+            // typing switches the tab to the Explore global
+            // search (§13).
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.white.opacity(0.5))
+                TextField("Search Explore", text: $gsQuery)
+                    .foregroundStyle(.white)
+                    .autocorrectionDisabled()
+                if gsActive {
+                    Button {
+                        gsQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                    .accessibilityLabel("Clear Search")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+
             Picker("Explore Section", selection: $tab) {
                 ForEach(khExploreTabs, id: \.self) { t in
                     Text(t == "Reading Orders" ? "Orders" : t).tag(t)
@@ -59,13 +90,21 @@ struct NativeExploreView: View {
             .padding(.vertical, 8)
 
             Group {
-                switch tab {
-                case "Characters": ExploreCharactersView()
-                case "Locations": ExploreLocationsView()
-                case "Creators": ExploreCreatorsView()
-                case "Reading Orders": ExploreOrdersView()
-                case "Years": ExploreYearsView()
-                default: ExploreEventsView()
+                if gsActive {
+                    KHExploreGlobalSearchView(query: gsQuery, activeTab: tab) { y in
+                        gsYear = y
+                        tab = "Years"
+                        gsQuery = ""
+                    }
+                } else {
+                    switch tab {
+                    case "Characters": ExploreCharactersView()
+                    case "Locations": ExploreLocationsView()
+                    case "Creators": ExploreCreatorsView()
+                    case "Reading Orders": ExploreOrdersView()
+                    case "Years": ExploreYearsView()
+                    default: ExploreEventsView()
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,6 +112,238 @@ struct NativeExploreView: View {
         .background(khBG)
         .navigationTitle("Explore")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Explore global search (§13, KH_GS + explore-tools gsHtml)
+
+struct KHExploreGlobalSearchView: View {
+    let query: String
+    let activeTab: String
+    let onOpenYear: (Int) -> Void
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+    @State private var filter = "all"
+    @State private var shown: [String: Int] = [:]
+    @State private var res: [String: [KHGsRow]] = [:]
+
+    private var order: [String] {
+        khGsGroupOrder(activeTab: activeTab)
+    }
+    private var visibleGroups: [String] {
+        order.filter { !(res[$0] ?? []).isEmpty }
+    }
+
+    var body: some View {
+        let groups = visibleGroups
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if groups.isEmpty {
+                    Text(store.iss == nil ? "Searching\u{2026}" : "No Results")
+                        .foregroundStyle(.white.opacity(0.6))
+                        .padding(.top, 24)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            chip("all", "All", active: filter == "all" || !groups.contains(filter)) {
+                                filter = "all"
+                            }
+                            ForEach(groups, id: \.self) { g in
+                                chip(g, khGsGroups.first { $0.id == g }?.label ?? g,
+                                     active: filter == g) {
+                                    filter = g
+                                }
+                            }
+                        }
+                    }
+                    let activeFilter = groups.contains(filter) ? filter : "all"
+                    ForEach(order, id: \.self) { g in
+                        let list = res[g] ?? []
+                        if !list.isEmpty && (activeFilter == "all" || activeFilter == g) {
+                            let lim = activeFilter == "all" ? 2 : (shown[g] ?? 40)
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("\(khGsGroups.first { $0.id == g }?.label ?? g) (\(list.count))")
+                                        .font(.headline).foregroundStyle(.white)
+                                    Spacer()
+                                    if activeFilter == "all" && list.count > 2 {
+                                        Button("See All") { filter = g }
+                                            .font(.subheadline.bold())
+                                    }
+                                }
+                                ForEach(Array(list.prefix(lim).enumerated()), id: \.offset) { _, row in
+                                    gsRowView(g, row)
+                                }
+                                if activeFilter != "all" && list.count > lim {
+                                    Button("Show More") {
+                                        shown[g] = (shown[g] ?? 40) + 40
+                                    }
+                                    .font(.subheadline.bold())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .task(id: query) {
+            res = KHSearchEngine(store: store).gsQuery(query)
+        }
+    }
+
+    private func chip(_ id: String, _ label: String, active: Bool,
+                      action: @escaping () -> Void) -> some View {
+        Button(label, action: action)
+            .font(.caption.bold())
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(active ? Color.blue : Color.white.opacity(0.12), in: Capsule())
+            .foregroundStyle(.white)
+    }
+
+    @ViewBuilder
+    private func gsRowView(_ kind: String, _ row: KHGsRow) -> some View {
+        switch kind {
+        case "chars", "teams":
+            NavigationLink {
+                NativeCharView(name: row.charName ?? row.title, rx: row.charRx ?? "")
+            } label: { gsRowLabel(row, portrait: true) }
+            .buttonStyle(.plain)
+        case "events":
+            if let eid = row.eventId {
+                NavigationLink {
+                    NativeEventView(id: eid)
+                } label: { gsRowLabel(row, portrait: false) }
+                .buttonStyle(.plain)
+            } else {
+                NavigationLink {
+                    NativeTopicView(name: row.topicName ?? row.title, rx: row.topicRx ?? "")
+                } label: { gsRowLabel(row, portrait: false) }
+                .buttonStyle(.plain)
+            }
+        case "series":
+            Button {
+                if let d = row.seriesDir, !router.presentNativeSeries(d) {
+                    router.openFromNativeExplore(["kind": "series", "dir": d]) { _ in }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    gsThumb(row, portrait: false)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(row.title).font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white).lineLimit(2)
+                            if let d = row.seriesDir, seriesDone(d) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green).font(.caption)
+                            }
+                        }
+                        Text(row.sub).font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .foregroundStyle(.white.opacity(0.4)).font(.caption)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        case "orders":
+            if let idx = row.ordIndex, store.orders.indices.contains(idx) {
+                NavigationLink {
+                    NativeOrderView(group: store.orders[idx])
+                } label: { gsRowLabel(row, portrait: false) }
+                .buttonStyle(.plain)
+            }
+        case "creators":
+            NavigationLink {
+                NativeCreatorView(name: row.creatorName ?? row.title)
+            } label: { gsRowLabel(row, portrait: false) }
+            .buttonStyle(.plain)
+        case "locs":
+            if let loc = store.r9Locations.first(where: { $0.id == row.locId }) {
+                NavigationLink {
+                    NativeLocView(loc: loc)
+                } label: { gsRowLabel(row, portrait: true) }
+                .buttonStyle(.plain)
+            }
+        case "pubs":
+            if let g = publisherGroup(row.pubName ?? row.title) {
+                NavigationLink {
+                    PublisherSeriesView(group: g)
+                } label: { gsRowLabel(row, portrait: false) }
+                .buttonStyle(.plain)
+            }
+        case "years":
+            Button {
+                if let y = row.year { onOpenYear(y) }
+            } label: { gsRowLabel(row, portrait: false) }
+            .buttonStyle(.plain)
+        default:
+            gsRowLabel(row, portrait: false)
+        }
+    }
+
+    private func seriesDone(_ dir: String) -> Bool {
+        guard let iss = store.iss else { return false }
+        let books = iss.keys.filter { $0.hasPrefix(dir + "/") || khDirOf(khFullPath($0)) == dir }
+        return !books.isEmpty && books.allSatisfy { store.readsDone.contains(khFullPath($0)) }
+    }
+
+    private func publisherGroup(_ name: String) -> KHPublisherGroup? {
+        let lites = store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
+        return khPublisherGroups(lites, format: .comics).first { $0.name == name }
+            ?? khPublisherGroups(lites, format: .all).first { $0.name == name }
+    }
+
+    private func gsThumb(_ row: KHGsRow, portrait: Bool) -> some View {
+        Group {
+            if !row.fanPaths.isEmpty {
+                HStack(spacing: -14) {
+                    ForEach(Array(row.fanPaths.prefix(3).enumerated()), id: \.offset) { _, p in
+                        KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
+                            .frame(width: 34, height: 51)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+            } else if let url = row.imgURL {
+                KHRemoteImage(urlString: url)
+                    .frame(width: portrait ? 44 : 40, height: portrait ? 58 : 60)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            } else if let p = row.imgPath {
+                KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
+                    .frame(width: portrait ? 44 : 40, height: portrait ? 58 : 60)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            } else {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: 40, height: 60)
+            }
+        }
+    }
+
+    private func gsRowLabel(_ row: KHGsRow, portrait: Bool) -> some View {
+        HStack(spacing: 12) {
+            gsThumb(row, portrait: portrait)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    if !row.tag.isEmpty {
+                        Text(row.tag).font(.caption2.bold())
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.35), in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    Text(row.title).font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white).lineLimit(2)
+                }
+                Text(row.sub).font(.caption)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .foregroundStyle(.white.opacity(0.4)).font(.caption)
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -2763,6 +3034,7 @@ private struct ExploreYearsView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @State private var selectedYear: Int? = nil
+    @AppStorage("kh.gsYear") private var gsYear = 0
     @State private var leads: [String: String] = [:]
     @State private var showFlow = false
 
@@ -2897,6 +3169,18 @@ private struct ExploreYearsView: View {
                     }
                 }
                 leads = l
+            }
+        }
+        .onAppear {
+            if gsYear > 0 {
+                selectedYear = gsYear
+                gsYear = 0
+            }
+        }
+        .onChange(of: gsYear) { _, y in
+            if y > 0 {
+                selectedYear = y
+                gsYear = 0
             }
         }
         .fullScreenCover(isPresented: $showFlow) {

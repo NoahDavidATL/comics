@@ -175,3 +175,40 @@ extension ExploreModelTests {
         XCTAssertEqual(khFmtDate("2020-11-02"), "Nov 2, 2020")
     }
 }
+
+// MARK: - Explore global search helpers (§13)
+
+final class GsHelperTests: XCTestCase {
+    func testGsRank() {
+        XCTAssertEqual(khGsRank("Spider-Man", "spider-man"), 0)
+        XCTAssertEqual(khGsRank("Spider-Gwen", "spider"), 1)
+        XCTAssertEqual(khGsRank("The Amazing Spider-Man", "spider"), 2)
+        XCTAssertEqual(khGsRank("Hulk", "spider"), 3)
+    }
+
+    func testGsTitle() {
+        XCTAssertEqual(khGsTitle("12 issues"), "12 Issues")
+        XCTAssertEqual(khGsTitle("1 book"), "1 Book")
+        XCTAssertEqual(khGsTitle("3 Series"), "3 Series")
+        XCTAssertEqual(khGsTitle("Marvel \u{00B7} 5 issues \u{00B7} 2 books"),
+                       "Marvel \u{00B7} 5 Issues \u{00B7} 2 Books")
+    }
+
+    func testGsGroupOrder() {
+        XCTAssertEqual(Array(khGsGroupOrder(activeTab: "Characters").prefix(2)),
+                       ["chars", "teams"])
+        XCTAssertEqual(khGsGroupOrder(activeTab: "Events").first, "events")
+        XCTAssertEqual(khGsGroupOrder(activeTab: "Years").first, "years")
+        XCTAssertEqual(khGsGroupOrder(activeTab: "Events").count, 9)
+    }
+
+    func testGsFanPaths() {
+        let paths = ["/c/A (2000)/A (2000) #1.pdf",
+                     "/c/A (2000)/A (2000) #2.pdf",
+                     "/c/B (2001)/B (2001) #1.pdf",
+                     "/c/C (2002)/C (2002) #1.pdf",
+                     "/c/D (2003)/D (2003) #1.pdf"]
+        let fan = khGsFanPaths(paths) { $0.contains("C (2002)") ? nil : $0 }
+        XCTAssertEqual(fan, [paths[0], paths[2], paths[4]])
+    }
+}
