@@ -93,12 +93,12 @@ struct NativeLibraryView: View {
 /// choice sticks across launches and across sections. Default
 /// is Cover, the presentation Noah said he liked.
 private struct KHLibraryModePicker: View {
-    @Binding var mode: KHLibraryViewMode
+    @Binding var modeRaw: String
 
     var body: some View {
-        Picker("View Mode", selection: $mode) {
-            Text("List").tag(KHLibraryViewMode.list)
-            Text("Cover").tag(KHLibraryViewMode.cover)
+        Picker("View Mode", selection: $modeRaw) {
+            Text("List").tag(KHLibraryViewMode.list.rawValue)
+            Text("Cover").tag(KHLibraryViewMode.cover.rawValue)
         }
         .pickerStyle(.segmented)
         .padding(.horizontal, 12)
@@ -106,25 +106,18 @@ private struct KHLibraryModePicker: View {
     }
 }
 
-/// The persisted-mode accessors every series listing shares:
-/// @AppStorage on the shared key, decoded with Cover as the
-/// default. Hosts declare the stored property themselves:
-///
+/// The persisted-mode accessor every series listing shares:
+/// hosts declare
 ///     @AppStorage(KHLibraryViewMode.defaultsKey)
 ///     var modeRaw: String = KHLibraryViewMode.cover.rawValue
-///
-/// and use `mode` / `modeBinding` from this extension.
+/// and read the decoded mode (Cover when unset/unrecognized).
 private protocol KHLibraryModeHost {
-    var modeRaw: String { get set }
+    var modeRaw: String { get }
 }
 
 extension KHLibraryModeHost {
     var mode: KHLibraryViewMode {
         KHLibraryViewMode(rawValue: modeRaw) ?? .cover
-    }
-    var modeBinding: Binding<KHLibraryViewMode> {
-        Binding(get: { KHLibraryViewMode(rawValue: self.modeRaw) ?? .cover },
-                set: { self.modeRaw = $0.rawValue })
     }
 }
 
@@ -264,7 +257,7 @@ private struct LibraryAZView: View, KHLibraryModeHost {
         } else {
             let sections = khAZSections(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) })
             VStack(spacing: 0) {
-                KHLibraryModePicker(mode: modeBinding)
+                KHLibraryModePicker(modeRaw: $modeRaw)
                 if mode == .cover {
                     KHLibraryCoverGrid(sections: sections)
                 } else {
@@ -429,7 +422,7 @@ private struct PublisherSeriesView: View, KHLibraryModeHost {
 
     var body: some View {
         VStack(spacing: 0) {
-            KHLibraryModePicker(mode: modeBinding)
+            KHLibraryModePicker(modeRaw: $modeRaw)
                 .padding(.top, 8)
             if mode == .cover {
                 KHLibraryFlatCoverGrid(series: group.series)
@@ -461,7 +454,7 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
                 .foregroundStyle(.white)
         } else {
             VStack(spacing: 0) {
-                KHLibraryModePicker(mode: modeBinding)
+                KHLibraryModePicker(modeRaw: $modeRaw)
                 if mode == .cover {
                     KHLibraryFlatCoverGrid(series: store.savedDirs.compactMap { dir in
                         store.byDir[dir].map { khLiteOf($0, store: store) }

@@ -402,22 +402,27 @@ private struct ExploreCreatorsView: View {
     /// the KD creators with pitched series by affinity tier —
     /// the web's dynCreatorsHtml + KD tiles order.
     private var tiles: [(name: String, detail: String, fanDirs: [String])] {
+        computeTiles()
+    }
+
+    private func computeTiles() -> [(name: String, detail: String, fanDirs: [String])] {
         let index = khCreatorIndex(issues: creditsMap, validDirs: Set(byDirLite.keys))
         let eng = engine
         var out: [(name: String, detail: String, fanDirs: [String])] = []
         var seen = Set<String>()
-        let dyn = index
-            .map { (name: $0.key, credit: $0.value) }
-            .filter { !store.kdCreators.contains { $0.name == $0.name } }
-            .sorted { a, b in
-                Double(b.credit.dirs.count) * eng.creatorFactor(b.name)
-                    > Double(a.credit.dirs.count) * eng.creatorFactor(a.name)
-            }
-            .prefix(80)
-        for d in dyn {
+        let kdNames = Set(store.kdCreators.map { $0.name })
+        var dynPairs: [(name: String, credit: KHCreatorCredit)] = []
+        for (k, v) in index where !kdNames.contains(k) {
+            dynPairs.append((name: k, credit: v))
+        }
+        dynPairs.sort { a, b in
+            Double(b.credit.dirs.count) * eng.creatorFactor(b.name)
+                > Double(a.credit.dirs.count) * eng.creatorFactor(a.name)
+        }
+        for d in dynPairs.prefix(80) {
             seen.insert(d.name)
-            out.append((name: d.name, detail: "\(d.credit.dirs.count) series",
-                        fanDirs: d.credit.dirs.sorted().prefix(3).map { $0 }))
+            let fan: [String] = Array(d.credit.dirs.sorted().prefix(3))
+            out.append((name: d.name, detail: "\(d.credit.dirs.count) series", fanDirs: fan))
         }
         for name in store.variantArtists.keys.sorted() where !seen.contains(name) {
             seen.insert(name)
@@ -491,14 +496,35 @@ private struct ExploreOrdersView: View {
         .buttonStyle(.plain)
     }
 
+    private var splitGroups: (main: [KHOrderGroup], arcs: [KHOrderGroup], more: [KHOrderGroup]) {
+        let eng = engine
+        var main: [KHOrderGroup] = []
+        var arcs: [KHOrderGroup] = []
+        var more: [KHOrderGroup] = []
+        var inElse = false
+        for g in store.orders {
+            let owned = !eng.ordOwned(g).isEmpty
+            if g.d == 0 {
+                inElse = g.n.range(of: "everything else", options: .caseInsensitive) != nil
+                if owned {
+                    if inElse { more.append(g) } else { arcs.append(g) }
+                }
+                continue
+            }
+            if g.d == nil,
+               g.n.range(of: "everything else", options: .caseInsensitive) == nil,
+               owned {
+                main.append(g)
+            }
+        }
+        return (main, arcs, more)
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
-                let groups = store.orders
-                let main = groups.filter { g in
-                    g.d == nil && g.n.range(of: "everything else", options: .caseInsensitive) == nil
-                        && !engine.ordOwned(g).isEmpty
-                }
+                let split = splitGroups
+                let main = split.main
                 if !main.isEmpty {
                     LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
                         ForEach(Array(main.enumerated()), id: \.offset) { _, g in
@@ -509,14 +535,8 @@ private struct ExploreOrdersView: View {
                 }
                 // Story arcs: the d == 0 groups, split at the
                 // "everything else" group (the web's storyArcs).
-                var arcs: [KHOrderGroup] = []
-                var more: [KHOrderGroup] = []
-                var inElse = false
-                for g in groups {
-                    if g.d == 0 { inElse = g.n.range(of: "everything else", options: .caseInsensitive) != nil }
-                    if g.d != 0 || engine.ordOwned(g).isEmpty { continue }
-                    if inElse { more.append(g) } else { arcs.append(g) }
-                }
+                let arcs = split.arcs
+                let more = split.more
                 if !arcs.isEmpty {
                     Text("Story Arcs and Eras")
                         .font(.title3.bold())
