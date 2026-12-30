@@ -107,6 +107,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             self.maybeDismissLaunchOverlay()
         }
         bridge.onOpenOfflineComic = { [weak self] path in self?.openOfflineComic(path: path) ?? false }
+        bridge.onSearchDismissed = { [weak self] in
+            guard let self else { return }
+            AppRouter.shared.searchSheetDismissed(from: self.appTab)
+        }
 
         // Only the tab the app launched into shows the native launch overlay.
         if appTab == AppRouter.shared.launchTab {
@@ -158,6 +162,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         }, scrollToTop: { [weak self] in
             self?.scrollWebViewToTop()
         })
+        if appTab == .search {
+            AppRouter.shared.registerSearchReopener { [weak self] in
+                self?.ensureSearchUIOpen()
+            }
+        }
     }
 
     /// Scroll the web view to the top the way the site's own Back to Top button

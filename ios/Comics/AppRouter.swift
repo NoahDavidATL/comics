@@ -153,4 +153,33 @@ final class AppRouter: ObservableObject {
     func scrollToTopOnActiveTab() {
         chromeActions[selectedTab]?.scrollToTop()
     }
+
+    // MARK: Search sheet lifecycle
+
+    private var searchReopener: (() -> Void)?
+
+    /// The Search tab's controller registers how to (re)open its search UI.
+    func registerSearchReopener(_ reopen: @escaping () -> Void) {
+        searchReopener = reopen
+    }
+
+    /// The Search tab's page reports that its search sheet was dismissed.
+    /// Search is a transient overlay, not a place: selection returns to the
+    /// Home tab, so the rail/bar highlight follows the content the user is
+    /// actually looking at and the Search button is tappable again (its tab
+    /// re-appears, which reopens the sheet). Reported by Noah on build 14:
+    /// after dismissing Search, the Search icon stayed highlighted and
+    /// tapping it did nothing, stranding him out of Search.
+    func searchSheetDismissed(from tab: AppTab) {
+        guard tab == .search, selectedTab == .search else { return }
+        selectedTab = .home
+    }
+
+    /// Tapping the Search button while the Search tab is already selected:
+    /// selection doesn't change, so explicitly reopen the sheet (backstop
+    /// for a dismissal the page didn't report).
+    func reopenSearchOnActiveTab() {
+        guard selectedTab == .search else { return }
+        searchReopener?()
+    }
 }

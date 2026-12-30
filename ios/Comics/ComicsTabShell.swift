@@ -87,7 +87,7 @@ struct ComicsTabShell: View {
             ForEach(tabs, id: \.tab) { item in
                 let selected = router.selectedTab == item.tab
                 Button {
-                    router.selectedTab = item.tab
+                    selectTab(item.tab)
                 } label: {
                     VStack(spacing: 2) {
                         Image(systemName: selected ? item.selectedIcon : item.icon)
@@ -188,12 +188,23 @@ struct ComicsTabShell: View {
     private func railTabButton(_ item: TabItem) -> some View {
         let selected = router.selectedTab == item.tab
         return Button {
-            router.selectedTab = item.tab
+            selectTab(item.tab)
         } label: {
             railTabIcon(item, selected: selected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.title)
+    }
+
+    /// One tap path for both chrome layouts. Re-tapping the already-selected
+    /// Search tab reopens its sheet (selection alone wouldn't change, so the
+    /// tap would otherwise do nothing).
+    private func selectTab(_ tab: AppTab) {
+        if tab == router.selectedTab {
+            if tab == .search { router.reopenSearchOnActiveTab() }
+        } else {
+            router.selectedTab = tab
+        }
     }
 
     private func railTabIcon(_ item: TabItem, selected: Bool) -> some View {

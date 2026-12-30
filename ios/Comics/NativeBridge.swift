@@ -23,6 +23,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     weak var presentingViewController: UIViewController?
     var onWebAppReady: (() -> Void)?
     var onOpenOfflineComic: ((String) -> Bool)?
+    var onSearchDismissed: (() -> Void)?
 
     private let store = OfflineComicStore.shared
     private let manager = BackgroundDownloadManager.shared
@@ -185,6 +186,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "webAppReady":
             DispatchQueue.main.async {
                 self.onWebAppReady?()
+                replyHandler(["ok": true], nil)
+            }
+        case "searchDismissed":
+            DispatchQueue.main.async {
+                self.onSearchDismissed?()
                 replyHandler(["ok": true], nil)
             }
         case "setKeepAwake":
