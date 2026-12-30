@@ -772,12 +772,87 @@ private struct LibraryFollowingView: View {
     }
 }
 
+/// One Downloads-screen item: a saved entry (state "done") or
+/// an in-flight / failed job, unified for the list + detail
+/// pages (offline.js manifest items).
+private struct DLItem: Identifiable {
+    var id: String { path }
+    var path: String
+    var title: String
+    var series: String
+    var seriesDir: String
+    var issueNum: String
+    var coverUrl: String
+    var size: Int64
+    var smart: Bool
+    var pages: Int?
+    var state: String   // done | downloading | waiting | failed
+    var pct: Int
+    var entry: OfflineComicStore.Entry? = nil
+    var job: OfflineComicStore.Job? = nil
+}
+
+private func khDLItems(store: NativeSearchStore) -> [DLItem] {
+    let live = BackgroundDownloadManager.shared.liveStates()
+    var items: [DLItem] = []
+    var seen = Set<String>()
+    for e in OfflineComicStore.shared.entries() {
+        seen.insert(e.path)
+        items.append(DLItem(path: e.path, title: e.title, series: e.series,
+                            seriesDir: e.seriesDir, issueNum: e.issueNum,
+                            coverUrl: e.coverUrl, size: e.size, smart: e.smart,
+                            pages: e.pages, state: "done", pct: 100, entry: e))
+    }
+    for j in OfflineComicStore.shared.jobs() where !seen.contains(j.path) {
+        let st = live[j.path]
+        items.append(DLItem(path: j.path, title: j.title, series: j.series,
+                            seriesDir: j.seriesDir, issueNum: j.issueNum,
+                            coverUrl: j.coverUrl, size: j.size, smart: j.smart,
+                            pages: j.pages, state: st?.state ?? "waiting",
+                            pct: st?.pct ?? 0, job: j))
+    }
+    return items
+}
+
+private struct DLGroup {
+    var seriesDir: String
+    var series: String
+    var items: [DLItem]
+    var totalSize: Int64 { items.map { $0.size }.reduce(0, +) }
+    var pending: String? { khGroupPendingState(items.map { $0.state }) }
+    var pendingPct: Int {
+        items.first { $0.state == "downloading" }?.pct ?? 0
+    }
+}
+
+private func khDLGroups(_ items: [DLItem]) -> [DLGroup] {
+    var byDir: [String: DLGroup] = [:]
+    var latest: [String: Double] = [:]
+    for it in items {
+        var g = byDir[it.seriesDir] ?? DLGroup(
+            seriesDir: it.seriesDir,
+            series: it.series.isEmpty
+                ? (it.seriesDir as NSString).lastPathComponent : it.series,
+            items: [])
+        g.items.append(it)
+        if g.series.isEmpty { g.series = it.series }
+        byDir[it.seriesDir] = g
+        let t = it.entry?.savedAt ?? it.job?.startedAt ?? 0
+        latest[it.seriesDir] = max(latest[it.seriesDir] ?? 0, t)
+    }
+    return byDir.values.sorted {
+        (latest[$0.seriesDir] ?? 0) > (latest[$1.seriesDir] ?? 0)
+    }
+}
+
 private struct LibraryDownloadsView: View {
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var store = NativeSearchStore.shared
-    @State private var entries: [OfflineComicStore.Entry] = []
-    @State private var editMode: EditMode = .inactive
-    @State private var selection = Set<String>()
+    @State private var items: [DLItem] = []
+    @State private var editing = false
+    @State private var deleteTarget: DLItem? = nil
+    @State private var deleteGroup: DLGroup? = nil
+    @State private var optionsItem: DLItem? = nil
     // The web's Smart Downloads settings (offline.js DEFAULT_SMART
     // + setSmartPrefs clamping): enabled, keepNext 1...3,
     // autoRemove, limitGb 0.5...10 in 0.5 steps.
@@ -790,39 +865,61 @@ private struct LibraryDownloadsView: View {
         KHSmartPrefs.clamped(enabled: smartOn, keepNext: smartKeepNext,
                              autoRemove: smartAutoRemove, limitGb: smartLimitGb)
     }
-
-    private var groups: [KHDownloadGroup] {
-        khDownloadGroups(entries.map {
-            (path: $0.path, seriesDir: $0.seriesDir, series: $0.series, size: $0.size, savedAt: $0.savedAt)
-        })
+    private var groups: [DLGroup] { khDLGroups(items) }
+    private var totalSize: Int64 {
+        items.filter { $0.state == "done" }.map { $0.size }.reduce(0, +)
     }
-    private var totalSize: Int64 { entries.map { $0.size }.reduce(0, +) }
+    private var smartCardText: String {
+        smartOn
+            ? "On \u{00B7} Next \(smartPrefs.keepNext) Unread \u{00B7} "
+                + (smartLimitGb == smartLimitGb.rounded()
+                   ? String(format: "%.0f", smartLimitGb) : String(format: "%.1f", smartLimitGb))
+                + " GB Limit"
+            : "Off \u{00B7} Automatically Saves Next Unread Issues"
+    }
 
     var body: some View {
         Group {
-            if entries.isEmpty {
+            if items.isEmpty {
                 ContentUnavailableView("No Downloads",
                                        systemImage: "arrow.down.circle",
                                        description: Text("Comics you download from a series page will show up here for offline reading."))
                     .foregroundStyle(.white)
             } else {
-                List(selection: $selection) {
+                List {
                     Section {
-                        Text("\(entries.count) comics · \(khByteText(totalSize)) on this device")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.75))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Smart Downloads")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text(smartCardText)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
+                        HStack {
+                            Text("On This Device")
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Text(khByteText(totalSize))
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
                     }
                     ForEach(groups, id: \.seriesDir) { group in
                         Section {
-                            ForEach(group.paths, id: \.self) { path in
-                                downloadRow(path)
-                                    .tag(path)
-                            }
-                        } header: {
-                            HStack {
-                                Text(group.series)
-                                Spacer()
-                                Text(khByteText(group.totalSize))
+                            if group.items.count == 1, let item = group.items.first {
+                                dlRow(item, in: group)
+                            } else {
+                                NavigationLink {
+                                    DownloadSeriesDetailView(seriesDir: group.seriesDir,
+                                                             series: group.series)
+                                } label: {
+                                    groupRow(group)
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    Button("Delete", role: .destructive) {
+                                        deleteGroup = group
+                                    }
+                                }
                             }
                         }
                     }
@@ -871,71 +968,467 @@ private struct LibraryDownloadsView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .environment(\.editMode, $editMode)
             }
         }
         .toolbar {
-            if !entries.isEmpty {
+            if !items.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if editMode == .active {
-                        Button("Delete Selected", role: .destructive) {
-                            for path in selection {
-                                BackgroundDownloadManager.shared.delete(path: path)
-                            }
-                            selection.removeAll()
-                            editMode = .inactive
-                            refresh()
-                        }
-                        .disabled(selection.isEmpty)
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(editMode == .active ? "Done" : "Manage") {
-                        editMode = editMode == .active ? .inactive : .active
-                        if editMode == .inactive { selection.removeAll() }
-                    }
+                    Button(editing ? "Done" : "Edit") { editing.toggle() }
                 }
             }
         }
-        .onAppear { refresh(enforce: true) }
+        .confirmationDialog(
+            deleteTarget.map { "Delete \($0.title) from this device?" } ?? "",
+            isPresented: Binding(get: { deleteTarget != nil },
+                                 set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Download", role: .destructive) {
+                if let t = deleteTarget {
+                    performDelete(t)
+                }
+                deleteTarget = nil
+            }
+            Button("Cancel", role: .cancel) { deleteTarget = nil }
+        }
+        .confirmationDialog(
+            deleteGroup.map { "Delete all downloads of \($0.series) from this device?" } ?? "",
+            isPresented: Binding(get: { deleteGroup != nil },
+                                 set: { if !$0 { deleteGroup = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Download", role: .destructive) {
+                if let g = deleteGroup {
+                    for it in g.items { performDelete(it) }
+                }
+                deleteGroup = nil
+            }
+            Button("Cancel", role: .cancel) { deleteGroup = nil }
+        }
+        .confirmationDialog(
+            optionsItem?.title ?? "",
+            isPresented: Binding(get: { optionsItem != nil },
+                                 set: { if !$0 { optionsItem = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let it = optionsItem {
+                switch it.state {
+                case "done":
+                    Button("Read") { openReader(it) }
+                    Button("Delete Download", role: .destructive) {
+                        optionsItem = nil
+                        deleteTarget = it
+                    }
+                case "failed":
+                    Button("Retry Download") { retry(it) }
+                    Button("Remove", role: .destructive) {
+                        BackgroundDownloadManager.shared.dismissFailed(path: it.path)
+                        refresh()
+                    }
+                default:
+                    Button("Cancel Download", role: .destructive) {
+                        BackgroundDownloadManager.shared.cancel(path: it.path)
+                        refresh()
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { optionsItem = nil }
+        }
+        .task {
+            refresh(enforce: true)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                refresh()
+            }
+        }
     }
 
     private func refresh(enforce: Bool = false) {
         if enforce { BackgroundDownloadManager.shared.enforceSmartCap() }
-        entries = OfflineComicStore.shared.entries()
+        items = khDLItems(store: store)
     }
 
-    private func downloadRow(_ path: String) -> some View {
-        let entry = entries.first { $0.path == path }
-        return Button {
-            if editMode != .active {
-                if !router.presentNativeIssue(path) {
-                    _ = router.openOfflineFromLibrary(path)
+    private func performDelete(_ item: DLItem) {
+        if item.state == "failed" {
+            BackgroundDownloadManager.shared.dismissFailed(path: item.path)
+        } else if item.state == "done" {
+            BackgroundDownloadManager.shared.delete(path: item.path)
+        } else {
+            BackgroundDownloadManager.shared.cancel(path: item.path)
+            BackgroundDownloadManager.shared.delete(path: item.path)
+        }
+        refresh()
+    }
+
+    private func retry(_ item: DLItem) {
+        guard let j = item.job else { return }
+        BackgroundDownloadManager.shared.start(
+            BackgroundDownloadManager.Request(
+                path: j.path, title: j.title, series: j.series,
+                seriesDir: j.seriesDir, issueNum: j.issueNum,
+                coverUrl: j.coverUrl, smart: j.smart, pages: j.pages))
+        refresh()
+    }
+
+    private func openReader(_ item: DLItem) {
+        if !router.presentNativeIssue(item.path) {
+            _ = router.openOfflineFromLibrary(item.path)
+        }
+    }
+
+    private func coverURL(_ item: DLItem) -> String? {
+        if let e = item.entry { return store.downloadCoverURL(for: e) }
+        return item.coverUrl.isEmpty ? nil : item.coverUrl
+    }
+
+    private func readText(_ item: DLItem) -> String {
+        let st = store.readsBooks[item.path]
+        return khNdReadingText(done: st?.done ?? false,
+                               page: st?.page ?? 0,
+                               pages: st?.pages,
+                               smart: item.smart)
+    }
+
+    @ViewBuilder
+    private func pendingIcon(_ group: DLGroup) -> some View {
+        switch group.pending {
+        case "downloading":
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.small)
+                Text("\(group.pendingPct)%")
+                    .font(.caption2).foregroundStyle(.white.opacity(0.65))
+            }
+        case "waiting":
+            Image(systemName: "clock")
+                .foregroundStyle(.white.opacity(0.65))
+        case "failed":
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func groupRow(_ group: DLGroup) -> some View {
+        HStack(spacing: 12) {
+            KHRemoteImage(urlString: group.items.first.flatMap { coverURL($0) })
+                .frame(width: 44, height: 66)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(group.series)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                Text("\(group.items.count) Issues \u{00B7} \(khByteText(group.totalSize))")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            Spacer()
+            pendingIcon(group)
+            if editing {
+                Button {
+                    deleteGroup = group
+                } label: {
+                    Image(systemName: "trash").foregroundStyle(.red)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete All Downloads")
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func dlRow(_ item: DLItem, in group: DLGroup) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                if item.state == "done" { openReader(item) }
+                else { optionsItem = item }
+            } label: {
+                HStack(spacing: 12) {
+                    KHRemoteImage(urlString: coverURL(item))
+                        .frame(width: 44, height: 66)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.title.isEmpty ? khBookName(item.path) : item.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        if item.state == "done" {
+                            Text(khByteText(item.size))
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                            Text(readText(item))
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                        } else {
+                            Text(khNdStateText(state: item.state, pct: item.pct))
+                                .font(.caption)
+                                .foregroundStyle(item.state == "failed" ? .orange : .white.opacity(0.6))
+                            if item.size > 0 {
+                                Text(khByteText(item.size))
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.6))
+                            }
+                        }
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if editing {
+                Button {
+                    deleteTarget = item
+                } label: {
+                    Image(systemName: "trash").foregroundStyle(.red)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete Download")
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            if item.state == "done" {
+                Button("Delete", role: .destructive) { deleteTarget = item }
+            } else if item.state == "failed" {
+                Button("Remove", role: .destructive) {
+                    BackgroundDownloadManager.shared.dismissFailed(path: item.path)
+                    refresh()
+                }
+            } else {
+                Button("Cancel", role: .destructive) {
+                    BackgroundDownloadManager.shared.cancel(path: item.path)
+                    refresh()
                 }
             }
-        } label: {
-            HStack(spacing: 12) {
-                KHRemoteImage(urlString: entry.flatMap { store.downloadCoverURL(for: $0) })
-                    .frame(width: 44, height: 66)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(entry?.title ?? (path as NSString).lastPathComponent)
+        }
+        .contextMenu {
+            if item.state == "done" {
+                Button("Read") { openReader(item) }
+                Button("Delete Download", role: .destructive) { deleteTarget = item }
+            } else if item.state == "failed" {
+                Button("Retry Download") { retry(item) }
+                Button("Remove", role: .destructive) {
+                    BackgroundDownloadManager.shared.dismissFailed(path: item.path)
+                    refresh()
+                }
+            } else {
+                Button("Cancel Download", role: .destructive) {
+                    BackgroundDownloadManager.shared.cancel(path: item.path)
+                    refresh()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Downloads series detail (§14, ndDetailHtml)
+
+private struct DownloadSeriesDetailView: View {
+    let seriesDir: String
+    let series: String
+    @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var store = NativeSearchStore.shared
+    @State private var items: [DLItem] = []
+    @State private var editing = false
+    @State private var deleteTarget: DLItem? = nil
+    @State private var optionsItem: DLItem? = nil
+
+    private var sortedItems: [DLItem] {
+        items.filter { $0.seriesDir == seriesDir }.sorted {
+            khCompareDownloadIssues(
+                (issueNum: $0.issueNum, title: $0.title, path: $0.path),
+                (issueNum: $1.issueNum, title: $1.title, path: $1.path))
+        }
+    }
+    private var totalSize: Int64 { sortedItems.map { $0.size }.reduce(0, +) }
+
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    Text("\(sortedItems.count) \(sortedItems.count == 1 ? "Issue" : "Issues") \u{00B7} \(khByteText(totalSize))")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
-                        .lineLimit(2)
-                    Text(khByteText(entry?.size ?? 0))
+                    Spacer()
+                    Text("Issue order")
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(.white.opacity(0.55))
                 }
-                Spacer()
             }
-            .contentShape(Rectangle())
+            Section {
+                ForEach(sortedItems) { item in
+                    detailRow(item)
+                }
+            }
+            if store.byDir[seriesDir] != nil {
+                Section {
+                    Button("View More Issues") {
+                        if !router.presentNativeSeries(seriesDir) {
+                            router.openFromNativeLibrary(["kind": "series", "dir": seriesDir]) { _ in }
+                        }
+                    }
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .swipeActions(edge: .trailing) {
-            Button("Delete", role: .destructive) {
-                BackgroundDownloadManager.shared.delete(path: path)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(khBG)
+        .navigationTitle(series)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(editing ? "Done" : "Edit") { editing.toggle() }
+            }
+        }
+        .confirmationDialog(
+            deleteTarget.map { "Delete \($0.title) from this device?" } ?? "",
+            isPresented: Binding(get: { deleteTarget != nil },
+                                 set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Download", role: .destructive) {
+                if let t = deleteTarget {
+                    if t.state == "failed" {
+                        BackgroundDownloadManager.shared.dismissFailed(path: t.path)
+                    } else {
+                        BackgroundDownloadManager.shared.delete(path: t.path)
+                    }
+                }
+                deleteTarget = nil
                 refresh()
+            }
+            Button("Cancel", role: .cancel) { deleteTarget = nil }
+        }
+        .confirmationDialog(
+            optionsItem?.title ?? "",
+            isPresented: Binding(get: { optionsItem != nil },
+                                 set: { if !$0 { optionsItem = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let it = optionsItem {
+                switch it.state {
+                case "done":
+                    Button("Read") { openReader(it) }
+                    Button("Delete Download", role: .destructive) {
+                        optionsItem = nil
+                        deleteTarget = it
+                    }
+                case "failed":
+                    Button("Retry Download") { retry(it) }
+                    Button("Remove", role: .destructive) {
+                        BackgroundDownloadManager.shared.dismissFailed(path: it.path)
+                        refresh()
+                    }
+                default:
+                    Button("Cancel Download", role: .destructive) {
+                        BackgroundDownloadManager.shared.cancel(path: it.path)
+                        refresh()
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { optionsItem = nil }
+        }
+        .task {
+            refresh()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                refresh()
+            }
+        }
+    }
+
+    private func refresh() {
+        items = khDLItems(store: store)
+    }
+
+    private func retry(_ item: DLItem) {
+        guard let j = item.job else { return }
+        BackgroundDownloadManager.shared.start(
+            BackgroundDownloadManager.Request(
+                path: j.path, title: j.title, series: j.series,
+                seriesDir: j.seriesDir, issueNum: j.issueNum,
+                coverUrl: j.coverUrl, smart: j.smart, pages: j.pages))
+        refresh()
+    }
+
+    private func openReader(_ item: DLItem) {
+        if !router.presentNativeIssue(item.path) {
+            _ = router.openOfflineFromLibrary(item.path)
+        }
+    }
+
+    private func detailRow(_ item: DLItem) -> some View {
+        let st = store.readsBooks[item.path]
+        return HStack(spacing: 0) {
+            Button {
+                if item.state == "done" { openReader(item) }
+                else { optionsItem = item }
+            } label: {
+                HStack(spacing: 12) {
+                    KHRemoteImage(urlString: item.entry.flatMap { store.downloadCoverURL(for: $0) }
+                                  ?? (item.coverUrl.isEmpty ? nil : item.coverUrl))
+                        .frame(width: 44, height: 66)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.title.isEmpty ? khBookName(item.path) : item.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        if item.state == "done" {
+                            Text(khByteText(item.size))
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                            Text(khNdReadingText(done: st?.done ?? false,
+                                                  page: st?.page ?? 0,
+                                                  pages: st?.pages,
+                                                  smart: item.smart))
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                            if let st, !st.done, st.page > 1, let pages = st.pages, pages > 0 {
+                                ProgressView(value: Double(st.page) / Double(pages))
+                            }
+                        } else {
+                            Text(khNdStateText(state: item.state, pct: item.pct))
+                                .font(.caption)
+                                .foregroundStyle(item.state == "failed" ? .orange : .white.opacity(0.6))
+                            if item.state == "downloading" {
+                                ProgressView(value: Double(item.pct) / 100.0)
+                            }
+                            if item.size > 0 {
+                                Text(khByteText(item.size))
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.6))
+                            }
+                        }
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if editing {
+                Button {
+                    deleteTarget = item
+                } label: {
+                    Image(systemName: "trash").foregroundStyle(.red)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete Download")
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            if item.state == "done" {
+                Button("Delete", role: .destructive) { deleteTarget = item }
+            } else if item.state == "failed" {
+                Button("Remove", role: .destructive) {
+                    BackgroundDownloadManager.shared.dismissFailed(path: item.path)
+                    refresh()
+                }
+            } else {
+                Button("Cancel", role: .destructive) {
+                    BackgroundDownloadManager.shared.cancel(path: item.path)
+                    refresh()
+                }
             }
         }
     }

@@ -47,6 +47,11 @@ final class OfflineComicStore {
         var pages: Int?
         var id: String
         var startedAt: Double
+        /// Set when a transfer fails: the job is kept so the
+        /// Downloads screen can show the failed row with Retry
+        /// (the web keeps failed items in its manifest the same
+        /// way). Optional so older jobs files still decode.
+        var failedAt: Double? = nil
     }
 
     let directory: URL

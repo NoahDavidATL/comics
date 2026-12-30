@@ -111,7 +111,17 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 }
                 if self.running.contains(path) || self.waiting.contains(path) { return }
                 self.cancelled.remove(path)
+                // A manual (non-smart) start clears the path's
+                // smart exclusion, as on web (offline.js: a
+                // manual download of a skipped path un-skips it).
+                if !req.smart { Self.clearSmartSkip(path) }
                 var job = self.store.jobs().first { $0.path == path }
+                if job?.failedAt != nil {
+                    // Retry of a failed record.
+                    job?.failedAt = nil
+                    job?.nextStart = 0
+                    if let job { self.store.saveJob(job) }
+                }
                 if job == nil {
                     job = OfflineComicStore.Job(
                         path: path, rev: "", size: 0, nextStart: 0,
@@ -147,6 +157,13 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func delete(path: String) {
+        // A manual delete excludes the path from Smart
+        // Downloads and pauses smart fetching for 2 minutes
+        // (offline.js excludeSmart / pauseSmartAfterDelete,
+        // CB-144). Evictions call the store directly and never
+        // land here.
+        Self.excludeSmart(path)
+        Self.pauseSmartAfterDelete()
         cancel(path: path)
         state.async {
             self.store.delete(path)
@@ -155,7 +172,73 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func deleteAll(paths: [String]) {
-        for p in paths { delete(path: p) }
+        if !paths.isEmpty { Self.pauseSmartAfterDelete() }
+        for p in paths {
+            Self.excludeSmart(p)
+            cancel(path: p)
+            state.async {
+                self.store.delete(p)
+                self.emit(["type": "deleted", "path": p])
+            }
+        }
+    }
+
+    // MARK: Smart exclusion + pause (offline.js smartSkip / CB-144)
+
+    private static let smartSkipKey = "kh.smartSkipNative"
+    private static let smartPauseKey = "kh.smartPauseUntilNative"
+
+    static func excludeSmart(_ path: String) {
+        var list = UserDefaults.standard.stringArray(forKey: smartSkipKey) ?? []
+        if list.contains(path) { return }
+        list.append(path)
+        if list.count > 500 { list.removeFirst(list.count - 500) }
+        UserDefaults.standard.set(list, forKey: smartSkipKey)
+    }
+
+    static func clearSmartSkip(_ path: String) {
+        var list = UserDefaults.standard.stringArray(forKey: smartSkipKey) ?? []
+        if list.contains(path) {
+            list.removeAll { $0 == path }
+            UserDefaults.standard.set(list, forKey: smartSkipKey)
+        }
+    }
+
+    static func smartExcluded(_ path: String) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: smartSkipKey) ?? []).contains(path)
+    }
+
+    static func pauseSmartAfterDelete() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970 * 1000 + 120_000,
+                                  forKey: smartPauseKey)
+    }
+
+    static func smartPaused() -> Bool {
+        UserDefaults.standard.double(forKey: smartPauseKey)
+            > Date().timeIntervalSince1970 * 1000
+    }
+
+    // MARK: Live states for the Downloads screen
+
+    /// A snapshot of in-flight / failed downloads for the
+    /// native Downloads screen: state is "downloading",
+    /// "waiting", or "failed" (offline.js item states).
+    func liveStates() -> [String: KHLiveDownload] {
+        state.sync {
+            var out: [String: KHLiveDownload] = [:]
+            for job in store.jobs() {
+                if job.failedAt != nil {
+                    out[job.path] = KHLiveDownload(state: "failed", pct: 0)
+                } else if running.contains(job.path) {
+                    let loaded = progress[job.path] ?? job.nextStart
+                    let pct = job.size > 0 ? min(99, Int(loaded * 100 / job.size)) : 0
+                    out[job.path] = KHLiveDownload(state: "downloading", pct: pct)
+                } else {
+                    out[job.path] = KHLiveDownload(state: "waiting", pct: 0)
+                }
+            }
+            return out
+        }
     }
 
     // MARK: Smart Downloads cap enforcement
@@ -303,10 +386,26 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     private func fail(path: String, message: String) {
-        store.removeJob(path)
+        // Keep the job as a failed record (the web's manifest
+        // keeps failed items for Retry); only the partial file
+        // goes.
+        if var job = store.jobs().first(where: { $0.path == path }) {
+            job.failedAt = Date().timeIntervalSince1970 * 1000
+            store.saveJob(job)
+        }
         try? FileManager.default.removeItem(at: store.partURL(path))
         emit(["type": "failed", "path": path, "error": message])
         finish(path: path)
+    }
+
+    /// Remove a failed record without downloading (the options
+    /// sheet's Remove for a failed item).
+    func dismissFailed(path: String) {
+        state.async {
+            self.store.removeJob(path)
+            try? FileManager.default.removeItem(at: self.store.partURL(path))
+            self.emit(["type": "deleted", "path": path])
+        }
     }
 
     // MARK: meta + skeleton
@@ -557,4 +656,11 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     private func emit(_ event: [String: Any]) {
         DispatchQueue.main.async { self.onEvent?(event) }
     }
+}
+
+/// One in-flight or failed download's live state for the
+/// Downloads screen (offline.js item state + pct).
+struct KHLiveDownload {
+    var state: String   // "downloading" | "waiting" | "failed"
+    var pct: Int
 }

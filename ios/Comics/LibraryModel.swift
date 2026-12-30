@@ -343,3 +343,104 @@ func khLiteOfRow(_ row: KHSeriesRow, covers: [String: String]) -> KHSeriesLite {
                  dup: row.dup, deep: row.deep,
                  hasCover: covers[row.k] != nil || (row.v != nil && row.v != "0"))
 }
+
+// MARK: - Downloads detail (§14, offline.js nd* helpers)
+//
+// The Downloads series-detail ordering and row text, ported
+// from offline.js compareDownloadIssues / downloadIssueNum /
+// downloadIsExtra and home.js ndStateText / ndReading /
+// ndPendingState.
+
+/// downloadIssueNum: the number from the entry's issueNum,
+/// else the first #N in the title or file name, else an
+/// "Annual/Special N" number, else nil.
+func khDownloadIssueNum(issueNum: String, title: String, path: String) -> Double? {
+    if let m = issueNum.range(of: "-?\\d+(?:\\.\\d+)?", options: .regularExpression) {
+        return Double(issueNum[m])
+    }
+    let names = [title, (path as NSString).lastPathComponent]
+    if let re = try? NSRegularExpression(pattern: "#\\s*(-?\\d+(?:\\.\\d+)?)") {
+        for n in names {
+            let range = NSRange(n.startIndex..., in: n)
+            if let m = re.firstMatch(in: n, range: range),
+               let g = Range(m.range(at: 1), in: n) {
+                return Double(n[g])
+            }
+        }
+    }
+    if let re = try? NSRegularExpression(
+        pattern: "\\b(?:annual|special)\\s*#?\\s*(\\d+(?:\\.\\d+)?)",
+        options: [.caseInsensitive]) {
+        for n in names {
+            let range = NSRange(n.startIndex..., in: n)
+            if let m = re.firstMatch(in: n, range: range),
+               let g = Range(m.range(at: 1), in: n) {
+                return Double(n[g])
+            }
+        }
+    }
+    return nil
+}
+
+/// downloadIsExtra: the title or file name mentions an annual
+/// or a special.
+func khDownloadIsExtra(title: String, path: String) -> Bool {
+    let s = title + " " + (path as NSString).lastPathComponent
+    return s.range(of: "\\b(annual|special)\\b",
+                   options: [.regularExpression, .caseInsensitive]) != nil
+}
+
+/// compareDownloadIssues: numbered issues first (annuals and
+/// specials after ALL regular numbered issues), by number,
+/// then natural title order; unnumbered last, natural order.
+func khCompareDownloadIssues(_ a: (issueNum: String, title: String, path: String),
+                             _ b: (issueNum: String, title: String, path: String)) -> Bool {
+    let na = khDownloadIssueNum(issueNum: a.issueNum, title: a.title, path: a.path)
+    let nb = khDownloadIssueNum(issueNum: b.issueNum, title: b.title, path: b.path)
+    func natural(_ x: (issueNum: String, title: String, path: String),
+                 _ y: (issueNum: String, title: String, path: String)) -> Bool {
+        if khNatCmp(x.title, y.title) { return true }
+        if khNatCmp(y.title, x.title) { return false }
+        return khNatCmp(x.path, y.path)
+    }
+    if let na, let nb {
+        let xa = khDownloadIsExtra(title: a.title, path: a.path)
+        let xb = khDownloadIsExtra(title: b.title, path: b.path)
+        if xa != xb { return !xa }
+        if na != nb { return na < nb }
+        return natural(a, b)
+    }
+    if na != nil { return true }
+    if nb != nil { return false }
+    return natural(a, b)
+}
+
+/// ndStateText: the live-state label for a download row.
+func khNdStateText(state: String, pct: Int) -> String {
+    switch state {
+    case "downloading": return "Downloading \u{00B7} \(pct)%"
+    case "waiting": return "Waiting"
+    case "failed": return "Failed"
+    default: return ""
+    }
+}
+
+/// ndReading: the read-state line under a downloaded issue —
+/// "Read", "Page X of Y", or "Unread", with the Smart tag.
+func khNdReadingText(done: Bool, page: Int, pages: Int?, smart: Bool) -> String {
+    let tag = smart ? " \u{00B7} Smart" : ""
+    if done { return "Read" }
+    if page > 1 {
+        return "Page \(page)" + (pages != nil ? " of \(pages!)" : "") + tag
+    }
+    return "Unread" + tag
+}
+
+/// ndPendingState: a group's headline pending state —
+/// downloading beats waiting beats failed.
+func khGroupPendingState(_ states: [String]) -> String? {
+    for s in ["downloading", "waiting", "failed"] where states.contains(s) {
+        return s
+    }
+    return nil
+}
