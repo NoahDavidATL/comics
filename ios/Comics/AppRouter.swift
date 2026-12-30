@@ -72,16 +72,21 @@ final class AppRouter: ObservableObject {
     let launchTab: AppTab
 
     /// Whether the launch tab's native launch overlay is still up (cold
-    /// launch only). The shell draws NO custom chrome while this is true:
-    /// the overlay lives inside the launch tab's web view, underneath the
-    /// shell's chrome layer, so in build 19 the nav pill floated over the
-    /// loading screen (Noah, Dec 29 2026: "Expect no navigation to appear
-    /// during loading screen"). Starts true — every process start is a
-    /// cold launch into ComicsTabShell with the overlay up — and the
+    /// launch only). The overlay lives inside the launch tab's web view,
+    /// underneath the native roots; this state tracks its fade for that
+    /// web layer's own bookkeeping. Starts true — every process start is
+    /// a cold launch into ComicsTabShell with the overlay up — and the
     /// launch tab's controller clears it from dismissLaunchOverlay(), the
     /// single funnel every dismissal path goes through (ready signal,
-    /// 30-second fallback, load failure), at the moment the overlay begins
-    /// its 0.45s fade, so the chrome fades in with the content reveal.
+    /// 30-second fallback, load failure).
+    ///
+    /// Build 101: this no longer gates the shell's chrome. Builds
+    /// 19–100 hid the tab bar and toolbar while it was true (build
+    /// 19, Noah, Dec 29 2026: "Expect no navigation to appear during
+    /// loading screen"), which made the navigation pop in only once
+    /// the first page load landed — Noah, Dec 30 2026: "Navigation
+    /// popped in late." The chrome is in the first frame now; only
+    /// the reader route hides it (ShellChrome.chromeHidden).
     @Published private(set) var launchOverlayVisible = true
 
     func setLaunchOverlayVisible(_ visible: Bool) {

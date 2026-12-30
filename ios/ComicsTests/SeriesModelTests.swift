@@ -181,6 +181,65 @@ final class SeriesModelTests: XCTestCase {
             XCTAssertEqual(q.prefix + q.link + q.suffix, label)
         }
     }
+
+    // Build 101, Item 18: the hero credit block is ONE
+    // flow — the labeled credits with the Released
+    // segment inline right after them, and only the
+    // year digits carrying the year link.
+    func testHeroCreditSegmentsCombineCreditsAndRelease() {
+        let segs = khHeroCreditSegments(
+            cr: "Written by A One. Drawn by B Two.",
+            names: ["A One", "B Two"],
+            release: (label: "Dec 2026", year: 2026))
+        XCTAssertEqual(segs.map(\.text).joined(),
+                       "Written By: A One. Drawn By: B Two. Released: Dec 2026")
+        // Exactly one year-link segment: the digits alone.
+        let yearSegs = segs.filter { $0.yearLink != nil }
+        XCTAssertEqual(yearSegs.count, 1)
+        XCTAssertEqual(yearSegs.first?.text, "2026")
+        XCTAssertEqual(yearSegs.first?.yearLink, 2026)
+        XCTAssertNil(yearSegs.first?.name)
+        // Creator names still link; nothing else does.
+        XCTAssertEqual(segs.filter { $0.name != nil }.map(\.text),
+                       ["A One", "B Two"])
+    }
+
+    func testHeroCreditSegmentsSpanYear() {
+        let segs = khHeroCreditSegments(
+            cr: "Written by A One.", names: ["A One"],
+            release: (label: "2025-26", year: 2025))
+        XCTAssertEqual(segs.map(\.text).joined(),
+                       "Written By: A One. Released: 2025-26")
+        let yearSegs = segs.filter { $0.yearLink != nil }
+        XCTAssertEqual(yearSegs.map(\.text), ["2025"])
+        XCTAssertEqual(yearSegs.first?.yearLink, 2025)
+        // The span suffix stays plain text.
+        XCTAssertEqual(segs.last?.text, "-26")
+        XCTAssertNil(segs.last?.yearLink)
+    }
+
+    func testHeroCreditSegmentsEdgeCases() {
+        // Release alone: no leading separator.
+        let relOnly = khHeroCreditSegments(
+            cr: "", names: [], release: (label: "Dec 2026", year: 2026))
+        XCTAssertEqual(relOnly.map(\.text).joined(), "Released: Dec 2026")
+        XCTAssertEqual(relOnly.first?.text, "Released: Dec ")
+        // Credits alone: unchanged, no year link.
+        let credOnly = khHeroCreditSegments(
+            cr: "Written by A One.", names: ["A One"], release: nil)
+        XCTAssertEqual(credOnly.map(\.text).joined(), "Written By: A One.")
+        XCTAssertTrue(credOnly.allSatisfy { $0.yearLink == nil })
+        // A label without the year's digits: all plain.
+        let noLink = khHeroCreditSegments(
+            cr: "Written by A One.", names: ["A One"],
+            release: (label: "Unknown", year: 2026))
+        XCTAssertEqual(noLink.map(\.text).joined(),
+                       "Written By: A One. Released: Unknown")
+        XCTAssertTrue(noLink.allSatisfy { $0.yearLink == nil })
+        // Neither: empty.
+        XCTAssertTrue(khHeroCreditSegments(
+            cr: "", names: [], release: nil).isEmpty)
+    }
 }
 
 // MARK: - Item H #10: seriesDesc fallback

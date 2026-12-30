@@ -529,11 +529,13 @@ func khSeriesIsOneShotFull(_ s: KHSeriesLite, pitch: KHPitch?,
 
 // MARK: - credLinks (home.js credLinks / creatorLinks)
 
-/// One segment of a credit line: plain text, or a creator name
-/// that links to the creator's page.
+/// One segment of a credit line: plain text, a creator name
+/// that links to the creator's page, or (build 101, Item 18)
+/// a release year that links to that year in Explore Years.
 struct KHCredSegment: Equatable {
     var text: String
     var name: String? = nil
+    var yearLink: Int? = nil
 }
 
 /// home.js credLinks: link every known creator name appearing
@@ -755,4 +757,45 @@ func khCreditText(_ cr: String) -> String {
     }
     if out.isEmpty { return trimmed }
     return out.joined(separator: ". ") + "."
+}
+
+/// Build 101, Item 18 (Noah, Dec 30): "Released can go
+/// right after the credits. Not on a new line. Just a
+/// continuation of the sentence." The hero credit block is
+/// ONE flow: the labeled credits (khCreditText, names
+/// linked via khCredSegments) with the release segment
+/// appended inline — "Written By: A. Drawn By: B.
+/// Released: Dec 2026" — wrapping as a single paragraph.
+/// Inside the release segment only the year digits link
+/// (khReleaseLinkParts, build 99 Item 3): the segment
+/// carrying them is marked yearLink, "Released: Dec " and
+/// any span suffix stay plain. With no credits the release
+/// stands alone (no leading separator); with no release
+/// the credits stand alone. Joining the segment texts
+/// always reproduces the full sentence.
+func khHeroCreditSegments(cr: String, names: [String],
+                          release: (label: String, year: Int)?)
+    -> [KHCredSegment] {
+    let credit = khCreditText(cr)
+    var out: [KHCredSegment] = credit.isEmpty
+        ? [] : khCredSegments(credit, names: names)
+    guard let release else { return out }
+    let parts = khReleaseLinkParts(label: release.label, year: release.year)
+    // The credits end their sentence with "." (khCreditText
+    // guarantees it for the labeled form); a pass-through
+    // credit without one gets the period as part of the
+    // join, so the release reads as the next sentence
+    // either way.
+    let lead = out.isEmpty ? "Released: "
+        : (credit.hasSuffix(".") ? " Released: " : ". Released: ")
+    if parts.link.isEmpty {
+        out.append(KHCredSegment(text: lead + parts.prefix + parts.suffix))
+    } else {
+        out.append(KHCredSegment(text: lead + parts.prefix))
+        out.append(KHCredSegment(text: parts.link, yearLink: release.year))
+        if !parts.suffix.isEmpty {
+            out.append(KHCredSegment(text: parts.suffix))
+        }
+    }
+    return out
 }

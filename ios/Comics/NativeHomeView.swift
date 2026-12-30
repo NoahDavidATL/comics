@@ -1095,6 +1095,9 @@ struct HeroCardView: View {
     @State private var downloadStarted = false
     @State private var releasedText = ""
     @State private var pagesText = ""
+    /// Build 101: the card's measured width (for the text
+    /// column), captured by onGeometryChange on the card.
+    @State private var cardWidth: Double = 0
 
     /// heroCta's inputs: the series' books from the issue
     /// index (quickBooks) and the /api/last recent list.
@@ -1189,30 +1192,99 @@ struct HeroCardView: View {
         return parts.joined(separator: " · ")
     }
 
+    /// Build 101, Item 19 (Noah, Dec 30 2026): the hero
+    /// is WEB'S STRUCTURE — an art block standing on its
+    /// own with NOTHING overlaid on the art or the logo,
+    /// then the text block below it on the card's
+    /// background. ("The thing about the web is that
+    /// there is no text on top of the logo or bg image.")
+    /// Builds ≤100 overlaid the whole text block on the
+    /// art behind a shade gradient; the gradient is gone
+    /// and the text sits in the flow under the art, like
+    /// web's .hero-body under .hero-artwrap/.hero-fan.
     var body: some View {
         VStack(spacing: 0) {
-        GeometryReader { geo in
-        // Build 99, Items 1+2: the text column's hard
-        // width + rail-aware insets (khHeroTextColumn).
-        let column = khHeroTextColumn(
-            cardWidth: Double(geo.size.width),
+            heroArtBlock
+            heroTextBlock
+            if expanded {
+                heroMore
+            }
+        }
+        .background(Color(white: 0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .onGeometryChange(for: Double.self) { proxy in
+            Double(proxy.size.width)
+        } action: { newWidth in
+            if newWidth > 0, abs(newWidth - cardWidth) > 0.5 {
+                cardWidth = newWidth
+            }
+        }
+    }
+
+    /// The art block's height: the art stands alone now,
+    /// so it no longer shares the old 470pt overlay card
+    /// with the text.
+    private static let artHeight: CGFloat = 300
+
+    /// The card width the text column is computed from:
+    /// the measured width once onGeometryChange lands;
+    /// until then a window-based estimate (the hero row
+    /// sits 12pt inside the Home scroll on each side)
+    /// keeps the first frame's column right on a
+    /// full-screen window.
+    private var measuredCardWidth: Double {
+        cardWidth > 0 ? cardWidth
+            : max(0, Double(UIScreen.main.bounds.width) - 24)
+    }
+
+    /// Build 99, Items 1+2: the hero text column — a hard
+    /// width + rail-aware insets (khHeroTextColumn), from
+    /// the measured card width and the shell's real bar
+    /// reading. Build 101: the column frames the text
+    /// block BELOW the art instead of the overlay stack.
+    private var column: (leading: Double, trailing: Double, width: Double) {
+        khHeroTextColumn(
+            cardWidth: measuredCardWidth,
             railSide: router.systemBarReading?.side,
             railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
-        ZStack(alignment: .bottomLeading) {
+    }
+
+    /// The hero's open action (web's data-hseries on the
+    /// artwrap/fan and the title): the event page for an
+    /// event hero, the series page otherwise. The art
+    /// block and the title carry it; the old card-wide
+    /// tap went away with the overlay.
+    private func openHero() {
+        if pitch.ev, let evid = pitch.evid {
+            router.openFromNativeHome(["kind": "event", "id": evid]) { _ in }
+        } else {
+            router.openFromNativeHome(["kind": "series", "dir": pitch.dir]) { _ in }
+        }
+    }
+
+    /// The art block: the background art with the logo
+    /// inside it — and no text anywhere on it. Custom
+    /// heroes: the full-bleed art, with the logo in the
+    /// block's bottom-leading corner at web's artwrap
+    /// rule (.hero-logoimg: width min(54%, 340pt), at
+    /// most 48% of the block tall, .fit, drop shadow) —
+    /// the whole mark inside the block, Item 1's no-clip
+    /// rule applied to the art block. Non-custom heroes:
+    /// the 3-cover fan over the blurred wash (Item H
+    /// #12: fanImg/fillFan — center = the CTA book, sides
+    /// = the series' next books), centered in the block;
+    /// a lone book shows its art full-bleed instead.
+    private var heroArtBlock: some View {
+        ZStack {
             if isCustom {
                 KHRemoteImage(urlString: artURL)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 470)
+                    .frame(height: Self.artHeight)
                     .clipped()
             } else {
-                // Item H #12: the web's non-custom hero is
-                // a 3-cover FAN over a blurred wash of the
-                // center cover (fanImg/fillFan) — native
-                // showed one full-bleed cover. Center = the
-                // CTA book; sides = the series' next books.
                 KHRemoteImage(urlString: artURL)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 470)
+                    .frame(height: Self.artHeight)
                     .clipped()
                     .blur(radius: 28)
                     .opacity(0.55)
@@ -1229,35 +1301,43 @@ struct HeroCardView: View {
                                 .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 4)
                         }
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 30)
-                    .frame(maxHeight: .infinity, alignment: .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     KHRemoteImage(urlString: artURL)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 470)
+                        .frame(height: Self.artHeight)
                         .clipped()
                 }
             }
-            LinearGradient(colors: [.clear, .black.opacity(0.88)],
-                           startPoint: .center, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 8) {
-                // Item 16 (Noah, Dec 30): on the web the logo
-                // sits over the art ABOVE all the text (the
-                // custom hero's logo image overlays the art;
-                // the title block follows). Logo first, then
-                // the tag line, then the text.
-                if isCustom, let logoURL {
-                    // Build 99, Item 1: the logo renders .fit
-                    // inside a box exactly the text column's
-                    // width — the whole mark scales down to
-                    // fit entirely, never clipped at either
-                    // edge (the .fill + 280pt max-width frame
-                    // let a wide logo run past the card).
-                    KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                        .frame(width: column.width, height: 64, alignment: .leading)
-                        .clipped()
+            if isCustom, let logoURL {
+                VStack {
+                    Spacer()
+                    HStack {
+                        KHRemoteImage(urlString: logoURL, contentMode: .fit)
+                            .frame(width: min(measuredCardWidth * 0.54, 340),
+                                   height: Self.artHeight * 0.48,
+                                   alignment: .bottomLeading)
+                            .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
+                        Spacer()
+                    }
                 }
+                .padding(.leading, 16)
+                .padding(.bottom, 14)
+            }
+        }
+        .frame(height: Self.artHeight)
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture { openHero() }
+    }
+
+    /// The text block: below the art, on the card's
+    /// background (web's .hero-body — a normal-flow block
+    /// under the art, never over it). Order (web
+    /// heroHtml, minus the head — Item 17): tag row,
+    /// title, hook, buttons, credit.
+    private var heroTextBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text(pill)
                         .textCase(.uppercase)
@@ -1297,11 +1377,18 @@ struct HeroCardView: View {
                     .foregroundStyle(.white)
                     .lineLimit(2)
                     .minimumScaleFactor(0.8)
-                if !pitch.head.isEmpty {
-                    Text(pitch.head)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                }
+                    // Web: the title is a series tap target
+                    // (heroHtml's h1 carries data-hseries).
+                    .contentShape(Rectangle())
+                    .onTapGesture { openHero() }
+                // Build 101, Item 17 (Noah, Dec 30 2026):
+                // the pitch's head line ("The FF That
+                // Gamma Built") is NOT rendered in the
+                // hero anymore — "Remove the The FF that
+                // Gamma made line." Owner-directed
+                // divergence from web (heroHtml still
+                // prints p.head as .hl); the wide pitch
+                // cards keep theirs — they are not heroes.
                 if !pitch.hook.isEmpty {
                     // Item N: tapping the description
                     // expands the full text IN PLACE (tap
@@ -1417,66 +1504,36 @@ struct HeroCardView: View {
                 // buttons, then the credit), not above it.
                 // Item N format: labeled credits ("Written
                 // By: \u{2026}. Drawn By: \u{2026}.") with linked
-                // names, then the Released label linking to
-                // its year in Explore.
-                if !pitch.cr.isEmpty {
-                    KHCredText(text: khCreditText(pitch.cr), names: heroCreatorNames)
+                // names. Build 101, Item 18 (Noah): the
+                // Released segment is no longer its own row
+                // under the credits — it flows inline right
+                // after them, "just a continuation of the
+                // sentence" (khHeroCreditSegments), wrapping
+                // as one paragraph; inside it only the year
+                // digits link to Explore Years (Item 3),
+                // white + underlined like the web's links
+                // (Item 11).
+                let credSegs = khHeroCreditSegments(
+                    cr: pitch.cr, names: heroCreatorNames,
+                    release: heroRelease)
+                if !credSegs.isEmpty {
+                    KHHeroCreditText(segments: credSegs)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
                 }
-                if let rel = heroRelease {
-                    // Build 99, Items 3 + 11: only the year
-                    // digits are the link ("Released: Dec "
-                    // and any span suffix stay plain), and
-                    // the link is white + underlined like
-                    // the web's links — no blue anywhere.
-                    let parts = khReleaseLinkParts(label: rel.label, year: rel.year)
-                    HStack(spacing: 0) {
-                        Text("Released: \(parts.prefix)")
-                        if !parts.link.isEmpty {
-                            Button {
-                                router.openExploreYear(rel.year)
-                            } label: {
-                                Text(parts.link).underline()
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.white)
-                        }
-                        if !parts.suffix.isEmpty {
-                            Text(parts.suffix)
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.65))
-                }
-            }
-            // Build 99, Items 1+2: the text block is a HARD
-            // frame of exactly the column width (a padded
-            // proposal could be defeated by fixed-size
-            // children — khHeroTextColumn), with the
-            // rail-aware insets around it; only the
-            // background art bleeds full width.
-            .frame(width: column.width, alignment: .leading)
-            .padding(.leading, column.leading)
-            .padding(.trailing, column.trailing)
-            .padding(.vertical, 16)
         }
-        }
-        .frame(height: 470)
-        .contentShape(RoundedRectangle(cornerRadius: 20))
-        .onTapGesture {
-            if pitch.ev, let evid = pitch.evid {
-                router.openFromNativeHome(["kind": "event", "id": evid]) { _ in }
-            } else {
-                router.openFromNativeHome(["kind": "series", "dir": pitch.dir]) { _ in }
-            }
-        }
-        if expanded {
-            heroMore
-        }
-        }
-        .background(Color(white: 0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 20))
+        // Build 99, Items 1+2: the text block is a HARD
+        // frame of exactly the column width (a padded
+        // proposal could be defeated by fixed-size
+        // children — khHeroTextColumn), with the
+        // rail-aware insets around it. Build 101: the
+        // column frames the block BELOW the art; the art
+        // block above it bleeds the card's full width.
+        .frame(width: column.width, alignment: .leading)
+        .padding(.leading, column.leading)
+        .padding(.trailing, column.trailing)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// heroMore's async fills (toggleHero): the Released row
@@ -2030,8 +2087,10 @@ func khEditionAbsURL(_ s: String?) -> String? {
 }
 
 /// The edition's showcase hero: the web hero's layout
-/// (logo → tag line → title → head → hook → buttons →
-/// credit), fed entirely by the edition — no pitches
+/// (Build 101, Item 19: the art block with the logo
+/// inside it stands alone, then the text block below
+/// it — title → hook → buttons → credit; Item 17: no
+/// head line), fed entirely by the edition — no pitches
 /// dataset, no discover. The primary button opens the
 /// series page (where the native Start Reading lives);
 /// in the locally-assembled Home the hero CTA targets the
@@ -2045,6 +2104,9 @@ struct EditionHeroView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @State private var hookExpanded = false
+    /// Build 101: the card's measured width (for the text
+    /// column), captured by onGeometryChange on the card.
+    @State private var cardWidth: Double = 0
 
     private var artURL: String? {
         if let u = khEditionAbsURL(art) { return u }
@@ -2073,32 +2135,93 @@ struct EditionHeroView: View {
         return khReleaseLabel(iss: store.iss ?? [:], paths: paths)
     }
 
+    /// Build 101, Item 19: same restructure as
+    /// HeroCardView — the art block (with the logo inside
+    /// it) stands alone with nothing overlaid on it, and
+    /// the text block sits below it on the card's
+    /// background.
     var body: some View {
         VStack(spacing: 0) {
-            GeometryReader { geo in
-            // Build 99, Items 1+2: same hard text column
-            // as the local hero (khHeroTextColumn).
-            let column = khHeroTextColumn(
-                cardWidth: Double(geo.size.width),
-                railSide: router.systemBarReading?.side,
-                railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
-            ZStack(alignment: .bottomLeading) {
-                KHRemoteImage(urlString: artURL)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 470)
-                    .clipped()
-                LinearGradient(colors: [.clear, .black.opacity(0.88)],
-                               startPoint: .center, endPoint: .bottom)
-                VStack(alignment: .leading, spacing: 8) {
-                    if let logoURL {
-                        // Build 99, Item 1: .fit inside a box
-                        // exactly the text column's width —
-                        // the whole logo scales down to fit,
-                        // never clipped at either edge.
+            heroArtBlock
+            heroTextBlock
+        }
+        .background(Color(white: 0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .onGeometryChange(for: Double.self) { proxy in
+            Double(proxy.size.width)
+        } action: { newWidth in
+            if newWidth > 0, abs(newWidth - cardWidth) > 0.5 {
+                cardWidth = newWidth
+            }
+        }
+    }
+
+    /// The art block's height (see HeroCardView).
+    private static let artHeight: CGFloat = 300
+
+    private var measuredCardWidth: Double {
+        cardWidth > 0 ? cardWidth
+            : max(0, Double(UIScreen.main.bounds.width) - 24)
+    }
+
+    /// Build 99, Items 1+2: same hard text column as the
+    /// local hero (khHeroTextColumn), now framing the
+    /// text block below the art.
+    private var column: (leading: Double, trailing: Double, width: Double) {
+        khHeroTextColumn(
+            cardWidth: measuredCardWidth,
+            railSide: router.systemBarReading?.side,
+            railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
+    }
+
+    /// The hero's open action: the native series page,
+    /// web-layer fallback (the Start button's route).
+    private func openHero() {
+        if !router.presentNativeSeries(pitch.dir) {
+            router.openFromNativeHome(["kind": "series", "dir": pitch.dir]) { _ in }
+        }
+    }
+
+    /// The art block: the edition's art full-bleed, with
+    /// the logo inside the block's bottom-leading corner
+    /// at web's artwrap rule (width min(54%, 340pt), at
+    /// most 48% of the block tall, .fit — Item 1's
+    /// no-clip rule applied to the art block). No text
+    /// anywhere on the art.
+    private var heroArtBlock: some View {
+        ZStack {
+            KHRemoteImage(urlString: artURL)
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.artHeight)
+                .clipped()
+            if let logoURL {
+                VStack {
+                    Spacer()
+                    HStack {
                         KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                            .frame(width: column.width, height: 64, alignment: .leading)
-                            .clipped()
+                            .frame(width: min(measuredCardWidth * 0.54, 340),
+                                   height: Self.artHeight * 0.48,
+                                   alignment: .bottomLeading)
+                            .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
+                        Spacer()
                     }
+                }
+                .padding(.leading, 16)
+                .padding(.bottom, 14)
+            }
+        }
+        .frame(height: Self.artHeight)
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture { openHero() }
+    }
+
+    /// The text block: below the art, on the card's
+    /// background — tag row, title, hook, buttons,
+    /// credit (Item 17: no head; Item 18: the credit
+    /// flows with Released inline).
+    private var heroTextBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         Text(khShowcasePill(pitch, seriesName: nil, seriesCount: 0,
                                             seriesFile: nil, eventNames: []))
@@ -2125,11 +2248,12 @@ struct EditionHeroView: View {
                         .foregroundStyle(.white)
                         .lineLimit(2)
                         .minimumScaleFactor(0.8)
-                    if !pitch.head.isEmpty {
-                        Text(pitch.head)
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                    }
+                        // Web: the title is a series tap
+                        // target (data-hseries).
+                        .contentShape(Rectangle())
+                        .onTapGesture { openHero() }
+                    // Build 101, Item 17: no head line in
+                    // the hero (see HeroCardView).
                     if !pitch.hook.isEmpty {
                         // Item N: tap expands in place.
                         Text(pitch.hook)
@@ -2170,52 +2294,32 @@ struct EditionHeroView: View {
                     }
                     // Item N: credits BELOW the buttons
                     // (web heroHtml order), in the labeled
-                    // format with linked names, plus the
-                    // Released label linking to Explore
-                    // Years. (This hero previously showed
-                    // the raw credit sentence ABOVE the
-                    // buttons.)
-                    if !pitch.cr.isEmpty {
-                        KHCredText(text: khCreditText(pitch.cr), names: heroCreatorNames)
+                    // format with linked names. Build 101,
+                    // Item 18: the Released segment flows
+                    // inline after the credits as one
+                    // sentence (khHeroCreditSegments); only
+                    // the year digits link to Explore Years
+                    // (Item 3), white + underlined (Item 11).
+                    // (This hero previously showed the raw
+                    // credit sentence ABOVE the buttons.)
+                    let credSegs = khHeroCreditSegments(
+                        cr: pitch.cr, names: heroCreatorNames,
+                        release: heroRelease)
+                    if !credSegs.isEmpty {
+                        KHHeroCreditText(segments: credSegs)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.65))
                     }
-                    if let rel = heroRelease {
-                        // Build 99, Items 3 + 11: only the
-                        // year digits link; links are white
-                        // + underlined like the web's.
-                        let parts = khReleaseLinkParts(label: rel.label, year: rel.year)
-                        HStack(spacing: 0) {
-                            Text("Released: \(parts.prefix)")
-                            if !parts.link.isEmpty {
-                                Button {
-                                    router.openExploreYear(rel.year)
-                                } label: {
-                                    Text(parts.link).underline()
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.white)
-                            }
-                            if !parts.suffix.isEmpty {
-                                Text(parts.suffix)
-                            }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.65))
-                    }
-                }
-                // Build 99, Items 1+2: hard column frame +
-                // rail-aware insets (see HeroCardView) —
-                // supersedes the Item J padding reserve.
-                .frame(width: column.width, alignment: .leading)
-                .padding(.leading, column.leading)
-                .padding(.trailing, column.trailing)
-                .padding(.vertical, 16)
-            }
-            }
-            .frame(height: 470)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        // Build 99, Items 1+2: hard column frame +
+        // rail-aware insets (see HeroCardView) —
+        // supersedes the Item J padding reserve. Build
+        // 101: the column frames the block below the art.
+        .frame(width: column.width, alignment: .leading)
+        .padding(.leading, column.leading)
+        .padding(.trailing, column.trailing)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -1160,6 +1160,53 @@ struct KHCredText: View {
     }
 }
 
+/// Build 101, Item 18: the hero credit block — the
+/// credits and the Released segment as ONE wrapping flow
+/// (khHeroCreditSegments), never two stacked lines.
+/// Creator names link to creator pages exactly as in
+/// KHCredText; the release year's digits link to that
+/// year in Explore Years. Both link kinds are white +
+/// underlined (Item 11); the surrounding text inherits
+/// the caller's font/color.
+struct KHHeroCreditText: View {
+    let segments: [KHCredSegment]
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        if segments.allSatisfy({ $0.name == nil && $0.yearLink == nil }) {
+            Text(segments.map(\.text).joined())
+        } else {
+            KHFlowLayout(spacing: 0) {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                    if let name = seg.name {
+                        Button {
+                            if !router.presentNativeCreator(name) {
+                                router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
+                            }
+                        } label: {
+                            Text(seg.text)
+                                .underline()
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                    } else if let year = seg.yearLink {
+                        Button {
+                            router.openExploreYear(year)
+                        } label: {
+                            Text(seg.text)
+                                .underline()
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                    } else {
+                        Text(seg.text)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Issue long-press menu (home.js issMore / openCardMenu)
 
 /// The per-issue menu: Read, Download / Cancel / Remove

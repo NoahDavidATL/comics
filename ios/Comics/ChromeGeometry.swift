@@ -215,14 +215,26 @@ enum ShellChrome {
     }
 
     /// All shell navigation — tab bar, sidebar, and the toolbar's
-    /// Back/Search — hides while the launch overlay is up, and
-    /// while the active page is the reader (Noah, Dec 30 2026:
-    /// "No navigation shown when the reader is open please"). The
-    /// reader gets the full screen; its own in-page header and
-    /// controls (its Library exit, thumbnails, page controls) are
-    /// the page's UI, not shell navigation, and stay.
-    static func chromeHidden(launchOverlayVisible: Bool, onReader: Bool) -> Bool {
-        launchOverlayVisible || onReader
+    /// Back/Search — hides ONLY while the active page is the
+    /// reader (Noah, Dec 30 2026: "No navigation shown when the
+    /// reader is open please"). The reader gets the full screen;
+    /// its own in-page header and controls (its Library exit,
+    /// thumbnails, page controls) are the page's UI, not shell
+    /// navigation, and stay.
+    ///
+    /// Build 101 (Noah, Dec 30 2026, 17:16: "Navigation popped
+    /// in late"): the chrome is in the FIRST frame, always —
+    /// it is never gated on the launch overlay, a data load, or
+    /// any store state. Builds 19/27 hid both bars while the
+    /// launch tab's web-view overlay was up, and that overlay
+    /// only clears on the page's ready signal, so on a cold
+    /// launch the tab bar and toolbar appeared seconds late,
+    /// once the first load landed. That gating superseded —
+    /// the overlay still fades inside its own web view, but
+    /// the shell's chrome no longer waits for it. Route state
+    /// (the reader) is the only thing that hides chrome.
+    static func chromeHidden(onReader: Bool) -> Bool {
+        onReader
     }
 }
 

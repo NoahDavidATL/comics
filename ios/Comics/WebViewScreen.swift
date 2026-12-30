@@ -438,10 +438,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
 
         view.addSubview(overlay)
         launchOverlay = overlay
-        // Keep the shell's chrome hidden while this overlay is up (it is
-        // cleared in dismissLaunchOverlay). The router already starts in
-        // this state at cold launch; set it here too so the overlay and
-        // the gate can never disagree.
+        // Track the overlay's state on the router (cleared in
+        // dismissLaunchOverlay). Build 101: this state no longer
+        // gates the shell's chrome — the tab bar and toolbar are
+        // in the first frame regardless; the overlay only covers
+        // this web view while its first page loads.
         AppRouter.shared.setLaunchOverlayVisible(true)
 
         // Last-resort fallback so the overlay can never get permanently stuck
@@ -482,9 +483,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         launchOverlayDismissed = true
         // Every dismissal path funnels through here (the ready-signal path
         // via maybeDismissLaunchOverlay, the 30s fallback, and load
-        // failure), so this is the one place the shell's chrome gate
-        // opens: the chrome fades in over the same 0.45s as the overlay's
-        // fade-out, reading as a single transition.
+        // failure). Build 101: the router state cleared here is the
+        // overlay's own bookkeeping only — the shell's chrome has
+        // been on screen since the first frame and does not fade
+        // in with the overlay anymore.
         AppRouter.shared.setLaunchOverlayVisible(false)
         UIView.animate(withDuration: 0.45, delay: 0, options: [.curveEaseOut]) {
             overlay.alpha = 0

@@ -296,11 +296,54 @@ final class ChromeGeometryTests: XCTestCase {
     /// Chrome visibility is a function of the active route (and
     /// the launch overlay): reader -> hidden, anything else ->
     /// shown. Noah: "No navigation shown when the reader is open."
+    /// Build 101, Item 16 (Noah: "Navigation popped in
+    /// late"): the shell chrome is NEVER gated on the
+    /// launch overlay / first load — the reader is the
+    /// only thing that hides it. (Builds ≤100 hid both
+    /// bars until the launch tab's first page load
+    /// cleared the overlay.)
     func testChromeVisibilityFollowsRouteAndLaunch() {
-        XCTAssertTrue(ShellChrome.chromeHidden(launchOverlayVisible: false, onReader: true))
-        XCTAssertTrue(ShellChrome.chromeHidden(launchOverlayVisible: true, onReader: false))
-        XCTAssertTrue(ShellChrome.chromeHidden(launchOverlayVisible: true, onReader: true))
-        XCTAssertFalse(ShellChrome.chromeHidden(launchOverlayVisible: false, onReader: false))
+        XCTAssertTrue(ShellChrome.chromeHidden(onReader: true))
+        XCTAssertFalse(ShellChrome.chromeHidden(onReader: false))
+    }
+
+    /// Build 101, Item 16, source pin: the shell's chrome
+    /// visibility no longer references the launch overlay
+    /// at all.
+    func testShellChromeNotGatedOnLaunchOverlay() throws {
+        let shell = try comicsSource("ComicsTabShell.swift")
+        XCTAssertFalse(shell.contains("launchOverlayVisible"))
+    }
+
+    /// Build 101, Items 17+19, source pins: BOTH heroes
+    /// are web's structure — an art block standing alone
+    /// (logo inside it), the text block BELOW it, and no
+    /// tag line (pitch.head) or shade gradient anywhere
+    /// in either hero. The wide pitch card keeps its
+    /// head (it is not a hero).
+    func testHeroesAreArtBlockThenTextBlock() throws {
+        let home = try comicsSource("NativeHomeView.swift")
+        for marker in ["struct HeroCardView", "struct EditionHeroView"] {
+            guard let start = home.range(of: marker) else {
+                XCTFail("missing \(marker)")
+                continue
+            }
+            let rest = home[start.lowerBound...]
+            let end = rest.range(of: "\nstruct ")?.lowerBound ?? rest.endIndex
+            let slice = String(rest[..<end])
+            XCTAssertFalse(slice.contains("pitch.head"),
+                           "\(marker) still renders the tag line")
+            XCTAssertFalse(slice.contains("LinearGradient"),
+                           "\(marker) still shades the art for overlaid text")
+            XCTAssertTrue(slice.contains("heroArtBlock"))
+            XCTAssertTrue(slice.contains("heroTextBlock"))
+            XCTAssertTrue(slice.contains("khHeroCreditSegments"),
+                          "\(marker) credit is not the combined flow")
+            let artIdx = slice.range(of: "heroArtBlock")!.lowerBound
+            let textIdx = slice.range(of: "heroTextBlock")!.lowerBound
+            XCTAssertTrue(artIdx < textIdx,
+                          "\(marker): art block must precede the text block")
+        }
     }
 
     func testShellHidesNavigationOnReader() throws {

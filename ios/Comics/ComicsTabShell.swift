@@ -40,10 +40,13 @@ import UIKit
 ///   links inside a web view route through the tab switch (see
 ///   ComicsWebViewController + SectionRouting), so the highlighted
 ///   tab is always the section on screen.
-/// - LAUNCH GATING (build 19's fix, kept): while the launch
-///   overlay is up, both bars' toolbars are hidden via the standard
-///   visibility modifiers, so no navigation appears over the
-///   loading screen.
+/// - CHROME FROM THE FIRST FRAME (build 101): the tab bar and
+///   toolbar render immediately at launch and on every tab
+///   switch — never gated on the launch overlay, a data load,
+///   or any store state (Noah, Dec 30 2026: "Navigation popped
+///   in late"). Build 19's launch gating, which hid both bars
+///   until the launch page's ready signal, is superseded; the
+///   reader route is the only thing that hides chrome.
 /// - READER (build 27): while the active tab's web view is on
 ///   /read, ALL shell navigation hides — the reader gets the full
 ///   screen, and its own in-page header/controls (its Library
@@ -76,27 +79,26 @@ struct ComicsTabShell: View {
 
     /// One tab's content: its retained web view inside a
     /// NavigationStack (the stack is what hosts the toolbar), with
-    /// the chrome gate applied — while the launch overlay is up,
-    /// the tab bar AND the navigation bar's toolbar are hidden, so
-    /// no navigation shows over the loading screen; and while the
-    /// active tab is on the reader route (/read), ALL shell
-    /// navigation hides and the reader gets the full screen (Noah:
-    /// "No navigation shown when the reader is open please"). The
-    /// reader page's own header/controls are the page's UI and
-    /// stay. Chrome restores the moment the web view leaves /read.
+    /// the chrome gate applied — the chrome is present from the
+    /// first frame at launch and on tab switches, and hides only
+    /// while the active tab is on the reader route (/read), when
+    /// ALL shell navigation hides and the reader gets the full
+    /// screen (Noah: "No navigation shown when the reader is open
+    /// please"). The reader page's own header/controls are the
+    /// page's UI and stay. Chrome restores the moment the web
+    /// view leaves /read.
     private func tabContent<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
             .toolbar(chromeHidden ? .hidden : .visible, for: .tabBar)
             .toolbar(chromeHidden ? .hidden : .visible, for: .navigationBar)
     }
 
-    /// Whether all shell navigation is currently hidden: the
-    /// launch overlay, or the reader route on the active tab
-    /// (ShellChrome is the pure, tested form of this rule).
+    /// Whether all shell navigation is currently hidden: only
+    /// the reader route on the active tab (ShellChrome is the
+    /// pure, tested form of this rule). Nothing about launch,
+    /// loading, or data state factors in (build 101).
     private var chromeHidden: Bool {
-        ShellChrome.chromeHidden(
-            launchOverlayVisible: router.launchOverlayVisible,
-            onReader: router.activeOnReader)
+        ShellChrome.chromeHidden(onReader: router.activeOnReader)
     }
 
     /// The tab's web view plus the toolbar Noah specified: Back
