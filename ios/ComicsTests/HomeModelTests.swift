@@ -555,7 +555,7 @@ final class HomeModelTests: XCTestCase {
     func testShowcasePillNamesTheFranchise() {
         // Item 20: "The FF That Gamma Built" (Fantastic Four:
         // Incursions, a one-shot) must read "Fantastic Four
-        // Series" — the web's showcasePill — not the raw
+        // SERIES" — the web's showcasePill — not the raw
         // kicker ("SERIES · Marvel · One-Shot · New Series").
         let p = KHPitch(id: "fantastic-four-incursions-2026", pub: "Marvel",
                         ev: false, name: "Fantastic Four: Incursions",
@@ -569,7 +569,7 @@ final class HomeModelTests: XCTestCase {
                                       seriesCount: 1,
                                       seriesFile: "Fantastic Four: Incursions (2026) #1.pdf",
                                       eventNames: []),
-                       "Fantastic Four Series")
+                       "Fantastic Four SERIES")
         // A plain multi-issue series whose name already says
         // it gets the bare kind.
         let asm = KHPitch(id: "p6-amazing-spider-man-2022", pub: "Marvel",
@@ -581,7 +581,7 @@ final class HomeModelTests: XCTestCase {
         XCTAssertEqual(khShowcasePill(asm, seriesName: "The Amazing Spider-Man (2022)",
                                       seriesCount: 40, seriesFile: nil,
                                       eventNames: []),
-                       "Spider-Man Series")
+                       "Spider-Man SERIES")
     }
 
     func testPartsLabelHidesOne() {

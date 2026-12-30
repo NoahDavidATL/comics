@@ -132,6 +132,15 @@ enum SectionRouting {
     ///   pass through here at all. (Build 27's no-reload invariant:
     ///   tab switches and re-taps load nothing — see TabLayout.)
     static func resolveTarget(path: String, fragment: String?, current: TabDestination) -> TabDestination? {
+        // Item 39: the Classic Library lives at the root path
+        // with the #classic fragment (the web Library page's
+        // "Go to Classic Library" link is base + '/#classic').
+        // By path alone it reads as Home, which rerouted it to
+        // the Home tab and stranded it there; the classic
+        // library is a Library surface.
+        if fragment == "classic" {
+            return current == .library ? nil : .library
+        }
         guard let targetSection = section(forPath: path) else { return nil }
         guard let currentFamily = family(of: current) else { return nil }
         if targetSection != currentFamily {

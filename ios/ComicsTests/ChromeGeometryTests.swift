@@ -365,3 +365,16 @@ final class ChromeGeometryTests: XCTestCase {
                       "the search scene must be opaque")
     }
 }
+
+final class Dec30ClassicRoutingTests: XCTestCase {
+    /// Item 39: the Classic Library route (root path +
+    /// #classic) is a Library surface — it must never reroute
+    /// to Home, and from anywhere else it routes to Library.
+    func testClassicFragmentBelongsToLibrary() {
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/", fragment: "classic", current: .library))
+        XCTAssertEqual(SectionRouting.resolveTarget(path: "/", fragment: "classic", current: .home), .library)
+        XCTAssertEqual(SectionRouting.resolveTarget(path: "/", fragment: "classic", current: .explore), .library)
+        // An ordinary root navigation still routes Home.
+        XCTAssertEqual(SectionRouting.resolveTarget(path: "/", fragment: nil, current: .library), .home)
+    }
+}

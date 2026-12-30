@@ -93,9 +93,11 @@ struct NativeHomeView: View {
             // Item 21 (Noah, Dec 30): the loading screen stays
             // up until Home — showcase hero included — is fully
             // loaded; the snapshot alone (core data) is not
-            // enough, the hero pitches land with the secondary
-            // datasets.
-            if let snapshot, store.secondaryLoaded {
+            // enough. Item 40: the gate is homeReady — the
+            // Home-critical datasets only (pitches included),
+            // served from the disk cache on repeat launches —
+            // not the whole catalog.
+            if let snapshot, store.homeReady {
                 content(snapshot)
             } else if store.loadFailed {
                 errorView
@@ -958,6 +960,7 @@ struct HeroCardView: View {
                 }
                 HStack(spacing: 8) {
                     Text(pill)
+                        .textCase(.uppercase)
                         .font(.caption2.weight(.bold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
@@ -965,11 +968,13 @@ struct HeroCardView: View {
                     // The web tag line: publisher, then the
                     // One-Shot badge and meta (items 19/20).
                     Text(pitch.pub)
+                        .textCase(.uppercase)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                     if !metaText.isEmpty {
                         Text(metaText)
+                            .textCase(.uppercase)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                             .lineLimit(1)

@@ -602,7 +602,14 @@ final class AppRouter: ObservableObject {
             activeCanGoBack = false
             return
         }
-        activeCanGoBack = canGoBackByTab[selectedTab] ?? false
+        // Item 39: while a tab's WEB layer is showing, Back is
+        // ALWAYS available — the back chain falls through the
+        // web view's history to the native root, so there is
+        // always a way back to native. Hiding Back whenever the
+        // web view happened to have no history (e.g. the
+        // Classic Library, a fresh full-page load) trapped the
+        // user in the web layer with no exit at all.
+        activeCanGoBack = true
     }
 
     // MARK: Native Home (Phase 1, Dec 30 2026)
@@ -693,6 +700,16 @@ final class AppRouter: ObservableObject {
     private var libraryNativeOpener: (([String: Any], @escaping (Bool) -> Void) -> Void)?
     private var libraryOfflineOpener: ((String) -> Bool)?
     private var libraryRootShower: (() -> Void)?
+
+    /// Item 39: the native Library's "Go to Classic Library"
+    /// button — show the Library tab's web layer AND take it
+    /// straight to the classic page (the root path with the
+    /// #classic fragment), instead of landing on the web
+    /// Library page to tap the same link a second time.
+    func openClassicLibrary() {
+        setLibraryWebVisible(true)
+        openInTab(.library, relativeURL: "#classic")
+    }
 
     func setLibraryWebVisible(_ visible: Bool) {
         if libraryWebVisible != visible {

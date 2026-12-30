@@ -1519,7 +1519,7 @@ func khCharTileOrder(_ entries: [(name: String, count: Int)],
         .sorted { a, b in
             let sa = Double(a.element.count) * factor(a.element.name)
             let sb = Double(b.element.count) * factor(b.element.name)
-            if sa != sb { return sb > sa }
+            if sa != sb { return sa > sb }
             return a.offset < b.offset
         }
         .map { $0.element.name }

@@ -298,8 +298,24 @@ func khPathBBox(_ cmds: [KHPathCmd]) -> (minX: Double, minY: Double, maxX: Doubl
         case .quad(let a, let b, let x, let y):
             eat(a, b); eat(x, y)
         case .arc(let cx, let cy, let rx, let ry, let start, let delta):
-            eat(cx - rx, cy - ry); eat(cx + rx, cy + ry)
-            _ = start; _ = delta
+            // Only the swept extremes count: the endpoints,
+            // plus any cardinal point (0/90/180/270 degrees)
+            // the sweep passes through.
+            func arcPt(_ deg: Double) {
+                let r = deg * .pi / 180
+                eat(cx + rx * cos(r), cy + ry * sin(r))
+            }
+            arcPt(start); arcPt(start + delta)
+            for card in [0.0, 90.0, 180.0, 270.0] {
+                var rel = (card - start).truncatingRemainder(dividingBy: 360)
+                if delta >= 0 {
+                    if rel < 0 { rel += 360 }
+                    if rel <= delta { arcPt(card) }
+                } else {
+                    if rel > 0 { rel -= 360 }
+                    if rel >= delta { arcPt(card) }
+                }
+            }
         case .close:
             break
         }

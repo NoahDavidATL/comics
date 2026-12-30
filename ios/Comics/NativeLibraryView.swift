@@ -83,7 +83,7 @@ struct NativeLibraryView: View {
             // to this tab's web layer, whose Library page
             // carries the same link into Classic.
             Button {
-                router.setLibraryWebVisible(true)
+                router.openClassicLibrary()
             } label: {
                 Text("Go to Classic Library")
                     .font(.subheadline.weight(.semibold))

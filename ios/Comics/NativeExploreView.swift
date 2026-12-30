@@ -3527,6 +3527,7 @@ struct NativeEventView: View {
                             Text(khShowcasePill(pitch, seriesName: nil,
                                                 seriesCount: pitch.n,
                                                 seriesFile: nil, eventNames: []))
+                                .textCase(.uppercase)
                                 .font(.caption2.weight(.bold))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)

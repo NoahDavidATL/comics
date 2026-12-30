@@ -51,6 +51,38 @@ struct KHIIXEntry {
     var n: [String: String]   // issue number -> filename
 }
 
+// MARK: - Dataset disk cache (item 40)
+
+/// The raw startup payloads, persisted under Application
+/// Support so a repeat launch renders Home from disk at once
+/// and refreshes in the background (stale-while-revalidate).
+/// Keys are dataset names ("api-discover", "v-pitches.js", …),
+/// never URLs with queries.
+enum KHDataCache {
+    static var dir: URL? {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                            in: .userDomainMask).first
+        guard let d = base?.appendingPathComponent("ComicsDataCache", isDirectory: true) else { return nil }
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    static func read(_ key: String) -> Data? {
+        guard let d = dir else { return nil }
+        return try? Data(contentsOf: d.appendingPathComponent(key))
+    }
+    static func has(_ key: String) -> Bool {
+        guard let d = dir else { return false }
+        return FileManager.default.fileExists(atPath: d.appendingPathComponent(key).path)
+    }
+    static func write(_ key: String, _ data: Data) {
+        guard let d = dir else { return }
+        let url = d.appendingPathComponent(key)
+        DispatchQueue.global(qos: .utility).async {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
 // MARK: - Store
 
 /// Owns the search data layer: fetches with the app's session cookies,
@@ -64,12 +96,24 @@ final class NativeSearchStore: ObservableObject {
     @Published private(set) var coreLoaded = false
     @Published private(set) var loadFailed = false
     /// Set once every secondary dataset has landed (or failed
-    /// trying) AND the pitches retry has run — the point where
-    /// Home, showcase hero included, is complete. Home keeps
-    /// its loading screen up until this flips (item 21, Noah
-    /// Dec 30 2026: the hero must not pop in after the page
-    /// appears).
+    /// trying). Home's own gate is `homeReady` below (item
+    /// 40); the item-21 guarantee — the showcase hero is part
+    /// of Home's first paint — is carried by homeReady's
+    /// pitches requirement.
     @Published private(set) var secondaryLoaded = false
+    /// Item 40: Home's gate. Set once the Home-critical
+    /// datasets (discover + covers + pitches + reads + last +
+    /// drops + ratings) have landed — from the disk cache on
+    /// a repeat launch, which is effectively immediate. The
+    /// remaining datasets (issues.json, R9, notes, variant
+    /// artists, CX sets, years, orders, events) stream in
+    /// afterwards and flip `secondaryLoaded`; they belong to
+    /// Search/Explore/Library/Creator, not Home.
+    @Published private(set) var homeReady = false
+    /// True while loadAll replays the disk cache (fetch calls
+    /// are served from KHDataCache, no network).
+    private var servingCache = false
+    private var didServeCache = false
     @Published private(set) var recents: [String] = []
 
     private(set) var series: [KHSeriesRow] = []
@@ -168,7 +212,13 @@ final class NativeSearchStore: ObservableObject {
     private var assetVersion: String? = nil
     private var cookieHeader: String? = nil
     private let session: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
+        // Item 40(d): NOT ephemeral — the versioned statics are
+        // served immutable (max-age=31536000, immutable), so a
+        // persistent URL cache keeps them between launches
+        // instead of re-downloading megabytes every cold start.
+        let cfg = URLSessionConfiguration.default
+        cfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024,
+                                diskCapacity: 256 * 1024 * 1024)
         cfg.httpCookieStorage = nil
         cfg.httpShouldSetCookies = false
         cfg.timeoutIntervalForRequest = 60
@@ -178,6 +228,9 @@ final class NativeSearchStore: ObservableObject {
     private init() {
         recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
         savedDirs = khSavedDirs(savedList)
+        // Item 40: last launch's asset version, so the cache
+        // replay can build the same /v/<ver>/ URLs at once.
+        assetVersion = UserDefaults.standard.string(forKey: "kh.assetVersion")
     }
 
     // MARK: Recents (native-only; web recents in localStorage do not
@@ -219,13 +272,34 @@ final class NativeSearchStore: ObservableObject {
 
     private func loadAll() async {
         await refreshCookies()
-        // The version prefix comes from the /home HTML, like the web app.
-        if let html = await fetchText(khSiteOrigin + "/home"),
-           let m = KHRegexes.shared.groups(#"/v/([A-Za-z0-9_-]+)/"#, html),
-           let ver = m[1] {
-            assetVersion = ver
+        // Item 40(a): stale-while-revalidate. If a previous
+        // launch persisted the datasets, replay them from disk
+        // first — Home renders from the cache as soon as the
+        // pipeline below walks it — then run the same pipeline
+        // against the network and let each fresh dataset
+        // replace its cached copy as it lands.
+        if KHDataCache.has("api-discover") {
+            servingCache = true
+            await runLoadPipeline(fromCache: true)
+            servingCache = false
+            didServeCache = coreLoaded
         }
-        // Core datasets: discover + covers.
+        await runLoadPipeline(fromCache: false)
+    }
+
+    /// One pass over every dataset: version, core (discover +
+    /// covers), the Home-critical secondaries, then the rest.
+    /// Runs twice per launch at most — once against the disk
+    /// cache, once against the network (item 40).
+    private func runLoadPipeline(fromCache: Bool) async {
+        // Item 40(c): the asset-version scrape runs CONCURRENTLY
+        // with the core fetch instead of serially before it, and
+        // during the cache replay it resolves from the cached
+        // /home HTML (seeded from the persisted version) with
+        // no network at all. (data-manifest.json cannot supply
+        // the version: static-assets.js computes it server-side
+        // as an FNV hash of the asset bytes + manifest.)
+        async let versionTask: Void = resolveAssetVersion()
         async let discoverData = fetchData(khSiteOrigin + "/api/discover")
         async let coversData = fetchData(khSiteOrigin + "/api/covers")
         let dData = await discoverData
@@ -239,44 +313,66 @@ final class NativeSearchStore: ObservableObject {
             applyCovers(obj)
         }
         await MainActor.run {
-            self.coreLoaded = ok
-            self.loadFailed = !ok
+            // A failed pass must not clobber a good earlier
+            // one (item 40): the cache pass never raises the
+            // failure flag (the network pass is still coming),
+            // and a failed network pass keeps whatever the
+            // cache served.
+            if ok || (!fromCache && !self.didServeCache) { self.coreLoaded = ok }
+            if !ok && !fromCache && !self.didServeCache { self.loadFailed = true }
+            if ok { self.loadFailed = false }
             self.generation += 1
         }
         if !ok { return }
-        // Secondary datasets land in parallel; each bumps the generation
-        // so an open search re-runs as its sections become available.
+        _ = await versionTask
+        // Home-critical secondaries first (item 40b): pitches
+        // (hero/showcase), reads + last (Continue Reading,
+        // read state), drops (Latest/Coming Soon), ratings
+        // (row affinity). Home's gate flips when these land.
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await self.loadIssuesDirs() }
-            group.addTask { await self.loadOrders() }
-            group.addTask { await self.loadIssuesJSON() }
-            group.addTask { await self.loadYears() }
-            group.addTask { await self.loadEvents() }
             group.addTask { await self.loadPitches() }
-            group.addTask { await self.loadR9() }
             group.addTask { await self.loadReads() }
             group.addTask { await self.loadLast() }
-            group.addTask { await self.loadRatings() }
-            group.addTask { await self.loadVariantArtists() }
-            group.addTask { await self.loadNotes() }
             group.addTask { await self.loadDrops() }
-            group.addTask { await self.loadCXSets() }
+            group.addTask { await self.loadRatings() }
         }
         // Home's hero, Three Picks and pitch rows all come from
         // the pitches dataset; one transient failure there left
         // build 38's Home with series rows but no showcase
         // (Noah's screenshot). Retry the version resolution and
         // the pitches load once before settling.
-        if pitchesFull.isEmpty {
-            if assetVersion == nil,
-               let html = await fetchText(khSiteOrigin + "/home"),
-               let m = KHRegexes.shared.groups(#"/v/([A-Za-z0-9_-]+)/"#, html),
-               let ver = m[1] {
-                assetVersion = ver
-            }
+        if pitchesFull.isEmpty && !servingCache {
+            if assetVersion == nil { await resolveAssetVersion() }
             await loadPitches()
         }
+        await MainActor.run { self.homeReady = true }
+        // The rest belongs to Search/Explore/Library/Creator
+        // and streams in after Home is up.
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.loadIssuesDirs() }
+            group.addTask { await self.loadOrders() }
+            group.addTask { await self.loadIssuesJSON() }
+            group.addTask { await self.loadYears() }
+            group.addTask { await self.loadEvents() }
+            group.addTask { await self.loadR9() }
+            group.addTask { await self.loadVariantArtists() }
+            group.addTask { await self.loadNotes() }
+            group.addTask { await self.loadCXSets() }
+        }
         await MainActor.run { self.secondaryLoaded = true }
+    }
+
+    /// The /home HTML scrape that yields the /v/<version>/
+    /// prefix (the web app reads the same value from its boot
+    /// payload). Persists the result for the next launch's
+    /// cache replay.
+    private func resolveAssetVersion() async {
+        if let html = await fetchText(khSiteOrigin + "/home"),
+           let m = KHRegexes.shared.groups(#"/v/([A-Za-z0-9_-]+)/"#, html),
+           let ver = m[1] {
+            assetVersion = ver
+            UserDefaults.standard.set(ver, forKey: "kh.assetVersion")
+        }
     }
 
     /// /api/marvel-drops: { today, latest: [{fri, issues: [...]}],
@@ -1380,11 +1476,35 @@ final class NativeSearchStore: ObservableObject {
         return req
     }
 
+    /// The disk-cache key for a startup dataset URL, or nil
+    /// for anything on-demand (per-series books, covers, …).
+    /// Versioned statics key by file name: the cache replay
+    /// rebuilds the same /v/<ver>/ URL from the persisted
+    /// version, and a version change simply overwrites.
+    private func khCacheKey(for urlString: String) -> String? {
+        guard let url = URL(string: urlString),
+              url.host?.lowercased() == URL(string: khSiteOrigin)?.host?.lowercased() else { return nil }
+        let path = url.path
+        if path.hasPrefix("/v/") {
+            return "v-" + url.lastPathComponent
+        }
+        if path == "/home" { return "home-html" }
+        if path.hasPrefix("/api/"), url.query == nil {
+            return "api-" + path.dropFirst(5).replacingOccurrences(of: "/", with: "-")
+        }
+        return nil
+    }
+
     private func fetchData(_ urlString: String, staticAsset: Bool = false) async -> Data? {
+        let key = khCacheKey(for: urlString)
+        if servingCache, let key {
+            return KHDataCache.read(key)
+        }
         guard let req = makeRequest(urlString, staticAsset: staticAsset) else { return nil }
         do {
             let (data, resp) = try await session.data(for: req)
             if let http = resp as? HTTPURLResponse, http.statusCode != 200 { return nil }
+            if let key { KHDataCache.write(key, data) }
             return data
         } catch {
             return nil
