@@ -1284,7 +1284,7 @@ func khBuildCharTimelineData(
 func khBuildKidTimelineData(
     _ kids: [(index: Int, group: KHOrderGroup, own: [String])],
     isDone: (String) -> Bool,
-    extractYear: (String) -> Int,
+    extractYear: @escaping (String) -> Int,
     yearRange: ([String]) -> String) -> [KHCharTlItem] {
     kids.map { ki in
         let own = ki.own
