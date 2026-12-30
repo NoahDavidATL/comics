@@ -15,6 +15,7 @@ import SwiftUI
 /// scroll-to-top buttons.
 struct ComicsTabShell: View {
     @ObservedObject private var router = AppRouter.shared
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private struct TabItem {
         let tab: AppTab
@@ -35,7 +36,13 @@ struct ComicsTabShell: View {
 
     var body: some View {
         GeometryReader { geo in
-            let landscape = geo.size.width > geo.size.height
+            // The rail follows the same signal the system tab bar used when it
+            // chose its sidebar form on Noah's device: a regular-width size
+            // class. Aspect ratio alone misses a regular-width portrait
+            // window, which is exactly where the sidebar belongs. A compact
+            // window in landscape also gets the rail, matching the system's
+            // landscape pill.
+            let landscape = horizontalSizeClass == .regular || geo.size.width > geo.size.height
             TabView(selection: $router.selectedTab) {
                 ComicsWebView(tab: .home)
                     .ignoresSafeArea(edges: .top)
