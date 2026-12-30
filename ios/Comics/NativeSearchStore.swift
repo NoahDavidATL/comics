@@ -39,23 +39,6 @@ func khJBool(_ v: Any?) -> Bool {
 func khJArr(_ v: Any?) -> [Any] { v as? [Any] ?? [] }
 func khJDict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
 
-struct KHSeriesRow {
-    var d: String          // absolute series directory
-    var n: String          // display name (normalized like useCore)
-    var p: String          // publisher
-    var c: Int             // owned count
-    var k: String          // cover hash key
-    var v: String?         // cover version
-    var lg: Bool           // has a large cover
-    var f: String?         // first book path
-    var m: Bool            // magazine
-    var one: Bool          // has a #1
-    var ni: Int?
-    var nb: Int?
-    var dup: Bool
-    var deep: Bool         // showcase depth rule (4+ numbered, or any trade/one-shot)
-}
-
 struct KHOrderGroup {
     var n: String
     var p: [String]
