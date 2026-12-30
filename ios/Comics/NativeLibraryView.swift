@@ -1,0 +1,411 @@
+import SwiftUI
+
+// MARK: - Native Library (Phase 4, Dec 30 2026)
+//
+// The Library tab's root is the native Library; the tab's
+// retained web view stays underneath as the result layer (the
+// Home pattern). Sub-tabs mirror the web Library shipped Dec 29:
+// A–Z first and default, Publishers with the All / Comics /
+// Magazines toggle (default Comics), My List, Following,
+// Downloads — same data and state as the web.
+
+struct LibraryTabRootView: View {
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        ZStack {
+            Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255)
+                .ignoresSafeArea()
+            ComicsWebView(tab: .library)
+                .ignoresSafeArea()
+            if !router.libraryWebVisible {
+                NativeLibraryView()
+                    .transition(.opacity)
+            }
+        }
+        .onAppear {
+            router.registerLibraryRootShower {
+                AppRouter.shared.setLibraryWebVisible(false)
+            }
+            NativeSearchStore.shared.start()
+        }
+    }
+}
+
+private func khLiteOf(_ row: KHSeriesRow, store: NativeSearchStore) -> KHSeriesLite {
+    KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
+                 lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni, nb: row.nb,
+                 dup: row.dup, deep: row.deep,
+                 hasCover: store.covers[row.k] != nil || (row.v != nil && row.v != "0"))
+}
+
+enum KHLibraryTab: String, CaseIterable {
+    case az = "A–Z"
+    case publishers = "Publishers"
+    case myList = "My List"
+    case following = "Following"
+    case downloads = "Downloads"
+}
+
+struct NativeLibraryView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+    @State private var tab: KHLibraryTab = .az
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Library Section", selection: $tab) {
+                ForEach(KHLibraryTab.allCases, id: \.self) { t in
+                    Text(t.rawValue).tag(t)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Group {
+                switch tab {
+                case .az: LibraryAZView()
+                case .publishers: LibraryPublishersView()
+                case .myList: LibraryMyListView()
+                case .following: LibraryFollowingView()
+                case .downloads: LibraryDownloadsView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+        .navigationTitle("Library")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct LibrarySeriesRowView: View {
+    let lite: KHSeriesLite
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        Button {
+            if !router.presentNativeSeries(lite.d) {
+                router.openFromNativeLibrary(["kind": "series", "dir": lite.d]) { _ in }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                    .frame(width: 44, height: 66)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lite.n)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Text(lite.p + " · " + khCountText(lite))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                Spacer()
+                if khDirDone(lite, reads: store.readsBooks) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
+                Image(systemName: "chevron.forward")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.35))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct LibraryAZView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    var body: some View {
+        if !store.coreLoaded {
+            ProgressView().tint(.white.opacity(0.75))
+        } else {
+            let sections = khAZSections(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) })
+            List {
+                ForEach(sections, id: \.letter) { section in
+                    Section {
+                        ForEach(section.rows, id: \.d) { lite in
+                            LibrarySeriesRowView(lite: lite)
+                        }
+                    } header: {
+                        Text(section.letter)
+                    }
+                    .sectionIndexTitle(section.letter)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+}
+
+private struct LibraryPublishersView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+    @State private var format: KHLibraryFormat = .comics
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Format", selection: $format) {
+                ForEach(KHLibraryFormat.allCases, id: \.self) { f in
+                    Text(f.rawValue).tag(f)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            let groups = khPublisherGroups(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) },
+                                           format: format)
+            List {
+                ForEach(groups, id: \.name) { group in
+                    NavigationLink {
+                        PublisherSeriesView(group: group)
+                    } label: {
+                        HStack {
+                            Text(group.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Text("\(group.series.count)")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+}
+
+private struct PublisherSeriesView: View {
+    let group: KHPublisherGroup
+
+    var body: some View {
+        List {
+            ForEach(group.series, id: \.d) { lite in
+                LibrarySeriesRowView(lite: lite)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+        .navigationTitle(group.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct LibraryMyListView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    var body: some View {
+        if store.savedDirs.isEmpty {
+            ContentUnavailableView("Nothing Saved Yet",
+                                   systemImage: "bookmark",
+                                   description: Text("Series you add to My List from a series page will show up here."))
+                .foregroundStyle(.white)
+        } else {
+            List {
+                ForEach(store.savedDirs, id: \.self) { dir in
+                    if let row = store.byDir[dir] {
+                        LibrarySeriesRowView(lite: khLiteOf(row, store: store))
+                    }
+                }
+                .onDelete { idx in
+                    for i in idx {
+                        store.toggleSaved(dir: store.savedDirs[i])
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+}
+
+private struct LibraryFollowingView: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    private func owned(_ f: KHPrefFollow) -> Bool {
+        store.series.contains { s in
+            var name = s.n.lowercased()
+            var year = ""
+            if let range = name.range(of: #"\(\d{4}[^)]*\)\s*$"#, options: .regularExpression) {
+                year = String(name[range.lowerBound...].dropFirst().prefix(4))
+                name = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+            return name == f.t.lowercased() && (f.y.isEmpty || year == f.y)
+        }
+    }
+
+    var body: some View {
+        if store.follows.isEmpty {
+            ContentUnavailableView("No Follows Yet",
+                                   systemImage: "bell",
+                                   description: Text("New series you follow will show up here with their availability dates."))
+                .foregroundStyle(.white)
+        } else {
+            List {
+                ForEach(store.follows, id: \.id) { f in
+                    HStack(spacing: 12) {
+                        KHRemoteImage(urlString: f.img.isEmpty ? nil : f.img)
+                            .frame(width: 44, height: 66)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(f.t + (f.y.isEmpty ? "" : " (\(f.y))") + (f.no.isEmpty ? "" : " " + f.no))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                            Text(khFollowStatus(owned: owned(f), fri: f.fri, today: Date()))
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                        Spacer()
+                    }
+                }
+                .onDelete { idx in
+                    let next = store.follows.enumerated()
+                        .filter { !idx.contains($0.offset) }
+                        .map { $0.element }
+                    Task { await store.setFollows(next) }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+}
+
+private struct LibraryDownloadsView: View {
+    @ObservedObject private var router = AppRouter.shared
+    @State private var entries: [OfflineComicStore.Entry] = []
+    @State private var editMode: EditMode = .inactive
+    @State private var selection = Set<String>()
+    @AppStorage("kh.smartDownloads") private var smartOn = true
+    @AppStorage("kh.smartCapGB") private var smartCapGB = 5.0
+
+    private var groups: [KHDownloadGroup] {
+        khDownloadGroups(entries.map {
+            (path: $0.path, seriesDir: $0.seriesDir, series: $0.series, size: $0.size, savedAt: $0.savedAt)
+        })
+    }
+    private var totalSize: Int64 { entries.map { $0.size }.reduce(0, +) }
+
+    var body: some View {
+        Group {
+            if entries.isEmpty {
+                ContentUnavailableView("No Downloads",
+                                       systemImage: "arrow.down.circle",
+                                       description: Text("Comics you download from a series page will show up here for offline reading."))
+                    .foregroundStyle(.white)
+            } else {
+                List(selection: $selection) {
+                    Section {
+                        Text("\(entries.count) comics · \(khByteText(totalSize)) on this device")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                    ForEach(groups, id: \.seriesDir) { group in
+                        Section {
+                            ForEach(group.paths, id: \.self) { path in
+                                downloadRow(path)
+                                    .tag(path)
+                            }
+                        } header: {
+                            HStack {
+                                Text(group.series)
+                                Spacer()
+                                Text(khByteText(group.totalSize))
+                            }
+                        }
+                    }
+                    Section {
+                        Toggle("Smart Downloads", isOn: $smartOn)
+                        if smartOn {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Keep at most \(Int(smartCapGB)) GB")
+                                    .font(.subheadline)
+                                Slider(value: $smartCapGB, in: 1...20, step: 1)
+                            }
+                        }
+                    } header: {
+                        Text("Storage")
+                    } footer: {
+                        Text("Smart Downloads keeps your most recent comics on this device within the limit you set.")
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.editMode, $editMode)
+            }
+        }
+        .toolbar {
+            if !entries.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if editMode == .active {
+                        Button("Delete Selected", role: .destructive) {
+                            for path in selection {
+                                BackgroundDownloadManager.shared.delete(path: path)
+                            }
+                            selection.removeAll()
+                            editMode = .inactive
+                            refresh()
+                        }
+                        .disabled(selection.isEmpty)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(editMode == .active ? "Done" : "Manage") {
+                        editMode = editMode == .active ? .inactive : .active
+                        if editMode == .inactive { selection.removeAll() }
+                    }
+                }
+            }
+        }
+        .onAppear { refresh() }
+    }
+
+    private func refresh() {
+        entries = OfflineComicStore.shared.entries()
+    }
+
+    private func downloadRow(_ path: String) -> some View {
+        let entry = entries.first { $0.path == path }
+        return Button {
+            if editMode != .active {
+                if !router.presentNativeIssue(path) {
+                    _ = router.openOfflineFromLibrary(path)
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                KHRemoteImage(urlString: entry?.coverUrl)
+                    .frame(width: 44, height: 66)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry?.title ?? (path as NSString).lastPathComponent)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Text(khByteText(entry?.size ?? 0))
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .trailing) {
+            Button("Delete", role: .destructive) {
+                BackgroundDownloadManager.shared.delete(path: path)
+                refresh()
+            }
+        }
+    }
+}

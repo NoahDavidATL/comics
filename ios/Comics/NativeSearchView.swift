@@ -29,6 +29,11 @@ struct SearchSceneView: View {
                     .transition(.opacity)
                 }
             }
+            // The scene is opaque, always (build 29 defect fix):
+            // its background is a real system background, so the
+            // tab content underneath can never show through around
+            // floating toolbar buttons.
+            .background(Color(.systemBackground))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if router.searchWebVisible {
@@ -53,6 +58,9 @@ struct SearchSceneView: View {
             .toolbar(router.searchOnReader ? .hidden : .visible, for: .navigationBar)
         }
         .onAppear {
+            // Belt and braces with presentSearch's reset: however
+            // the scene came up, it opens on the form.
+            router.setSearchWebVisible(false)
             router.registerSearchRootShower {
                 AppRouter.shared.setSearchWebVisible(false)
             }
@@ -184,6 +192,9 @@ struct NativeSearchView: View {
             searchBar
             content
         }
+        // Full-bleed and opaque: the form covers the result layer
+        // completely whenever it is the scene's visible layer.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemBackground))
         // Tapping blank space drops the keyboard — the standard
         // escape Noah found missing in build 26. (Dragging a list

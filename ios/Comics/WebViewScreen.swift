@@ -212,6 +212,8 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 AppRouter.shared.showNativeSearchRoot()
             } else if self.appTab == .home {
                 AppRouter.shared.showNativeHomeRoot()
+            } else if self.appTab == .library {
+                AppRouter.shared.showNativeLibraryRoot()
             }
         }, scrollToTop: { [weak self] in
             self?.scrollWebViewToTop()
@@ -236,6 +238,27 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 }
             }
             AppRouter.shared.registerHomeOfflineOpener { [weak self] path in
+                self?.openOfflineComic(path: path) ?? false
+            }
+        }
+        if appTab == .library {
+            // Native Library (Phase 4): opens that have no native
+            // surface arrive as __khNativeOpen specs for this web
+            // view — the Library tab's result layer.
+            AppRouter.shared.registerLibraryNativeOpener { [weak self] spec, done in
+                guard let self else { done(false); return }
+                guard let data = try? JSONSerialization.data(withJSONObject: spec),
+                      let json = String(data: data, encoding: .utf8) else {
+                    done(false)
+                    return
+                }
+                self.webView.evaluateJavaScript("window.__khNativeOpen ? window.__khNativeOpen(\(json)) : false") { result, _ in
+                    let ok = (result as? NSNumber)?.boolValue ?? false
+                    if ok { AppRouter.shared.setLibraryWebVisible(true) }
+                    done(ok)
+                }
+            }
+            AppRouter.shared.registerLibraryOfflineOpener { [weak self] path in
                 self?.openOfflineComic(path: path) ?? false
             }
         }
@@ -672,6 +695,8 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
 
     /// The last chrome form this controller stamped on its page.
     private var reportedChromeForm: AppRouter.ChromeForm?
+    /// The last occupied strip (pt) stamped alongside the form.
+    private var reportedChromeStrip: Int?
 
     /// The chrome is the REAL system tab bar / sidebar (build 22), so
     /// there is a system bar to measure — and this controller does:
@@ -687,30 +712,71 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         super.viewDidLayoutSubviews()
         // Publish the REAL system tab bar's frame in window
         // coordinates (build 22): the chrome is the system component
-        // now, so the form the pages are stamped with — and the
-        // strip the Back pill clusters against — is read from the
-        // bar the system actually rendered for this window in this
-        // pose, never decided or modelled by the shell. Layout
+        // now, so the form the pages are stamped with is read from
+        // the bar the system actually rendered for this window in
+        // this pose, never decided or modelled by the shell. Layout
         // passes are when posture/rotation changes land, so the
         // reading refreshes here as well as on didFinish.
-        if let tabBarController = tabBarController, let window = view.window {
-            let bar = tabBarController.tabBar
-            let frame = bar.convert(bar.bounds, to: window)
+        if let window = view.window, let frame = Self.renderedTabBarFrame(in: window) {
             AppRouter.shared.updateSystemBar(frame: frame, windowSize: window.bounds.size, for: appTab)
         }
         let form = AppRouter.shared.chromeForm
-        if form != reportedChromeForm {
+        let strip = Self.chromeStrip()
+        if form != reportedChromeForm || strip != reportedChromeStrip {
             reportedChromeForm = form
+            reportedChromeStrip = strip
             applyChromeFormToPage()
         }
+    }
+
+    /// The bar the system actually rendered, found in the window's
+    /// own view tree (build 29 defect fix, Dec 30 2026). The old
+    /// code read `tabBarController.tabBar` from this controller —
+    /// but in the SwiftUI TabView shell the embedded controllers
+    /// are not reliably parented under a UITabBarController, and in
+    /// the sidebar form the controller's tabBar is not the rendered
+    /// pill at all, so the measurement never landed: the form read
+    /// as a bottom bar on every page, the site never applied its
+    /// rail reserve (kh-rail keys on kh-chrome-sidebar), and page
+    /// content ran full-width under the floating pill and off the
+    /// right edge of the screen. The rendered bar lives in the
+    /// window; measure it there.
+    static func renderedTabBarFrame(in window: UIWindow) -> CGRect? {
+        var found: CGRect? = nil
+        func walk(_ view: UIView) {
+            if found != nil { return }
+            if let bar = view as? UITabBar, !bar.isHidden, bar.alpha > 0.01,
+               bar.bounds.width > 0, bar.bounds.height > 0 {
+                let frame = bar.convert(bar.bounds, to: window)
+                if frame.intersects(window.bounds) {
+                    found = frame
+                    return
+                }
+            }
+            for sub in view.subviews { walk(sub) }
+        }
+        walk(window)
+        return found
+    }
+
+    /// The occupied strip the active window's bar takes on its
+    /// side, from the router's current reading — published to the
+    /// page alongside the form class so the reserve the site
+    /// applies is the measured one.
+    private static func chromeStrip() -> Int {
+        guard AppRouter.shared.chromeForm == .sidebar,
+              let reading = AppRouter.shared.systemBarReading else { return 0 }
+        return Int(reading.occupiedStrip.rounded())
     }
 
     private func applyChromeFormToPage() {
         guard let form = reportedChromeForm else { return }
         let sidebar = form == .sidebar ? "true" : "false"
+        let strip = reportedChromeStrip ?? 0
         let script = """
         document.documentElement.classList.toggle('kh-chrome-sidebar', \(sidebar));
         document.documentElement.classList.toggle('kh-chrome-bottom', !\(sidebar));
+        document.documentElement.style.setProperty('--kh-chrome-strip', '\(strip)px');
         """
         webView.evaluateJavaScript(script)
     }
@@ -720,6 +786,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         // A fresh page starts with no kh-chrome-* class; stamp the shell's
         // current form even if no layout pass has intervened since load.
         reportedChromeForm = AppRouter.shared.chromeForm
+        reportedChromeStrip = Self.chromeStrip()
         applyChromeFormToPage()
         BackgroundDownloadManager.shared.refreshCookies()
         if let url = webView.url, url.host?.lowercased() == ComicsSite.appHost {

@@ -162,6 +162,9 @@ final class NativeSearchStore: ObservableObject {
     /// UserDefaults. Same semantics: newest first, capped at 200.
     @Published private(set) var savedDirs: [String] =
         UserDefaults.standard.stringArray(forKey: "kh.nativeSaved") ?? []
+    /// Upcoming-release follows, from the /api/reads prefs payload
+    /// (the same document the web's Following tab reads).
+    @Published private(set) var follows: [KHPrefFollow] = []
     /// The xl cover versions from /api/covers (hero art source).
     private(set) var coversXL: [String: String] = [:]
 
@@ -444,7 +447,34 @@ final class NativeSearchStore: ObservableObject {
         }
         readsDone = done
         readsBooks = books
+        follows = khJArr(obj["follows"]).compactMap { raw in
+            let f = khJDict(raw)
+            guard let id = khJStr(f["id"]) else { return nil }
+            func strOrNum(_ v: Any?) -> String {
+                if let s = khJStr(v) { return s }
+                if let n = v as? NSNumber { return n.stringValue }
+                return ""
+            }
+            return KHPrefFollow(id: id, t: strOrNum(f["t"]), y: strOrNum(f["y"]),
+                                no: strOrNum(f["no"]), fri: strOrNum(f["fri"]),
+                                img: strOrNum(f["img"]))
+        }
         bump()
+    }
+
+    /// Replace the follows list (POST /api/prefs {follows}) — the
+    /// write the web's saveFollows makes for the owner.
+    func setFollows(_ next: [KHPrefFollow]) async {
+        let before = follows
+        follows = next
+        bump()
+        let body: [String: Any] = ["follows": next.map {
+            ["id": $0.id, "t": $0.t, "y": $0.y, "no": $0.no, "fri": $0.fri, "img": $0.img]
+        }]
+        if !await postJSON(khSiteOrigin + "/api/prefs", body) {
+            follows = before
+            bump()
+        }
     }
 
     /// /api/last: { recent: [{path, title, page, pages}], last: {...} }

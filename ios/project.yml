@@ -88,6 +88,7 @@ targets:
       - path: Comics/HomeModel.swift
       - path: Comics/SeriesModel.swift
       - path: Comics/ReaderModel.swift
+      - path: Comics/LibraryModel.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kody.comics.tests

@@ -114,6 +114,10 @@ struct ComicsTabShell: View {
                     // its own full-bleed inset handling inside
                     // HomeTabRootView).
                     HomeTabRootView()
+                } else if tab == .library {
+                    // Phase 4 (Dec 30 2026): same pattern for the
+                    // Library tab's native root.
+                    LibraryTabRootView()
                 } else {
                     ComicsWebView(tab: tab)
                         .ignoresSafeArea()

@@ -307,4 +307,47 @@ final class ChromeGeometryTests: XCTestCase {
         XCTAssertFalse(view.contains("Loading library"))
         XCTAssertFalse(view.contains("filterBar"))
     }
+
+    // MARK: Build 29 defect fix (Dec 30 2026)
+
+    /// A sidebar pill whose frame runs past the window's bottom
+    /// edge (the Duo's first-load screenshot: Library half cut off)
+    /// still reads as a sidebar with the strip measured from the
+    /// window's edge — the geometry must never collapse it into
+    /// the bottom-bar form, which is what left pages with no rail
+    /// reserve and content running under the pill.
+    func testSidebarPillPastBottomStillReadsSidebar() {
+        let window = CGSize(width: 834, height: 1112)
+        let frame = CGRect(x: 834 - 76, y: 880, width: 64, height: 300) // maxY 1180 > 1112
+        let reading = SystemBarGeometry.reading(tabBarFrame: frame, windowSize: window)
+        XCTAssertEqual(reading.form, .sidebar)
+        XCTAssertEqual(reading.occupiedStrip, 76, accuracy: 0.5)
+    }
+
+    /// The bar must be measured from the window's own view tree —
+    /// the rendered bar — not from a possibly-unparented
+    /// controller's tabBar (build 29: the measurement never landed
+    /// in the SwiftUI shell's sidebar form).
+    func testBarMeasuredFromWindowTree() throws {
+        let screen = try comicsSource("WebViewScreen.swift")
+        XCTAssertTrue(screen.contains("renderedTabBarFrame(in window"))
+        XCTAssertTrue(screen.contains("--kh-chrome-strip"),
+                      "the measured strip is published to the page with the form")
+    }
+
+    /// Search always opens on its form: the presentation resets
+    /// the layer state, dismissal leaves nothing behind, and the
+    /// scene itself resets on appear — the stale result layer
+    /// (Home showing through with floating Close/Back) cannot
+    /// recur.
+    func testSearchPresentationAlwaysStartsAtForm() throws {
+        let router = try comicsSource("AppRouter.swift")
+        XCTAssertTrue(router.contains("func presentSearch()"))
+        let present = router.components(separatedBy: "func presentSearch()").last ?? ""
+        XCTAssertTrue(present.prefix(900).contains("setSearchWebVisible(false)"),
+                      "presentSearch must reset the layer to the form")
+        let scene = try comicsSource("NativeSearchView.swift")
+        XCTAssertTrue(scene.contains(".background(Color(.systemBackground))"),
+                      "the search scene must be opaque")
+    }
 }

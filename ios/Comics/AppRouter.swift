@@ -140,6 +140,11 @@ final class AppRouter: ObservableObject {
     private func applyActiveSystemBar() {
         guard let frame = systemBarFrameByTab[selectedTab],
               let windowSize = systemBarWindowByTab[selectedTab] else { return }
+        // An empty frame means "the bar is not laid out right now"
+        // (first layout, or hidden behind the launch overlay /
+        // reader) — never let it stomp a reading the pages are
+        // already stamped with back to the bottom-bar default.
+        if frame.isEmpty && systemBarReading != nil { return }
         let reading = SystemBarGeometry.reading(tabBarFrame: frame, windowSize: windowSize)
         if systemBarReading != reading { systemBarReading = reading }
         if chromeBarFrame != frame { chromeBarFrame = frame }
@@ -378,11 +383,22 @@ final class AppRouter: ObservableObject {
     private var searchRootShower: (() -> Void)?
 
     func presentSearch() {
+        // Every presentation starts at the native form (build 29
+        // defect fix, Dec 30 2026): the layer state used to survive
+        // across presentations, so reopening Search after a result
+        // had been opened landed on the stale result layer — the
+        // search web view sitting on its start page (Home) with the
+        // scene's toolbar floating over it: "Search is up but isn't
+        // shown." The form is the scene's root; a presentation
+        // always begins there.
+        setSearchWebVisible(false)
         if !searchPresented { searchPresented = true }
     }
 
     func dismissSearch() {
         if searchPresented { searchPresented = false }
+        // Leave no layer state behind for the next presentation.
+        setSearchWebVisible(false)
     }
 
     func setSearchWebVisible(_ visible: Bool) {
@@ -434,6 +450,10 @@ final class AppRouter: ObservableObject {
         // business is done — return to the native Home root.
         if tab == .home, homeWebVisible {
             showNativeHomeRoot()
+            return
+        }
+        if tab == .library, libraryWebVisible {
+            showNativeLibraryRoot()
         }
     }
 
@@ -468,10 +488,14 @@ final class AppRouter: ObservableObject {
     }
 
     private func refreshActiveCanGoBack() {
-        // While the native Home root covers the Home tab's web view,
-        // the web view's history is not the user's Back story — the
+        // While a native tab root covers its tab's web view, the
+        // web view's history is not the user's Back story — the
         // native root has nowhere to go back to, so Back hides.
         if selectedTab == .home && !homeWebVisible {
+            activeCanGoBack = false
+            return
+        }
+        if selectedTab == .library && !libraryWebVisible {
             activeCanGoBack = false
             return
         }
@@ -560,6 +584,75 @@ final class AppRouter: ObservableObject {
     /// registered (the caller falls back to the web layer).
     func openOfflineFromHome(_ path: String) -> Bool {
         homeOfflineOpener?(path) ?? false
+    }
+
+    // MARK: Native Library (Phase 4, Dec 30 2026)
+    //
+    // The Library tab pairs its retained web view (result layer)
+    // with the native Library surface, the Home pattern exactly.
+
+    /// Whether the Library tab is showing its web result layer
+    /// (true) or the native Library surface (false).
+    @Published private(set) var libraryWebVisible = false
+
+    private var libraryNativeOpener: (([String: Any], @escaping (Bool) -> Void) -> Void)?
+    private var libraryOfflineOpener: ((String) -> Bool)?
+    private var libraryRootShower: (() -> Void)?
+
+    func setLibraryWebVisible(_ visible: Bool) {
+        if libraryWebVisible != visible {
+            libraryWebVisible = visible
+            refreshActiveCanGoBack()
+        }
+    }
+
+    func registerLibraryNativeOpener(_ opener: @escaping ([String: Any], @escaping (Bool) -> Void) -> Void) {
+        libraryNativeOpener = opener
+    }
+
+    func registerLibraryOfflineOpener(_ opener: @escaping (String) -> Bool) {
+        libraryOfflineOpener = opener
+    }
+
+    func registerLibraryRootShower(_ shower: @escaping () -> Void) {
+        libraryRootShower = shower
+    }
+
+    func showNativeLibraryRoot() {
+        if let shower = libraryRootShower {
+            shower()
+        } else {
+            setLibraryWebVisible(false)
+        }
+    }
+
+    /// Open a result from the native Library through the web hook
+    /// in the Library tab's web view, with native presenters
+    /// getting first refusal exactly as on Home/Search.
+    func openFromNativeLibrary(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
+        if let kind = spec["kind"] as? String {
+            if kind == "series", let dir = spec["dir"] as? String,
+               let presenter = nativeSeriesPresenter, presenter(dir) {
+                completion(true)
+                return
+            }
+            if kind == "issue", let path = spec["path"] as? String,
+               let presenter = nativeIssuePresenter, presenter(path) {
+                completion(true)
+                return
+            }
+        }
+        guard let opener = libraryNativeOpener else {
+            completion(false)
+            return
+        }
+        opener(spec, completion)
+    }
+
+    /// Present the native offline reader for a downloaded issue
+    /// from the Library surface.
+    func openOfflineFromLibrary(_ path: String) -> Bool {
+        libraryOfflineOpener?(path) ?? false
     }
 
     // MARK: Native surface presenters (Phases 2-3)
