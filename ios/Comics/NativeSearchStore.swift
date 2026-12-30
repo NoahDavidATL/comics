@@ -479,7 +479,7 @@ final class NativeSearchStore: ObservableObject {
             if events.isEmpty { pending.append { await self.loadEvents() } }
             if yrs == nil { pending.append { await self.loadYears() } }
             if iss == nil { pending.append { await self.loadIssuesJSON() } }
-            if iixRaw.isEmpty { pending.append { await self.loadIssuesDirs() } }
+            if iixRaw?.isEmpty != false { pending.append { await self.loadIssuesDirs() } }
             if notesCh.isEmpty && notesCr.isEmpty { pending.append { await self.loadNotes() } }
             if pending.isEmpty { return }
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))

@@ -727,6 +727,11 @@ struct NativeIssueView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.dismiss) private var dismiss
+    /// The series' sibling books — the Details panel's
+    /// Collects computation needs them (loaded in its task);
+    /// they are NOT a Cover Flow state anymore (the cover
+    /// tap opens the reader now, Item H #15).
+    @State private var flowBooks: [KHBookRow]? = nil
 
     private var meta: KHIssueMeta? { store.issMeta(forPath: book.path) }
     @State private var bookInfo: (pages: Int, size: Int64)? = nil

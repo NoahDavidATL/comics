@@ -68,7 +68,7 @@ struct NativeLibraryView: View {
         }
     }
     static func tab(forKey key: String) -> KHLibraryTab? {
-        KHLibraryTab.allCases.first { key(of: $0) == key }
+        KHLibraryTab.allCases.first { Self.key(of: $0) == key }
     }
 
     /// The order in force: a guest (reads settled, not signed
