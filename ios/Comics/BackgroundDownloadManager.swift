@@ -158,6 +158,78 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         for p in paths { delete(path: p) }
     }
 
+    // MARK: Smart Downloads cap enforcement
+
+    /// The Smart Downloads preferences the native Downloads
+    /// screen edits (UserDefaults), in the web's shape and
+    /// clamping (offline.js getSmartPrefs/setSmartPrefs).
+    static func smartPrefs() -> KHSmartPrefs {
+        let d = UserDefaults.standard
+        return KHSmartPrefs.clamped(
+            enabled: (d.object(forKey: "kh.smartEnabled") as? Bool) ?? true,
+            keepNext: (d.object(forKey: "kh.smartKeepNext") as? Int) ?? 2,
+            autoRemove: (d.object(forKey: "kh.smartAutoRemove") as? Bool) ?? true,
+            limitGb: (d.object(forKey: "kh.smartLimitGb") as? Double) ?? 1.5)
+    }
+
+    /// The web's eviction pass (offline.js pickEvictions, run by
+    /// runSmart before it fills): with autoRemove on, finished
+    /// smart downloads go first; then, if all downloads together
+    /// still exceed the limit, smart downloads are removed
+    /// oldest-first until they fit. Manual downloads are never
+    /// evicted. Runs after every completed download and whenever
+    /// the Library's Downloads view asks.
+    func enforceSmartCap() {
+        activate()
+        refreshCookies {
+            self.state.async {
+                let prefs = Self.smartPrefs()
+                guard prefs.enabled else { return }
+                self.fetchFinishedPaths { finished in
+                    self.state.async {
+                        let entries = self.store.entries().map {
+                            KHSmartEntry(path: $0.path, size: $0.size,
+                                         savedAt: $0.savedAt, smart: $0.smart)
+                        }
+                        for path in khSmartEvictions(entries: entries,
+                                                     finished: finished,
+                                                     prefs: prefs) {
+                            if self.store.delete(path) {
+                                self.emit(["type": "deleted", "path": path])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The finished-path set from GET /api/reads (books map:
+    /// path -> [page, pages, finished]) — the same read state the
+    /// web's eviction pass consults.
+    private func fetchFinishedPaths(_ done: @escaping (Set<String>) -> Void) {
+        var comps = URLComponents(string: Self.origin + "/api/reads")!
+        comps.queryItems = []
+        var request = URLRequest(url: comps.url!)
+        authorize(&request)
+        foreground.dataTask(with: request) { data, response, _ in
+            var finished = Set<String>()
+            if let data,
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let books = obj["books"] as? [String: Any] {
+                for (path, v) in books {
+                    let arr = v as? [Any]
+                    let flag = arr != nil && arr!.count > 2 ? arr![2] : nil
+                    if (flag as? NSNumber)?.boolValue == true || (flag as? NSNumber)?.intValue == 1 {
+                        finished.insert(path)
+                    }
+                }
+            }
+            done(finished)
+        }.resume()
+    }
+
     /// Snapshot for the web page: saved comics and downloads in flight.
     func snapshot(_ done: @escaping ([String: Any]) -> Void) {
         activate()
@@ -354,6 +426,10 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         store.removeJob(job.path)
         emit(["type": "complete", "path": job.path, "entry": entryDict(entry)])
         finish(path: job.path)
+        // The web runs its eviction pass whenever the smart engine
+        // settles after a download; the native pipeline does the
+        // same after each completion.
+        enforceSmartCap()
     }
 
     private func finishCancelled(_ path: String) {

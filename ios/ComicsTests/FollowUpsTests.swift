@@ -1,0 +1,294 @@
+import XCTest
+
+/// Follow-up batch tests (Items 1–4): CX_SETS parsing/titles/
+/// gallery order, Smart Downloads eviction (the web's CB-146
+/// pickEvictions), My List entry helpers for the server sync, and
+/// the Guided reader's step-source order / progress shape. Every
+/// expectation here was read from the web source (home.js,
+/// offline.js, reader.js, src/app.js) — nothing invented.
+final class FollowUpsTests: XCTestCase {
+
+    // MARK: Item 1 — CX_SETS
+
+    private func cxFixture() -> [String: Any] {
+        let json = """
+        {"v": 1,
+         "artists": {
+           "Alex Ross": [
+             {"id": "ross-timeless", "name": "Timeless", "parts": "107 covers",
+              "nodl": true, "theme": true,
+              "items": [["Spider-Man", "Marvel/Spider-Man/Spider-Man #1.pdf", "https://img/1.jpg"],
+                        ["Hulk", "Marvel/Hulk/Hulk #1.pdf", "https://img/2.jpg"]]},
+             {"id": "ross-avx", "name": "Avengers vs. X-Men", "parts": "12",
+              "items": [["AvX #1", "Marvel/AvX/AvX #1.pdf", "https://img/3.jpg"]]}
+           ],
+           "Arthur Adams": [
+             {"id": "adams-os", "name": "Original Sin", "parts": "8", "cols": 4,
+              "suffix": " Connecting Covers", "note": "A note.",
+              "items": [["OS #1", "Marvel/OS/OS #1.pdf", ""]]}
+           ]
+         },
+         "alias": {"alex ross": "Alex Ross", "arthur adams": "Arthur Adams"}}
+        """
+        return (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+    }
+
+    func testCXParse() {
+        let (artists, alias) = khParseCXSets(cxFixture())
+        XCTAssertEqual(artists.count, 2)
+        XCTAssertEqual(artists["Alex Ross"]?.count, 2)
+        let timeless = artists["Alex Ross"]?.first
+        XCTAssertEqual(timeless?.id, "ross-timeless")
+        XCTAssertEqual(timeless?.nodl, true)
+        XCTAssertEqual(timeless?.theme, true)
+        XCTAssertEqual(timeless?.items.count, 2)
+        XCTAssertEqual(timeless?.items.first?.rel, "Marvel/Spider-Man/Spider-Man #1.pdf")
+        XCTAssertEqual(timeless?.items.first?.img, "https://img/1.jpg")
+        XCTAssertEqual(artists["Arthur Adams"]?.first?.cols, 4)
+        XCTAssertEqual(artists["Arthur Adams"]?.first?.note, "A note.")
+        XCTAssertEqual(alias["alex ross"], "Alex Ross")
+    }
+
+    func testCXDisplayTitle() {
+        // Explicit title wins (the Timeless case carries its own
+        // name as title on the web via set.title || name+suffix;
+        // here name + default suffix).
+        let plain = KHCXSet(id: "a", name: "Avengers vs. X-Men", parts: "", cols: 0,
+                            suffix: nil, title: nil, nodl: false, theme: false,
+                            note: nil, items: [])
+        XCTAssertEqual(khCXDisplayTitle(plain), "Avengers vs. X-Men Connecting Variants")
+        let titled = KHCXSet(id: "b", name: "X", parts: "", cols: 0,
+                             suffix: " Connecting Covers", title: "Custom Title",
+                             nodl: false, theme: false, note: nil, items: [])
+        XCTAssertEqual(khCXDisplayTitle(titled), "Custom Title")
+        let suffixed = KHCXSet(id: "c", name: "Original Sin", parts: "", cols: 4,
+                               suffix: " Connecting Covers", title: nil,
+                               nodl: false, theme: false, note: nil, items: [])
+        XCTAssertEqual(khCXDisplayTitle(suffixed), "Original Sin Connecting Covers")
+    }
+
+    func testCXIssuesWord() {
+        XCTAssertEqual(khCXIssuesWord(1), "1 Issue")
+        XCTAssertEqual(khCXIssuesWord(12), "12 Issues")
+        XCTAssertEqual(khCXIssuesWord(107), "107 Issues")
+    }
+
+    func testCXArtistKeyAndAlias() {
+        XCTAssertEqual(khCXArtistKey("  Alex   Ross "), "alex ross")
+        XCTAssertEqual(khCXArtistKey("R.B. Silva"), "r.b. silva")
+        let (_, alias) = khParseCXSets(cxFixture())
+        XCTAssertEqual(khCXArtist(forName: "ALEX ROSS", alias: alias), "Alex Ross")
+        XCTAssertNil(khCXArtist(forName: "Todd Nauck", alias: alias))
+    }
+
+    func testCXGalleryOrder() {
+        let (artists, _) = khParseCXSets(cxFixture())
+        let sets = artists["Alex Ross"] ?? []
+        let owned: Set<String> = [
+            "/Documents/Fun & Games/Comics/Marvel/Spider-Man/Spider-Man #1.pdf",
+            "/Documents/Fun & Games/Comics/Marvel/AvX/AvX #1.pdf",
+        ]
+        let credited = [
+            "/Documents/Fun & Games/Comics/Marvel/AvX/AvX #1.pdf",   // dup of a CX entry
+            "/Documents/Fun & Games/Comics/Marvel/Zeta/Zeta #1.pdf",
+        ]
+        let list = khCXGalleryList(sets: sets, creditedPaths: credited) { owned.contains($0) }
+        // CX first in set order (owned only: Hulk unowned drops),
+        // then credited with the duplicate removed.
+        XCTAssertEqual(list.map { $0.path }, [
+            "/Documents/Fun & Games/Comics/Marvel/Spider-Man/Spider-Man #1.pdf",
+            "/Documents/Fun & Games/Comics/Marvel/AvX/AvX #1.pdf",
+            "/Documents/Fun & Games/Comics/Marvel/Zeta/Zeta #1.pdf",
+        ])
+        XCTAssertEqual(list.map { $0.variant }, [true, true, false])
+        XCTAssertEqual(list[0].img, "https://img/1.jpg")
+        XCTAssertEqual(list[2].img, "")
+    }
+
+    func testCXGalleryIndex() {
+        let entries = [
+            KHCXGalleryEntry(path: "/a.pdf", img: "v1", variant: true),
+            KHCXGalleryEntry(path: "/a.pdf", img: "", variant: false),
+            KHCXGalleryEntry(path: "/b.pdf", img: "", variant: false),
+        ]
+        XCTAssertEqual(khCXGalleryIndex(entries, path: "/a.pdf", img: "v1"), 0)
+        XCTAssertEqual(khCXGalleryIndex(entries, path: "/a.pdf", img: ""), 0)
+        XCTAssertEqual(khCXGalleryIndex(entries, path: "/b.pdf", img: ""), 2)
+        XCTAssertEqual(khCXGalleryIndex(entries, path: "/zzz.pdf", img: ""), -1)
+    }
+
+    // MARK: Item 2 — Smart Downloads (offline.js pickEvictions)
+
+    private func entry(_ path: String, smart: Bool, size: Int64, at: Double) -> KHSmartEntry {
+        KHSmartEntry(path: path, size: size, savedAt: at * 1000, smart: smart)
+    }
+
+    func testSmartPrefsClamps() {
+        var p = KHSmartPrefs.clamped(enabled: true, keepNext: 0, autoRemove: true, limitGb: 0.2)
+        XCTAssertEqual(p.keepNext, 1)
+        XCTAssertEqual(p.limitGb, 0.5, accuracy: 0.0001)
+        p = KHSmartPrefs.clamped(enabled: true, keepNext: 9, autoRemove: true, limitGb: 12)
+        XCTAssertEqual(p.keepNext, 3)
+        XCTAssertEqual(p.limitGb, 10, accuracy: 0.0001)
+        p = KHSmartPrefs.clamped(enabled: true, keepNext: 2, autoRemove: true, limitGb: 1.3)
+        XCTAssertEqual(p.limitGb, 1.5, accuracy: 0.0001)
+        p = KHSmartPrefs.clamped(enabled: true, keepNext: 2, autoRemove: true, limitGb: 1.24)
+        XCTAssertEqual(p.limitGb, 1.0, accuracy: 0.0001)
+    }
+
+    func testSmartPrefsCopy() {
+        let p = KHSmartPrefs(enabled: true, keepNext: 2, autoRemove: true, limitGb: 1.5)
+        XCTAssertEqual(p.subtitle, "On · Next 2 Unread · 1.5 GB Limit")
+        XCTAssertEqual(p.approxNote,
+                       "Approximately 33 Issues · Removes Oldest Smart Downloads When Full.")
+        let off = KHSmartPrefs(enabled: false, keepNext: 2, autoRemove: true, limitGb: 1.5)
+        XCTAssertEqual(off.subtitle, "Off · Automatically Saves Next Unread Issues")
+    }
+
+    func testEvictDisabled() {
+        let prefs = KHSmartPrefs(enabled: false, keepNext: 2, autoRemove: true, limitGb: 0.5)
+        let es = [entry("/a", smart: true, size: 900_000_000, at: 1)]
+        XCTAssertEqual(khSmartEvictions(entries: es, finished: ["/a"], prefs: prefs), [])
+    }
+
+    func testEvictFinishedSmartOnly() {
+        // Rule 1: finished smart downloads go even under the cap;
+        // unfinished smart and finished MANUAL downloads stay.
+        let prefs = KHSmartPrefs(enabled: true, keepNext: 2, autoRemove: true, limitGb: 10)
+        let es = [entry("/done-smart", smart: true, size: 10, at: 1),
+                  entry("/open-smart", smart: true, size: 10, at: 2),
+                  entry("/done-manual", smart: false, size: 10, at: 3)]
+        let out = khSmartEvictions(entries: es,
+                                   finished: ["/done-smart", "/done-manual"],
+                                   prefs: prefs)
+        XCTAssertEqual(out, ["/done-smart"])
+    }
+
+    func testEvictOverCapOldestFirst() {
+        // Rule 2: total of ALL downloads counts; evict smart,
+        // oldest first, until under. Manual bytes count but the
+        // manual file is never evicted.
+        let gb = 1_073_741_824.0
+        let prefs = KHSmartPrefs(enabled: true, keepNext: 2, autoRemove: false, limitGb: 1.0)
+        let es = [entry("/manual", smart: false, size: Int64(0.6 * gb), at: 1),
+                  entry("/old", smart: true, size: Int64(0.3 * gb), at: 2),
+                  entry("/mid", smart: true, size: Int64(0.3 * gb), at: 3),
+                  entry("/new", smart: true, size: Int64(0.3 * gb), at: 4)]
+        // Total 1.5 GB > 1.0: evict /old (1.2), still over, evict
+        // /mid (0.9) — stop. /new survives.
+        let out = khSmartEvictions(entries: es, finished: [], prefs: prefs)
+        XCTAssertEqual(out, ["/old", "/mid"])
+    }
+
+    func testEvictBothRulesInOrder() {
+        // Rule 1 evictions land first (manifest order), then the
+        // cap pass sees the reduced total.
+        let gb = 1_073_741_824.0
+        let prefs = KHSmartPrefs(enabled: true, keepNext: 2, autoRemove: true, limitGb: 1.0)
+        let es = [entry("/fin", smart: true, size: Int64(0.5 * gb), at: 5),
+                  entry("/old", smart: true, size: Int64(0.4 * gb), at: 1),
+                  entry("/new", smart: true, size: Int64(0.4 * gb), at: 9)]
+        // Rule 1 removes /fin → total 0.8 GB ≤ cap → no rule 2.
+        let out = khSmartEvictions(entries: es, finished: ["/fin"], prefs: prefs)
+        XCTAssertEqual(out, ["/fin"])
+    }
+
+    // MARK: Item 3 — My List entry helpers
+
+    func testSavedEntryKinds() {
+        let list = ["/Documents/Fun & Games/Comics/Marvel/X (2020)",
+                    "bk:/Documents/Fun & Games/Comics/Marvel/X (2020)/X (2020) #1.pdf",
+                    "up:12345"]
+        XCTAssertEqual(khSavedDirs(list),
+                       ["/Documents/Fun & Games/Comics/Marvel/X (2020)"])
+        XCTAssertTrue(khIsOnList(list, path: "/Documents/Fun & Games/Comics/Marvel/X (2020)/X (2020) #1.pdf"))
+        XCTAssertFalse(khIsOnList(list, path: "/other.pdf"))
+    }
+
+    func testToggleSavedEntry() {
+        var list: [String] = []
+        var r = khToggleSavedEntry(list, entry: "bk:/a.pdf")
+        list = r.list
+        XCTAssertTrue(r.isSaved)
+        XCTAssertEqual(list, ["bk:/a.pdf"])
+        r = khToggleSavedEntry(list, entry: "/dir")
+        list = r.list
+        XCTAssertEqual(list, ["/dir", "bk:/a.pdf"])   // unshift, like the web
+        r = khToggleSavedEntry(list, entry: "bk:/a.pdf")
+        list = r.list
+        XCTAssertFalse(r.isSaved)
+        XCTAssertEqual(list, ["/dir"])
+    }
+
+    // MARK: Item 4 — Guided reader model
+
+    func testParsePageSteps() {
+        let steps = khParsePageSteps([
+            "panels": [["x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5],
+                       ["x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5]],
+            "fallback": "split",
+            "gutter": 0.012,
+        ])
+        XCTAssertEqual(steps?.panels.count, 2)
+        XCTAssertEqual(steps?.fallback, "split")
+        XCTAssertEqual(steps?.gutter ?? 0, 0.012, accuracy: 0.0001)
+        XCTAssertNil(khParsePageSteps(["panels": []]))
+        XCTAssertNil(khParsePageSteps([:]))
+    }
+
+    func testStepsSourceOrder() {
+        // A hand correction beats everything, even page 1.
+        XCTAssertEqual(khStepsSource(page: 1, hasFix: true, hasCached: false,
+                                     isMagazine: false, mode: "guided"), .fix)
+        XCTAssertEqual(khStepsSource(page: 3, hasFix: true, hasCached: true,
+                                     isMagazine: false, mode: "guided"), .fix)
+        // Page 1 is the cover rule.
+        XCTAssertEqual(khStepsSource(page: 1, hasFix: false, hasCached: true,
+                                     isMagazine: false, mode: "guided"), .cover)
+        // Cached panels next.
+        XCTAssertEqual(khStepsSource(page: 3, hasFix: false, hasCached: true,
+                                     isMagazine: false, mode: "guided"), .cached)
+        // Magazines outside guided never detect.
+        XCTAssertEqual(khStepsSource(page: 3, hasFix: false, hasCached: false,
+                                     isMagazine: true, mode: "page"), .wholePage)
+        // Everything else detects live.
+        XCTAssertEqual(khStepsSource(page: 3, hasFix: false, hasCached: false,
+                                     isMagazine: false, mode: "guided"), .detect)
+        XCTAssertEqual(khStepsSource(page: 3, hasFix: false, hasCached: false,
+                                     isMagazine: true, mode: "guided"), .detect)
+    }
+
+    func testGuidedFinished() {
+        XCTAssertFalse(khGuidedFinished(page: 5, pages: 5, panel: 0, stepsOnPage: 3))
+        XCTAssertFalse(khGuidedFinished(page: 5, pages: 5, panel: 1, stepsOnPage: 3))
+        XCTAssertTrue(khGuidedFinished(page: 5, pages: 5, panel: 2, stepsOnPage: 3))
+        XCTAssertFalse(khGuidedFinished(page: 4, pages: 5, panel: 2, stepsOnPage: 3))
+        // Unknown step count never finishes early.
+        XCTAssertFalse(khGuidedFinished(page: 5, pages: 5, panel: 0, stepsOnPage: 0))
+    }
+
+    func testDefaultReaderMode() {
+        XCTAssertEqual(khDefaultReaderMode(isMagazine: false), "guided")
+        XCTAssertEqual(khDefaultReaderMode(isMagazine: true), "page")
+    }
+
+    func testProgressSaveGuidedBody() {
+        var save = khProgressSave(id: "id1", path: "/p.pdf", title: "T",
+                                  pageIndex: 4, pageCount: 10,
+                                  sid: "s", seq: 7)
+        save.panel = 2
+        save.rect = KHPanelRect(x: 0.1, y: 0.2, w: 0.3, h: 0.4)
+        save.mode = "guided"
+        let body = save.body
+        XCTAssertEqual(body["panel"] as? Int, 2)
+        XCTAssertEqual(body["mode"] as? String, "guided")
+        let rect = body["rect"] as? [String: Double]
+        XCTAssertEqual(rect?["x"] ?? 0, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(rect?["h"] ?? 0, 0.4, accuracy: 0.0001)
+        // The plain page-mode save carries a null rect and panel 0.
+        let plain = khProgressSave(id: "id1", path: "/p.pdf", title: "T",
+                                   pageIndex: 0, pageCount: 10, sid: "s", seq: 1)
+        XCTAssertTrue(plain.body["rect"] is NSNull)
+        XCTAssertEqual(plain.body["panel"] as? Int, 0)
+    }
+}

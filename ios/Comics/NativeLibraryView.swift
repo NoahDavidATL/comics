@@ -539,8 +539,18 @@ private struct LibraryDownloadsView: View {
     @State private var entries: [OfflineComicStore.Entry] = []
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<String>()
-    @AppStorage("kh.smartDownloads") private var smartOn = true
-    @AppStorage("kh.smartCapGB") private var smartCapGB = 5.0
+    // The web's Smart Downloads settings (offline.js DEFAULT_SMART
+    // + setSmartPrefs clamping): enabled, keepNext 1...3,
+    // autoRemove, limitGb 0.5...10 in 0.5 steps.
+    @AppStorage("kh.smartEnabled") private var smartOn = true
+    @AppStorage("kh.smartKeepNext") private var smartKeepNext = 2
+    @AppStorage("kh.smartAutoRemove") private var smartAutoRemove = true
+    @AppStorage("kh.smartLimitGb") private var smartLimitGb = 1.5
+
+    private var smartPrefs: KHSmartPrefs {
+        KHSmartPrefs.clamped(enabled: smartOn, keepNext: smartKeepNext,
+                             autoRemove: smartAutoRemove, limitGb: smartLimitGb)
+    }
 
     private var groups: [KHDownloadGroup] {
         khDownloadGroups(entries.map {
@@ -580,16 +590,44 @@ private struct LibraryDownloadsView: View {
                     Section {
                         Toggle("Smart Downloads", isOn: $smartOn)
                         if smartOn {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Keep at most \(Int(smartCapGB)) GB")
-                                    .font(.subheadline)
-                                Slider(value: $smartCapGB, in: 1...20, step: 1)
+                            Picker("Keep Next Unread Issues", selection: $smartKeepNext) {
+                                ForEach(1...3, id: \.self) { n in
+                                    Text("\(n)").tag(n)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            Toggle("Auto-Remove Finished Issues", isOn: $smartAutoRemove)
+                            HStack {
+                                Text("Limit")
+                                Spacer()
+                                Button {
+                                    smartLimitGb = KHSmartPrefs.clamped(
+                                        enabled: true, keepNext: 2, autoRemove: true,
+                                        limitGb: smartLimitGb - 0.5).limitGb
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Decrease Limit")
+                                Text(String(format: smartLimitGb == smartLimitGb.rounded() ? "%.0f GB" : "%.1f GB", smartLimitGb))
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(minWidth: 52)
+                                Button {
+                                    smartLimitGb = KHSmartPrefs.clamped(
+                                        enabled: true, keepNext: 2, autoRemove: true,
+                                        limitGb: smartLimitGb + 0.5).limitGb
+                                } label: {
+                                    Image(systemName: "plus.circle")
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Increase Limit")
                             }
                         }
                     } header: {
-                        Text("Storage")
+                        Text("Smart Downloads")
                     } footer: {
-                        Text("Smart Downloads keeps your most recent comics on this device within the limit you set.")
+                        Text(smartOn ? smartPrefs.approxNote
+                                     : "Automatically Saves Next Unread Issues")
                     }
                 }
                 .listStyle(.plain)
@@ -620,10 +658,11 @@ private struct LibraryDownloadsView: View {
                 }
             }
         }
-        .onAppear { refresh() }
+        .onAppear { refresh(enforce: true) }
     }
 
-    private func refresh() {
+    private func refresh(enforce: Bool = false) {
+        if enforce { BackgroundDownloadManager.shared.enforceSmartCap() }
         entries = OfflineComicStore.shared.entries()
     }
 

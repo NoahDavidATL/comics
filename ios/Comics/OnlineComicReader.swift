@@ -167,6 +167,7 @@ final class KHReaderLoadingViewController: UIViewController {
                 }
                 return
             }
+            lastMeta = meta
             if Task.isCancelled { return }
             do {
                 fileURL = try await fetchToCache(meta: meta)
@@ -202,17 +203,44 @@ final class KHReaderLoadingViewController: UIViewController {
 
         if Task.isCancelled { return }
         let reader = OfflineComicReaderViewController(entry: entry, fileURL: fileURL)
+        // Guided data: the meta this presenter already fetched for
+        // online opens carries the cached panels + corrections.
+        // Downloaded opens have no meta here; the reader fetches
+        // it itself (it knows the entry's id).
+        if offline.has(path) == false, let meta = lastMeta {
+            reader.panelsByPage = meta.panels
+            reader.fixesJSON = meta.fixesJSON
+        }
+        if let server {
+            reader.initialPanel = max(0, server.panel)
+        }
         wireProgress(reader: reader, entry: entry)
         await MainActor.run { self.present(reader, animated: true) }
     }
 
+    private var lastMeta: NativeSearchStore.KHBookMeta?
+
     /// Save progress on page turns (throttled), always on a
     /// finished-state change, and once more when the reader
-    /// closes — the web reader's cadence, in its wire shape.
+    /// closes — the web reader's cadence, in its wire shape. The
+    /// step-aware callback carries the Guided fields (panel,
+    /// rect, mode, guided finished rule); the page-level callback
+    /// stays as the fallback for readers that never report steps.
     private func wireProgress(reader: OfflineComicReaderViewController,
                               entry: OfflineComicStore.Entry) {
         let bookId = entry.id
         let title = entry.title
+        reader.onStepProgress = { [weak self] idx, total, panel, rect, mode, finished in
+            guard let self, !bookId.isEmpty else { return }
+            let now = Date().timeIntervalSince1970
+            guard finished != self.lastSavedFinished || now - self.lastSaveAt > 4 else { return }
+            self.lastSaveAt = now
+            self.lastSavedFinished = finished
+            Task { await self.store.saveProgress(id: bookId, path: self.path, title: title,
+                                                 pageIndex: idx, pageCount: total,
+                                                 panel: panel, rect: rect, mode: mode,
+                                                 guidedFinished: finished) }
+        }
         reader.onProgressChange = { [weak self] idx, total in
             guard let self, !bookId.isEmpty else { return }
             let finished = khReaderFinished(page: idx + 1, pages: total)

@@ -140,11 +140,20 @@ final class NativeSearchStore: ObservableObject {
     private(set) var lastItems: [KHContinueItem] = []
     private(set) var lastSingle: KHContinueItem? = nil
     private(set) var ratingsRaw: [String: (value: Int, atMs: Double)] = [:]
-    /// My List (the web's kh:saved): device-local in both worlds —
-    /// the web keeps it in the web view's localStorage, native in
-    /// UserDefaults. Same semantics: newest first, capped at 200.
-    @Published private(set) var savedDirs: [String] =
+    /// My List (the web's kh:saved): server-backed in the reader's
+    /// prefs (prefs.saved via /api/reads + POST /api/prefs) so web
+    /// and native share one list. `savedList` is the full synced
+    /// array (series dirs, "bk:<path>" books, "up:<id>" upcoming —
+    /// the web's three entry kinds); `savedDirs` is the plain-dir
+    /// subset the native surfaces render. UserDefaults
+    /// "kh.nativeSaved" remains the on-device mirror/offline cache.
+    @Published private(set) var savedList: [String] =
         UserDefaults.standard.stringArray(forKey: "kh.nativeSaved") ?? []
+    @Published private(set) var savedDirs: [String] = []
+    /// Connecting-cover sets (cx-sets.json): artist -> their sets,
+    /// plus the web's cxArtist alias map.
+    private(set) var cxArtists: [String: [KHCXSet]] = [:]
+    private(set) var cxAlias: [String: String] = [:]
     /// Upcoming-release follows, from the /api/reads prefs payload
     /// (the same document the web's Following tab reads).
     @Published private(set) var follows: [KHPrefFollow] = []
@@ -178,6 +187,7 @@ final class NativeSearchStore: ObservableObject {
 
     private init() {
         recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
+        savedDirs = khSavedDirs(savedList)
     }
 
     // MARK: Recents (native-only; web recents in localStorage do not
@@ -259,6 +269,7 @@ final class NativeSearchStore: ObservableObject {
             group.addTask { await self.loadRatings() }
             group.addTask { await self.loadVariantArtists() }
             group.addTask { await self.loadDrops() }
+            group.addTask { await self.loadCXSets() }
         }
         // Home's hero, Three Picks and pitch rows all come from
         // the pitches dataset; one transient failure there left
@@ -554,6 +565,7 @@ final class NativeSearchStore: ObservableObject {
                                 no: strOrNum(f["no"]), fri: strOrNum(f["fri"]),
                                 img: strOrNum(f["img"]))
         }
+        syncSaved(fromReads: obj)
         bump()
     }
 
@@ -680,10 +692,92 @@ final class NativeSearchStore: ObservableObject {
         _ = await postJSON(khSiteOrigin + "/api/rate", ["key": key, "val": value])
     }
 
-    /// Toggle one series dir in My List (kh:saved semantics).
+    /// cx-sets.json: { v, artists: { name: [set...] }, alias } —
+    /// the connecting-cover sets for the artist pages, generated
+    /// from home.js's CX_SETS by tools/gen-cx-sets.mjs.
+    private func loadCXSets() async {
+        guard let data = await fetchVersioned("cx-sets.json"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        let parsed = khParseCXSets(obj)
+        cxArtists = parsed.artists
+        cxAlias = parsed.alias
+        bump()
+    }
+
+    // MARK: My List sync (prefs.saved)
+
+    private var savedSyncDirty = false
+    private var savedSeedAttempted = false
+
+    private func applySavedList(_ list: [String]) {
+        savedList = Array(list.prefix(200))
+        savedDirs = khSavedDirs(savedList)
+        UserDefaults.standard.set(savedList, forKey: "kh.nativeSaved")
+        bump()
+    }
+
+    /// The reader's doc has no saved list yet: seed it from this
+    /// device's mirror so nothing already saved here is lost.
+    private func seedSavedIfNeeded() {
+        guard !savedSeedAttempted else { return }
+        savedSeedAttempted = true
+        guard !savedList.isEmpty else { return }
+        let list = savedList
+        Task { _ = await postJSON(khSiteOrigin + "/api/prefs", ["saved": list]) }
+    }
+
+    /// Reconcile My List with the /api/reads payload: a present
+    /// array is the shared truth and replaces the mirror (unless a
+    /// local change has not landed yet); JSON null means the doc
+    /// has no list yet, so seed it. A missing key (older server)
+    /// leaves the mirror alone.
+    private func syncSaved(fromReads obj: [String: Any]) {
+        guard let raw = obj["saved"] else { return }
+        if raw is NSNull {
+            seedSavedIfNeeded()
+            return
+        }
+        let server = khJArr(raw).compactMap { $0 as? String }
+        if savedSyncDirty {
+            // A local change has not landed; re-post it rather than
+            // adopting the stale server copy over it.
+            let list = savedList
+            Task {
+                if await postJSON(khSiteOrigin + "/api/prefs", ["saved": list]) {
+                    savedSyncDirty = false
+                }
+            }
+            return
+        }
+        if server != savedList { applySavedList(server) }
+    }
+
+    /// Replace the shared My List (POST /api/prefs {saved}) — the
+    /// write the web's writeSaved makes for the owner. Optimistic:
+    /// local state updates first and stays (the mirror is the
+    /// offline truth); a failed POST marks the list dirty so the
+    /// next /api/reads cannot adopt a stale server copy over it.
+    func setSavedList(_ next: [String]) {
+        let list = Array(next.prefix(200))
+        applySavedList(list)
+        savedSyncDirty = true
+        Task {
+            if await postJSON(khSiteOrigin + "/api/prefs", ["saved": list]) {
+                savedSyncDirty = false
+            }
+        }
+    }
+
+    /// Toggle one series dir in My List (kh:saved semantics),
+    /// synced to the shared server list.
     func toggleSaved(dir: String) {
-        savedDirs = khToggleSaved(savedDirs, dir: dir).list
-        UserDefaults.standard.set(savedDirs, forKey: "kh.nativeSaved")
+        setSavedList(khToggleSaved(savedList, dir: dir).list)
+    }
+
+    /// Toggle one book entry ("bk:<path>") — the Cover Flow's
+    /// My List button, the web gallery's toggle.
+    func toggleSavedBook(path: String) {
+        setSavedList(khToggleSavedEntry(savedList, entry: "bk:" + path).list)
     }
 
     // MARK: Online reader data (Phase 3)
@@ -693,10 +787,20 @@ final class NativeSearchStore: ObservableObject {
         var name: String
         var rev: String
         var size: Int64
+        /// Server-cached panel steps by 1-based page (the web
+        /// reader's panelCache seed: /api/meta's `panels.pages`,
+        /// present only when the stored record matches this rev).
+        var panels: [Int: KHPageSteps] = [:]
+        /// The stored detector key for those panels, when present.
+        var panelsDetector: String? = nil
+        /// Hand corrections as a JSON string (the /api/meta
+        /// `fixes` payload) for the detector bundle's fixedDet.
+        var fixesJSON: String? = nil
     }
 
     /// GET /api/meta?path= — the book's id/rev/size, the same
-    /// metadata the web reader opens with.
+    /// metadata the web reader opens with, including its cached
+    /// panels and corrections for Guided View.
     func fetchBookMeta(path: String) async -> KHBookMeta? {
         var comps = URLComponents(string: khSiteOrigin + "/api/meta")
         comps?.queryItems = [URLQueryItem(name: "path", value: path)]
@@ -705,7 +809,21 @@ final class NativeSearchStore: ObservableObject {
               let obj = parseJSON(data) as? [String: Any] else { return nil }
         guard let id = khJStr(obj["id"]), let rev = khJStr(obj["rev"]) else { return nil }
         let size = (obj["size"] as? NSNumber)?.int64Value ?? 0
-        return KHBookMeta(id: id, name: khJStr(obj["name"]) ?? "", rev: rev, size: size)
+        var meta = KHBookMeta(id: id, name: khJStr(obj["name"]) ?? "", rev: rev, size: size)
+        if let panels = obj["panels"] as? [String: Any] {
+            meta.panelsDetector = khJStr(panels["detector"])
+            for (k, v) in khJDict(panels["pages"]) {
+                if let n = Int(k), let steps = khParsePageSteps(khJDict(v)) {
+                    meta.panels[n] = steps
+                }
+            }
+        }
+        if let fixes = obj["fixes"] as? [String: Any],
+           let raw = try? JSONSerialization.data(withJSONObject: fixes),
+           let s = String(data: raw, encoding: .utf8) {
+            meta.fixesJSON = s
+        }
+        return meta
     }
 
     /// One byte range of a book's file from /api/pdf (inclusive
@@ -732,16 +850,26 @@ final class NativeSearchStore: ObservableObject {
     }
 
     /// GET /api/progress?path= — this reader's saved spot, if any.
-    func fetchProgress(path: String) async -> (page: Int, pages: Int, finished: Bool)? {
+    func fetchProgress(path: String) async -> (page: Int, pages: Int, finished: Bool, panel: Int, rect: KHPanelRect?)? {
         var comps = URLComponents(string: khSiteOrigin + "/api/progress")
         comps?.queryItems = [URLQueryItem(name: "path", value: path)]
         guard let url = comps?.url?.absoluteString,
               let data = await fetchData(url),
               let obj = parseJSON(data) as? [String: Any],
               let prog = obj["progress"] as? [String: Any] else { return nil }
+        var rect: KHPanelRect? = nil
+        if let r = prog["rect"] as? [String: Any],
+           let x = (r["x"] as? NSNumber)?.doubleValue,
+           let y = (r["y"] as? NSNumber)?.doubleValue,
+           let w = (r["w"] as? NSNumber)?.doubleValue,
+           let h = (r["h"] as? NSNumber)?.doubleValue {
+            rect = KHPanelRect(x: x, y: y, w: w, h: h)
+        }
         return (page: khJInt(prog["page"]) ?? 0,
                 pages: khJInt(prog["pages"]) ?? 0,
-                finished: (prog["finished"] as? NSNumber)?.boolValue ?? false)
+                finished: (prog["finished"] as? NSNumber)?.boolValue ?? false,
+                panel: khJInt(prog["panel"]) ?? 0,
+                rect: rect)
     }
 
     /// The progress session stamp (the web reader's sid/seq): one
@@ -756,14 +884,93 @@ final class NativeSearchStore: ObservableObject {
     /// Continue rows agree without a refetch.
     func saveProgress(id: String, path: String, title: String,
                       pageIndex: Int, pageCount: Int) async {
+        await saveProgress(id: id, path: path, title: title,
+                           pageIndex: pageIndex, pageCount: pageCount,
+                           panel: 0, rect: nil, mode: "page", guidedFinished: nil)
+    }
+
+    /// The Guided-aware save: same wire shape, with the step
+    /// index, the step rect, the mode, and the guided finished
+    /// rule (last step of the last page) the caller computed.
+    func saveProgress(id: String, path: String, title: String,
+                      pageIndex: Int, pageCount: Int,
+                      panel: Int, rect: KHPanelRect?, mode: String,
+                      guidedFinished: Bool?) async {
         progressSeq += 1
-        let save = khProgressSave(id: id, path: path, title: title,
+        var save = khProgressSave(id: id, path: path, title: title,
                                   pageIndex: pageIndex, pageCount: pageCount,
                                   sid: progressSid, seq: progressSeq)
+        save.panel = panel
+        save.rect = rect
+        save.mode = mode
+        if let guidedFinished { save.finished = guidedFinished }
         readsBooks[path] = KHReadState(page: save.page, pages: save.pages, done: save.finished)
         readsDone = Set(readsBooks.filter { $0.value.done }.map { $0.key })
         bump()
         _ = await postJSON(khSiteOrigin + "/api/progress", save.body)
+    }
+
+    // MARK: Panel cache writes (POST /api/panels)
+
+    private var pendingPanels: [String: (id: String, rev: String, path: String,
+                                         detector: String, pages: [Int: KHPageSteps])] = [:]
+
+    /// Queue freshly detected pages for the shared panel cache —
+    /// the web reader's queueSave: pages accumulate and flush in
+    /// one POST /api/panels {id, rev, path, detector, pages}, the
+    /// same merge the web's flush makes (8 pages or the explicit
+    /// flush on reader close).
+    func queuePanelSave(id: String, rev: String, path: String,
+                        detector: String, page: Int, steps: KHPageSteps) {
+        var rec = pendingPanels[path] ?? (id: id, rev: rev, path: path,
+                                          detector: detector, pages: [:])
+        rec.pages[page] = steps
+        pendingPanels[path] = rec
+        if rec.pages.count >= 8 {
+            Task { await flushPanels(path: path) }
+        }
+    }
+
+    func flushPanels() async {
+        for path in Array(pendingPanels.keys) {
+            await flushPanels(path: path)
+        }
+    }
+
+    private func flushPanels(path: String) async {
+        guard let rec = pendingPanels.removeValue(forKey: path) else { return }
+        var pages: [String: Any] = [:]
+        for (n, steps) in rec.pages {
+            var p: [String: Any] = ["panels": steps.panels.map {
+                ["x": $0.x, "y": $0.y, "w": $0.w, "h": $0.h]
+            }]
+            if let f = steps.fallback { p["fallback"] = f }
+            if let g = steps.gutter { p["gutter"] = g }
+            pages[String(n)] = p
+        }
+        let ok = await postJSON(khSiteOrigin + "/api/panels",
+                                ["id": rec.id, "rev": rec.rev, "path": rec.path,
+                                 "detector": rec.detector, "pages": pages])
+        if !ok {
+            // Keep the pages for the next flush, like the web's
+            // failed-flush restore.
+            var back = pendingPanels[path] ?? rec
+            for (n, steps) in rec.pages where back.pages[n] == nil {
+                back.pages[n] = steps
+            }
+            pendingPanels[path] = back
+        }
+    }
+
+    /// The reader's mode/fill prefs writes — the web reader's own
+    /// POST /api/prefs bodies ({mode, scope} and {fill}).
+    func setReaderMode(mode: String, isMagazine: Bool) async {
+        _ = await postJSON(khSiteOrigin + "/api/prefs",
+                           ["mode": mode, "scope": isMagazine ? "magazine" : "comic"])
+    }
+
+    func setReaderFill(_ fill: Bool) async {
+        _ = await postJSON(khSiteOrigin + "/api/prefs", ["fill": fill])
     }
 
     // MARK: Payload application

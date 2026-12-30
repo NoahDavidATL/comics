@@ -1158,6 +1158,7 @@ struct NativeCreatorView: View {
                     Text("Showcases")
                 }
             }
+            KHCXSetsSection(name: name)
             if !variants.isEmpty {
                 Section {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {

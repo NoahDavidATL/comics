@@ -28,6 +28,48 @@ final class OfflineComicReaderViewController: UIViewController {
     var onReaderClose: (() -> Void)?
     private var closeReported = false
 
+    // MARK: Guided (panel) mode
+    //
+    // The web reader's three modes, ported: Full Page (paged,
+    // fit), Fill Screen (cover-scale, pannable) and Guided View
+    // (panel-by-panel steps from the web's own detector, run in
+    // JavaScriptCore — see PanelDetector.swift). The mode button
+    // names the mode it switches TO, like the web's (Guided shows
+    // "Full Page", Full Page shows "Guided View"); Fill Screen is
+    // its own toggle, as on the web. Mode and fill persist per
+    // book kind (comics / magazines have separate saved modes on
+    // the web too) and are written to the reader's server prefs
+    // with the web's POST /api/prefs bodies.
+    /// Server-cached steps by 1-based page, from /api/meta.
+    var panelsByPage: [Int: KHPageSteps] = [:]
+    /// The book's hand corrections (JSON), from /api/meta.
+    var fixesJSON: String? = nil
+    /// The panel to resume at on the resume page (from the
+    /// server's saved progress), applied once steps resolve.
+    var initialPanel: Int = 0
+    /// Guided-aware progress: page index, count, panel, step
+    /// rect, mode, finished — the web reader's save fields.
+    var onStepProgress: ((_ pageIndex: Int, _ pageCount: Int, _ panel: Int,
+                          _ rect: KHPanelRect?, _ mode: String, _ finished: Bool) -> Void)?
+
+    private var pdfDocument: PDFDocument?
+    private var mode: String = "page"
+    private var fill = false
+    private var panelIndex = 0
+    private var stepsByPage: [Int: KHPageSteps] = [:]   // 0-based page index
+    private var stepWaiters: [Int: [() -> Void]] = [:]
+    private var framing = false
+    private var framedPageIndex: Int = -1   // page the last step frame targeted
+    private let modeButton = UIButton(type: .system)
+    private let fillButton = UIButton(type: .system)
+
+    private var isMagazine: Bool {
+        entry.path.hasPrefix("/Documents/Fun & Games/Magazines/")
+    }
+    private var modeDefaultsKey: String {
+        isMagazine ? "kh.readerMode.magazine" : "kh.readerMode.comic"
+    }
+
     private var pageDefaultsKey: String {
         "offlineReaderPage:" + OfflineComicStore.key(for: entry.path)
     }
@@ -49,6 +91,10 @@ final class OfflineComicReaderViewController: UIViewController {
         super.viewDidLoad()
         let bg = UIColor(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 15.0 / 255.0, alpha: 1.0)
         view.backgroundColor = bg
+
+        mode = UserDefaults.standard.string(forKey: modeDefaultsKey)
+            ?? khDefaultReaderMode(isMagazine: isMagazine)
+        fill = UserDefaults.standard.bool(forKey: "kh.readerFill")
 
         pdfView.translatesAutoresizingMaskIntoConstraints = false
         pdfView.backgroundColor = bg
@@ -80,6 +126,25 @@ final class OfflineComicReaderViewController: UIViewController {
         )
 
         loadComic()
+
+        // Offline opens arrive without /api/meta data: fetch the
+        // cached panels + corrections for Guided when we can.
+        if panelsByPage.isEmpty, fixesJSON == nil, !entry.id.isEmpty {
+            let path = entry.path
+            Task { [weak self] in
+                guard let meta = await NativeSearchStore.shared.fetchBookMeta(path: path)
+                else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.panelsByPage = meta.panels
+                    self.fixesJSON = meta.fixesJSON
+                    if self.mode == "guided" {
+                        self.stepsByPage.removeAll()
+                        self.ensureStepsForCurrentPage { self.frameCurrentStep() }
+                    }
+                }
+            }
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -93,6 +158,9 @@ final class OfflineComicReaderViewController: UIViewController {
         UIApplication.shared.isIdleTimerDisabled = previousIdleTimerDisabled
         if isBeingDismissed && !closeReported {
             closeReported = true
+            // The web flushes queued panel saves on pagehide; the
+            // native reader flushes its panel queue on close.
+            Task { await NativeSearchStore.shared.flushPanels() }
             onReaderClose?()
         }
     }
@@ -154,10 +222,27 @@ final class OfflineComicReaderViewController: UIViewController {
         pageLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
         pageLabel.textAlignment = .center
         pageLabel.text = "Loading Comic…"
+        pageLabel.adjustsFontSizeToFitWidth = true
+        pageLabel.minimumScaleFactor = 0.75
+
+        modeButton.translatesAutoresizingMaskIntoConstraints = false
+        modeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        modeButton.setTitleColor(.white, for: .normal)
+        modeButton.addTarget(self, action: #selector(modeTapped), for: .touchUpInside)
+
+        fillButton.translatesAutoresizingMaskIntoConstraints = false
+        fillButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        fillButton.setTitle("Fill Screen", for: .normal)
+        fillButton.setTitleColor(.white, for: .normal)
+        fillButton.accessibilityLabel = "Fill Screen"
+        fillButton.addTarget(self, action: #selector(fillTapped), for: .touchUpInside)
 
         bottomBar.addSubview(prevButton)
         bottomBar.addSubview(pageLabel)
         bottomBar.addSubview(nextButton)
+        bottomBar.addSubview(modeButton)
+        bottomBar.addSubview(fillButton)
+        updateModeButtons()
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.textColor = UIColor.white.withAlphaComponent(0.75)
@@ -192,17 +277,26 @@ final class OfflineComicReaderViewController: UIViewController {
             bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             bottomBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -54),
 
-            prevButton.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 20),
+            modeButton.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 10),
+            modeButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
+            modeButton.widthAnchor.constraint(equalToConstant: 84),
+
+            prevButton.leadingAnchor.constraint(equalTo: modeButton.trailingAnchor, constant: 2),
             prevButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 8),
-            prevButton.widthAnchor.constraint(equalToConstant: 44),
+            prevButton.widthAnchor.constraint(equalToConstant: 40),
             prevButton.heightAnchor.constraint(equalToConstant: 38),
 
-            nextButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -20),
+            nextButton.trailingAnchor.constraint(equalTo: fillButton.leadingAnchor, constant: -2),
             nextButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 8),
-            nextButton.widthAnchor.constraint(equalToConstant: 44),
+            nextButton.widthAnchor.constraint(equalToConstant: 40),
             nextButton.heightAnchor.constraint(equalToConstant: 38),
 
-            pageLabel.centerXAnchor.constraint(equalTo: bottomBar.centerXAnchor),
+            fillButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -10),
+            fillButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
+            fillButton.widthAnchor.constraint(equalToConstant: 76),
+
+            pageLabel.leadingAnchor.constraint(equalTo: prevButton.trailingAnchor, constant: 4),
+            pageLabel.trailingAnchor.constraint(equalTo: nextButton.leadingAnchor, constant: -4),
             pageLabel.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
 
             emptyLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -221,42 +315,344 @@ final class OfflineComicReaderViewController: UIViewController {
             nextButton.isEnabled = false
             return
         }
-        pdfView.document = doc
+        pdfDocument = doc
+        configureReaderMode()
         let savedIndex = UserDefaults.standard.integer(forKey: pageDefaultsKey)
         if savedIndex > 0, savedIndex < doc.pageCount, let page = doc.page(at: savedIndex) {
             pdfView.go(to: page)
         }
+        if mode == "guided" {
+            panelIndex = max(0, initialPanel)
+            ensureStepsForCurrentPage { [weak self] in
+                self?.frameCurrentStep()
+                self?.updatePageIndicator()
+            }
+        }
         updatePageIndicator()
     }
 
+    /// Paged + fit for Full Page; a plain single-page view (where
+    /// scale and position are ours to set) for Guided and Fill
+    /// Screen. Switching the page-view-controller mode requires
+    /// reassigning the document.
+    private func configureReaderMode() {
+        if mode == "guided" || fill {
+            pdfView.usePageViewController(false, withViewOptions: nil)
+            pdfView.displayMode = .singlePage
+            pdfView.autoScales = false
+        } else {
+            pdfView.usePageViewController(true, withViewOptions: nil)
+            pdfView.displayMode = .singlePage
+            pdfView.autoScales = true
+        }
+        if let pdfDocument { pdfView.document = pdfDocument }
+    }
+
+    private func updateModeButtons() {
+        // The web's mode button names the mode it switches to.
+        modeButton.setTitle(mode == "guided" ? "Full Page" : "Guided View", for: .normal)
+        modeButton.accessibilityLabel = mode == "guided" ? "Switch to Full Page" : "Switch to Guided View"
+        fillButton.alpha = fill ? 1.0 : 0.55
+        fillButton.accessibilityValue = fill ? "On" : "Off"
+    }
+
     private func updatePageIndicator() {
-        guard let doc = pdfView.document, let current = pdfView.currentPage else { return }
+        guard let doc = pdfDocument, let current = pdfView.currentPage else { return }
         let idx = doc.index(for: current)
         let total = doc.pageCount
-        pageLabel.text = "Page \(idx + 1) of \(total)"
-        prevButton.isEnabled = idx > 0
-        nextButton.isEnabled = idx < total - 1
+        if mode == "guided", let steps = stepsByPage[idx], !steps.panels.isEmpty {
+            pageLabel.text = "Page \(idx + 1) of \(total) · Panel \(min(panelIndex, steps.panels.count - 1) + 1) of \(steps.panels.count)"
+        } else if mode == "guided" {
+            pageLabel.text = "Page \(idx + 1) of \(total) · Finding Panels…"
+        } else {
+            pageLabel.text = "Page \(idx + 1) of \(total)"
+        }
+        let atStart = idx == 0 && (mode != "guided" || panelIndex == 0)
+        let atEnd: Bool
+        if mode == "guided", let steps = stepsByPage[idx] {
+            atEnd = idx >= total - 1 && panelIndex >= steps.panels.count - 1
+        } else {
+            atEnd = idx >= total - 1
+        }
+        prevButton.isEnabled = !atStart
+        nextButton.isEnabled = !atEnd
         prevButton.alpha = prevButton.isEnabled ? 1.0 : 0.35
         nextButton.alpha = nextButton.isEnabled ? 1.0 : 0.35
         UserDefaults.standard.set(idx, forKey: pageDefaultsKey)
-        onProgressChange?(idx, total)
+        // The step-aware callback supersedes the page-level one
+        // when a presenter wired it (it carries the same page
+        // fields plus the Guided ones) — never save twice.
+        if onStepProgress == nil {
+            onProgressChange?(idx, total)
+        }
+        if let onStepProgress {
+            if mode == "guided" {
+                let steps = stepsByPage[idx]
+                let count = steps?.panels.count ?? 0
+                let rect = (steps != nil && count > 0)
+                    ? steps!.panels[min(panelIndex, count - 1)] : nil
+                onStepProgress(idx, total, panelIndex, rect, mode,
+                               khGuidedFinished(page: idx + 1, pages: total,
+                                                panel: panelIndex, stepsOnPage: count))
+            } else {
+                onStepProgress(idx, total, 0, nil, mode,
+                               khReaderFinished(page: idx + 1, pages: total))
+            }
+        }
     }
 
     @objc private func pageDidChange() {
+        if framing { updatePageIndicator(); return }
+        if mode == "guided" {
+            // A page change that did not come from step framing
+            // (a scroll in the plain view) restarts the new page
+            // at its first step. Framing destinations can deliver
+            // this notification late, so a change to the page we
+            // just framed is not a restart.
+            guard let doc = pdfDocument, let cur = pdfView.currentPage,
+                  doc.index(for: cur) != framedPageIndex else {
+                updatePageIndicator()
+                return
+            }
+            panelIndex = 0
+            ensureStepsForCurrentPage { [weak self] in
+                self?.frameCurrentStep()
+                self?.updatePageIndicator()
+            }
+        }
         updatePageIndicator()
     }
 
     @objc private func prevTapped() {
-        guard pdfView.canGoToPreviousPage else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if mode == "guided" {
+            stepBackward()
+            return
+        }
+        guard pdfView.canGoToPreviousPage else { return }
         pdfView.goToPreviousPage(nil)
         updatePageIndicator()
     }
 
     @objc private func nextTapped() {
-        guard pdfView.canGoToNextPage else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if mode == "guided" {
+            stepForward()
+            return
+        }
+        guard pdfView.canGoToNextPage else { return }
         pdfView.goToNextPage(nil)
+        updatePageIndicator()
+    }
+
+    // MARK: Guided stepping
+
+    private func stepForward() {
+        guard let doc = pdfDocument, let cur = pdfView.currentPage else { return }
+        let idx = doc.index(for: cur)
+        if let steps = stepsByPage[idx], panelIndex < steps.panels.count - 1 {
+            panelIndex += 1
+            frameCurrentStep()
+            updatePageIndicator()
+            return
+        }
+        if idx < doc.pageCount - 1, let next = doc.page(at: idx + 1) {
+            panelIndex = 0
+            pdfView.go(to: next)
+            ensureStepsForCurrentPage { [weak self] in
+                self?.frameCurrentStep()
+                self?.updatePageIndicator()
+            }
+            updatePageIndicator()
+        }
+    }
+
+    private func stepBackward() {
+        guard let doc = pdfDocument, let cur = pdfView.currentPage else { return }
+        let idx = doc.index(for: cur)
+        if panelIndex > 0 {
+            panelIndex -= 1
+            frameCurrentStep()
+            updatePageIndicator()
+            return
+        }
+        if idx > 0, let prev = doc.page(at: idx - 1) {
+            pdfView.go(to: prev)
+            ensureSteps(forPage: idx - 1) { [weak self] in
+                guard let self else { return }
+                if let steps = self.stepsByPage[idx - 1] {
+                    self.panelIndex = max(0, steps.panels.count - 1)
+                }
+                self.frameCurrentStep()
+                self.updatePageIndicator()
+            }
+            updatePageIndicator()
+        }
+    }
+
+    private func ensureStepsForCurrentPage(then: @escaping () -> Void) {
+        guard let doc = pdfDocument, let cur = pdfView.currentPage else { then(); return }
+        ensureSteps(forPage: doc.index(for: cur), then: then)
+    }
+
+    /// Resolve one page's steps in the web reader's order
+    /// (loadPage): hand correction, cover rule, server-cached
+    /// panels, live detection with the web's own detector.
+    private func ensureSteps(forPage idx: Int, then: @escaping () -> Void) {
+        if stepsByPage[idx] != nil { then(); return }
+        if stepWaiters[idx] != nil {
+            stepWaiters[idx]?.append(then)
+            return
+        }
+        stepWaiters[idx] = [then]
+        let finish: (KHPageSteps) -> Void = { [weak self] steps in
+            guard let self else { return }
+            self.stepsByPage[idx] = steps
+            let waiters = self.stepWaiters.removeValue(forKey: idx) ?? []
+            waiters.forEach { $0() }
+        }
+        let page = idx + 1
+        let detector = KHPanelDetector.shared
+        // The decision itself is the tested model function; this
+        // switch only fetches what it names.
+        let fixed = detector.fixedSteps(fixesJSON: fixesJSON, page: page)
+        switch khStepsSource(page: page, hasFix: fixed != nil,
+                             hasCached: panelsByPage[page] != nil,
+                             isMagazine: isMagazine, mode: mode) {
+        case .fix:
+            finish(fixed!)
+            return
+        case .cover:
+            finish(detector.coverSteps()
+                ?? KHPageSteps(panels: [.wholePage], fallback: "cover", gutter: nil))
+            return
+        case .cached:
+            finish(panelsByPage[page]!)
+            return
+        case .wholePage:
+            finish(KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil))
+            return
+        case .detect:
+            break
+        }
+        guard let doc = pdfDocument, let pdfPage = doc.page(at: idx) else {
+            finish(KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil))
+            return
+        }
+        let bounds = pdfPage.bounds(for: .mediaBox)
+        let longSide = max(bounds.width, bounds.height)
+        let scale = longSide > 0 ? 800.0 / longSide : 1
+        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let thumb = pdfPage.thumbnail(of: size, for: .mediaBox)
+        guard let cg = thumb.cgImage else {
+            finish(KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil))
+            return
+        }
+        let title = entry.title
+        let path = entry.path
+        detector.detect(image: cg, title: title, path: path) { [weak self] steps in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let resolved = steps
+                    ?? KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil)
+                if steps != nil, !entry.id.isEmpty, !entry.rev.isEmpty {
+                    NativeSearchStore.shared.queuePanelSave(
+                        id: entry.id, rev: entry.rev, path: path,
+                        detector: KHPanelDetector.shared.detectKey(title: title, path: path),
+                        page: page, steps: resolved)
+                }
+                finish(resolved)
+            }
+        }
+    }
+
+    /// Frame the current step: the web's apply() math — the rect
+    /// scaled to fit the view with a 6pt margin (safe-area aware
+    /// in portrait), centered, as a PDFView destination zoom.
+    /// Fill Screen frames the whole page at cover scale instead.
+    private func frameCurrentStep() {
+        guard let page = pdfView.currentPage else { return }
+        let bounds = page.bounds(for: .mediaBox)
+        let vw = Double(pdfView.bounds.width), vh = Double(pdfView.bounds.height)
+        guard vw > 0, vh > 0, bounds.width > 0, bounds.height > 0 else { return }
+        if fill {
+            let s = max(vw / Double(bounds.width), vh / Double(bounds.height))
+            let dest = PDFDestination(page: page, at: CGPoint(x: 0, y: bounds.height))
+            dest.zoom = CGFloat(min(s, 8))
+            framing = true
+            pdfView.go(to: dest)
+            framing = false
+            return
+        }
+        guard mode == "guided",
+              let doc = pdfDocument,
+              let steps = stepsByPage[doc.index(for: page)],
+              !steps.panels.isEmpty else { return }
+        framedPageIndex = doc.index(for: page)
+        let r = steps.panels[min(panelIndex, steps.panels.count - 1)]
+        let m = 6.0
+        let rw = r.w * Double(bounds.width), rh = r.h * Double(bounds.height)
+        var areaTop = m, areaBottom = vh - m
+        if pdfView.bounds.height > pdfView.bounds.width {
+            areaTop = max(m, Double(view.safeAreaInsets.top))
+            areaBottom = vh - max(m, Double(view.safeAreaInsets.bottom))
+        }
+        let s = min((vw - 2 * m) / rw, max(1, areaBottom - areaTop) / rh)
+        let scale = min(s, 8)
+        let visW = vw / scale, visH = vh / scale
+        let cx = (r.x + r.w / 2) * Double(bounds.width)
+        let cyTop = (r.y + r.h / 2) * Double(bounds.height)
+        var tlX = cx - visW / 2, tlY = cyTop - visH / 2
+        tlX = min(max(tlX, 0), max(0, Double(bounds.width) - visW))
+        tlY = min(max(tlY, 0), max(0, Double(bounds.height) - visH))
+        let dest = PDFDestination(page: page,
+                                  at: CGPoint(x: tlX, y: Double(bounds.height) - tlY))
+        dest.zoom = CGFloat(scale)
+        framing = true
+        pdfView.go(to: dest)
+        framing = false
+    }
+
+    @objc private func modeTapped() {
+        mode = mode == "guided" ? "page" : "guided"
+        UserDefaults.standard.set(mode, forKey: modeDefaultsKey)
+        let magazine = isMagazine, newMode = mode
+        Task { await NativeSearchStore.shared.setReaderMode(mode: newMode, isMagazine: magazine) }
+        updateModeButtons()
+        guard let cur = pdfView.currentPage else { return }
+        let idx = pdfDocument?.index(for: cur) ?? 0
+        configureReaderMode()
+        if let page = pdfDocument?.page(at: idx) { pdfView.go(to: page) }
+        if mode == "guided" {
+            panelIndex = 0
+            ensureStepsForCurrentPage { [weak self] in
+                self?.frameCurrentStep()
+                self?.updatePageIndicator()
+            }
+        } else if fill {
+            frameCurrentStep()
+        }
+        updatePageIndicator()
+    }
+
+    @objc private func fillTapped() {
+        fill.toggle()
+        UserDefaults.standard.set(fill, forKey: "kh.readerFill")
+        let newFill = fill
+        Task { await NativeSearchStore.shared.setReaderFill(newFill) }
+        updateModeButtons()
+        guard let cur = pdfView.currentPage else { return }
+        let idx = pdfDocument?.index(for: cur) ?? 0
+        configureReaderMode()
+        if let page = pdfDocument?.page(at: idx) { pdfView.go(to: page) }
+        if fill {
+            frameCurrentStep()
+        } else if mode == "guided" {
+            ensureStepsForCurrentPage { [weak self] in
+                self?.frameCurrentStep()
+                self?.updatePageIndicator()
+            }
+        }
         updatePageIndicator()
     }
 
@@ -282,9 +678,13 @@ final class OfflineComicReaderViewController: UIViewController {
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         let loc = gesture.location(in: view)
         let w = view.bounds.width
-        if loc.x < w * 0.22 {
+        // Guided uses the web reader's tap thirds (right: next,
+        // left: back, middle: bars); Full Page keeps the zones it
+        // shipped with.
+        let edge = mode == "guided" ? w / 3 : w * 0.22
+        if loc.x < edge {
             prevTapped()
-        } else if loc.x > w * 0.78 {
+        } else if loc.x > w - edge {
             nextTapped()
         } else {
             chromeVisible.toggle()

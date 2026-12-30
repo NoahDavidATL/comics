@@ -99,6 +99,31 @@ func khToggleSaved(_ saved: [String], dir: String) -> (list: [String], isSaved: 
     return (Array(s.prefix(200)), true)
 }
 
+// MARK: My List server sync (kh:saved in prefs.saved)
+//
+// The shared list holds three entry kinds (home.js): plain series
+// folder keys, "bk:<path>" single books and "up:<id>" upcoming
+// saves. Native renders the plain dirs; the bk:/up: entries ride
+// along untouched so a native sync never drops a web save.
+
+/// The plain series-dir entries of a kh:saved list, order kept.
+func khSavedDirs(_ list: [String]) -> [String] {
+    list.filter { !$0.hasPrefix("bk:") && !$0.hasPrefix("up:") }
+}
+
+/// Toggle ANY entry kind in the full list — the web's toggleSave
+/// applied to the entry string itself (series dirs and "bk:<path>"
+/// alike): present removes, absent unshifts, cap is the first 200.
+func khToggleSavedEntry(_ list: [String], entry: String) -> (list: [String], isSaved: Bool) {
+    khToggleSaved(list, dir: entry)
+}
+
+/// Whether a full library path is on My List as a book entry
+/// (the web's isOnList: a "bk:<path>" entry).
+func khIsOnList(_ list: [String], path: String) -> Bool {
+    list.contains("bk:" + path)
+}
+
 /// The issue label for a book row: the part of the display title
 /// after the series name when it carries one ("Series (2015) #4"
 /// -> "#4"), else the whole title.
