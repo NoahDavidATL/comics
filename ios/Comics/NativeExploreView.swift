@@ -898,7 +898,7 @@ struct NativeEventView: View {
                             khOpenIssue(cta.path, router: router) {}
                         } label: {
                             Text(cta.again ? "Read Again"
-                                 : khReadLabel(partRead: khPartRead(store.readsBooks[cta.path]),
+                                 : khReadLabel(started: khPartRead(store.readsBooks[cta.path]),
                                                path: cta.path))
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
@@ -1019,7 +1019,7 @@ struct NativeEventView: View {
                     }
                 }
                 if let path {
-                    let relDir = khDirOf(khRelKey(path))
+                    let relDir = khDirOf(path.hasPrefix(khComicsRoot) ? String(path.dropFirst(khComicsRoot.count)) : path)
                     let chip = khBookLabel(path,
                                            siblings: (store.iss ?? [:]).keys.filter {
                                                khDirOf($0) == relDir
