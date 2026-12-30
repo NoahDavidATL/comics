@@ -1706,7 +1706,7 @@ func khNkKey(_ n: String) -> String {
 /// splitNames(): split a credits string into person names —
 /// the web splits on commas / "and" / "&" and strips role words.
 /// Used to build the creator index from issue credits.
-func khSplitNames(_ credits: String?) -> [String] {
+func khSplitCreditNames(_ credits: String?) -> [String] {
     guard let credits, !credits.isEmpty else { return [] }
     let roles = ["written by", "drawn by", "art by", "cover by", "story by",
                  "script by", "pencils by", "inks by", "colors by", "colours by",
@@ -1756,8 +1756,8 @@ func khCreatorIndex(issues: [String: KHIssueCredits],
     for (path, e) in issues {
         let dir = (path as NSString).deletingLastPathComponent
         if !validDirs.contains(dir) { continue }
-        let writers = khSplitNames(e.w)
-        let artists = khSplitNames(e.a)
+        let writers = khSplitCreditNames(e.w)
+        let artists = khSplitCreditNames(e.a)
         for n in writers + artists {
             m[n, default: KHCreatorCredit()].dirs.insert(dir)
         }
@@ -1768,7 +1768,7 @@ func khCreatorIndex(issues: [String: KHIssueCredits],
         for n in artists {
             m[n, default: KHCreatorCredit()].artistDirs.insert(dir)
         }
-        for n in khSplitNames(e.cover) {
+        for n in khSplitCreditNames(e.cover) {
             m[n, default: KHCreatorCredit()].dirs.insert(dir)
             m[n, default: KHCreatorCredit()].coverPaths.append(path)
         }
