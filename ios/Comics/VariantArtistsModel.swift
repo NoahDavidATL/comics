@@ -219,6 +219,23 @@ func khVAGalleryList(_ data: KHVariantArtistData,
                      owned: [KHVariantOwnedIssue],
                      galPaths: [String]) -> [KHVAGalleryEntry] {
     let byRecord = khVAOwnedByRecord(data, owned: owned)
+    var out: [KHVAGalleryEntry] = []
+    var seen = Set<String>()
+    var have = Set<String>()
+    func add(_ p: String, _ u: String, _ v: Bool, _ alt: Bool) {
+        let k = p + "\n" + u
+        if seen.contains(k) { return }
+        seen.insert(k)
+        have.insert(p)
+        out.append(KHVAGalleryEntry(path: p, img: u, variant: v, alt: alt))
+    }
+    for set in data.sets {
+        for it in set.items {
+            guard let x = byRecord[it.relPath],
+                  let iu = it.img, !iu.isEmpty, iu != x.img else { continue }
+            add(khComicsRoot + it.relPath, iu, true, true)
+        }
+    }
     for x in owned {
         add(khComicsRoot + x.relPath, x.img, x.isVariant, false)
     }
