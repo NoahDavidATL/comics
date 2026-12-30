@@ -76,3 +76,102 @@ final class ExploreModelTests: XCTestCase {
                        "/Documents/Fun & Games/Comics/Marvel/X (2020)/X (2020) #1.pdf")
     }
 }
+
+// MARK: - Batch G (§7 EVF, §8 roles, §17 year cards)
+
+extension ExploreModelTests {
+    private func ev(_ n: String, _ y: [Int], _ b: [String] = []) -> KHEvent {
+        KHEvent(id: n, n: n, sn: nil, y: y, b: b, o: [], app: nil, pub: "Marvel")
+    }
+
+    func testEvDecadeAndFilter() {
+        XCTAssertEqual(khEvDecade(2024), "2020s")
+        XCTAssertEqual(khEvDecade(1995), "1990s")
+        XCTAssertEqual(khEvDecade(1980), "Before 1990")
+        let events = [ev("A", [2020, 2021], ["Spider-Man"]),
+                      ev("B", [1995, 1996], ["X-Men"]),
+                      ev("C", [2022, 2022], ["X-Men", "Spider-Man"])]
+        XCTAssertEqual(khEvfFilter(events, chars: [], dec: "2020s").map { $0.n }, ["A", "C"])
+        XCTAssertEqual(khEvfFilter(events, chars: ["X-Men"], dec: "").map { $0.n }, ["B", "C"])
+        XCTAssertEqual(khEvfFilter(events, chars: ["X-Men"], dec: "2020s").map { $0.n }, ["C"])
+        XCTAssertEqual(khEvfCount(events, chars: [], dec: "", otherCount: 4), 7)
+        XCTAssertEqual(khEvfCount(events, chars: ["X-Men"], dec: "", otherCount: 4), 2)
+    }
+
+    func testEvfSorted() {
+        let events = [ev("The Beta", [2000, 2001]), ev("Alpha", [2000, 2003]),
+                      ev("Gamma", [1990, 1990])]
+        XCTAssertEqual(khEvfSorted(events, sort: .newest).map { $0.n },
+                       ["Alpha", "The Beta", "Gamma"])
+        XCTAssertEqual(khEvfSorted(events, sort: .oldest).map { $0.n },
+                       ["Gamma", "The Beta", "Alpha"])
+        XCTAssertEqual(khEvfSorted(events, sort: .az).map { $0.n },
+                       ["Alpha", "The Beta", "Gamma"])
+        XCTAssertEqual(khEvfSortKey("The Avengers"), "avengers")
+        let groups = khEvfGroups(khEvfSorted(events, sort: .newest))
+        XCTAssertEqual(groups.map { $0.decade }, ["2000s", "1990s"])
+    }
+
+    func testEvfCharCounts() {
+        let events = [ev("A", [2020, 2021], ["Spider-Man", "Marvel"]),
+                      ev("B", [1995, 1996], ["X-Men"]),
+                      ev("C", [2022, 2022], ["X-Men", "Spider-Man"])]
+        let counts = khEvfCharCounts(events, dec: "", selected: ["Thor"])
+        XCTAssertEqual(counts.map { $0.name }, ["Spider-Man", "X-Men", "Thor"])
+        XCTAssertEqual(counts.map { $0.count }, [2, 2, 0])
+        let dec = khEvfCharCounts(events, dec: "2020s", selected: [])
+        XCTAssertEqual(dec.map { $0.name }, ["Spider-Man", "X-Men"])
+    }
+
+    func testCreatorRoles() {
+        let dir = khComicsRoot + "Marvel/Foo (2020)"
+        let issues: [String: KHIssueCredits] = [
+            "Marvel/Foo (2020)/Foo (2020) #1.pdf":
+                KHIssueCredits(w: "Ann Writer", a: "Bob Artist", c: nil),
+            "Marvel/Foo (2020)/Foo (2020) #2.pdf":
+                KHIssueCredits(w: "Ann Writer", a: nil, c: "Bob Artist"),
+            "Marvel/Bar (2021)/Bar (2021) #1.pdf":
+                KHIssueCredits(w: "Cal Both", a: "Cal Both", c: nil),
+        ]
+        let roles = khCreatorRoles(issues: issues, validDirs: [dir])
+        let ann = roles[khCrNameKey("Ann Writer")]
+        XCTAssertEqual(ann?.wr, 2)
+        XCTAssertEqual(ann?.dirs.count, 1)
+        XCTAssertEqual(ann?.roles, ["writers"])
+        let bob = roles[khCrNameKey("Bob Artist")]
+        XCTAssertEqual(bob?.ar, 1)
+        XCTAssertEqual(bob?.cv, 1)
+        XCTAssertEqual(bob?.roles, ["artists"])
+        // Bar's dir is not valid: Cal never lands.
+        XCTAssertNil(roles[khCrNameKey("Cal Both")])
+        XCTAssertEqual(khCrNameKey("José García"), "josegarcia")
+        XCTAssertEqual(khCrSortKey("The Hood"), "hood")
+    }
+
+    func testCrSorted() {
+        let people = [(name: "Zed", count: 3), (name: "Amy", count: 5),
+                      (name: "The Bob", count: 5)]
+        XCTAssertEqual(khCrSorted(people, sort: .pop).map { $0.name },
+                       ["Amy", "The Bob", "Zed"])
+        XCTAssertEqual(khCrSorted(people, sort: .az).map { $0.name },
+                       ["Amy", "The Bob", "Zed"])
+        XCTAssertEqual(khCrSorted(people, sort: .za).map { $0.name },
+                       ["Zed", "The Bob", "Amy"])
+        XCTAssertEqual(KHCrSort.pop.next, .az)
+        XCTAssertEqual(KHCrSort.za.next, .pop)
+    }
+
+    func testYearBestIssue() {
+        let dir = khComicsRoot + "Marvel/Foo (2020)"
+        let iss: [String: KHIssueMeta] = [
+            "Marvel/Foo (2020)/Foo (2020) #1.pdf": KHIssueMeta(date: "2020-03-04"),
+            "Marvel/Foo (2020)/Foo (2020) #2.pdf": KHIssueMeta(date: "2020-11-02"),
+            "Marvel/Foo (2020)/Foo (2020) #3.pdf": KHIssueMeta(date: "2021-01-05"),
+        ]
+        let best = khYearBestIssue(iss: iss, dir: dir, year: 2020)
+        XCTAssertEqual(best?.date, "2020-11-02")
+        XCTAssertEqual(best?.path, dir + "/Foo (2020) #2.pdf")
+        XCTAssertNil(khYearBestIssue(iss: iss, dir: dir, year: 2019))
+        XCTAssertEqual(khFmtDate("2020-11-02"), "Nov 2, 2020")
+    }
+}

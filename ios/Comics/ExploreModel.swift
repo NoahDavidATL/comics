@@ -498,3 +498,264 @@ func khBuildOrderSegments(paths: [String],
     }
     return segs
 }
+
+// MARK: - Batch G: §7 event filters (EVF), §8 creator roles,
+// §17 year cards — ports of home.js EVF + explore-tools.js
+// buildCreators + yearsBody/yearCard.
+
+// MARK: §7 EVF
+
+let khEvDecades = ["2020s", "2010s", "2000s", "1990s", "Before 1990"]
+
+/// evDecade(y): the decade bucket of an event's start year.
+func khEvDecade(_ y: Int) -> String {
+    y >= 2020 ? "2020s" : y >= 2010 ? "2010s" : y >= 2000 ? "2000s"
+        : y >= 1990 ? "1990s" : "Before 1990"
+}
+
+/// evfSortKey: strip a leading article, lowercase.
+func khEvfSortKey(_ s: String) -> String {
+    var t = s.lowercased()
+    for art in ["the ", "a ", "an "] where t.hasPrefix(art) {
+        t = String(t.dropFirst(art.count))
+        break
+    }
+    return t
+}
+
+/// evfList: decade (by start year) + character (any badge
+/// match) filters over the visible events.
+func khEvfFilter(_ events: [KHEvent], chars: [String], dec: String) -> [KHEvent] {
+    events.filter { ev in
+        if !dec.isEmpty && khEvDecade(ev.y.first ?? 0) != dec { return false }
+        if !chars.isEmpty && !chars.contains(where: { ev.b.contains($0) }) { return false }
+        return true
+    }
+}
+
+/// evfSorted: 'az' by sort key; otherwise by (y[0], y[1])
+/// descending for Newest, ascending for Oldest; the original
+/// index breaks ties.
+func khEvfSorted(_ events: [KHEvent], sort: KHEventSort) -> [KHEvent] {
+    let indexed = Array(events.enumerated())
+    let sorted: [(offset: Int, element: KHEvent)]
+    switch sort {
+    case .az:
+        sorted = indexed.sorted { a, b in
+            let ka = khEvfSortKey(a.element.n), kb = khEvfSortKey(b.element.n)
+            if ka != kb { return ka.localizedCompare(kb) == .orderedAscending }
+            return a.offset < b.offset
+        }
+    case .newest, .oldest:
+        let d = sort == .oldest ? 1 : -1
+        sorted = indexed.sorted { a, b in
+            let y0a = a.element.y.first ?? 0, y0b = b.element.y.first ?? 0
+            if y0a != y0b { return d * (y0a - y0b) < 0 }
+            let y1a = a.element.y.last ?? 0, y1b = b.element.y.last ?? 0
+            if y1a != y1b { return d * (y1a - y1b) < 0 }
+            return a.offset < b.offset
+        }
+    }
+    return sorted.map { $0.element }
+}
+
+/// Group a sorted list by decade in first-appearance order
+/// (eventsGrid's non-A–Z rendering).
+func khEvfGroups(_ events: [KHEvent]) -> [(decade: String, events: [KHEvent])] {
+    var order: [String] = []
+    var by: [String: [KHEvent]] = [:]
+    for ev in events {
+        let d = khEvDecade(ev.y.first ?? 0)
+        if by[d] == nil { order.append(d) }
+        by[d, default: []].append(ev)
+    }
+    return order.map { (decade: $0, events: by[$0] ?? []) }
+}
+
+let khEvfNotChar: Set<String> = ["DC", "Marvel", "Archie", "Disney", "Marvel UK"]
+
+/// evfCharCounts: badge counts over the decade-filtered
+/// events (publisher badges are not characters), selected
+/// characters kept at 0, sorted count desc then name asc.
+func khEvfCharCounts(_ events: [KHEvent], dec: String,
+                     selected: [String]) -> [(name: String, count: Int)] {
+    var m: [String: Int] = [:]
+    for ev in events {
+        if !dec.isEmpty && khEvDecade(ev.y.first ?? 0) != dec { continue }
+        for b in ev.b where !khEvfNotChar.contains(b) {
+            m[b, default: 0] += 1
+        }
+    }
+    for c in selected where m[c] == nil { m[c] = 0 }
+    return m.map { (name: $0.key, count: $0.value) }
+        .sorted { a, b in
+            if a.count != b.count { return a.count > b.count }
+            return a.name.localizedCompare(b.name) == .orderedAscending
+        }
+}
+
+/// evfCount: the sheet's "Show N Events" — the filtered
+/// events plus the More Events topics, but only unfiltered.
+func khEvfCount(_ events: [KHEvent], chars: [String], dec: String,
+                otherCount: Int) -> Int {
+    khEvfFilter(events, chars: chars, dec: dec).count
+        + (chars.isEmpty && dec.isEmpty ? otherCount : 0)
+}
+
+// MARK: §8 creator roles (explore-tools buildCreators)
+
+/// nameKey: folded (diacritics stripped, lowercase), then
+/// only [a-z0-9] kept.
+func khCrNameKey(_ s: String) -> String {
+    let folded = s.folding(options: [.diacriticInsensitive, .caseInsensitive],
+                           locale: Locale(identifier: "en_US"))
+    return folded.filter { ($0.isLetter || $0.isNumber) && $0.isASCII }
+        .lowercased()
+}
+
+/// sortKey: folded name without a leading article.
+func khCrSortKey(_ s: String) -> String {
+    var t = s.folding(options: [.diacriticInsensitive, .caseInsensitive],
+                      locale: Locale(identifier: "en_US"))
+        .trimmingCharacters(in: .whitespaces)
+    for art in ["the ", "a ", "an "] where t.hasPrefix(art) {
+        t = String(t.dropFirst(art.count))
+        break
+    }
+    return t
+}
+
+struct KHCreatorRole: Equatable {
+    var name: String
+    var wr: Int = 0
+    var ar: Int = 0
+    var cv: Int = 0
+    var dirs: Set<String> = []
+
+    /// buildCreators' roles: Artists when any art or cover
+    /// credit, Writers when any writing credit, Creators when
+    /// neither (a person can hold the first two at once).
+    var roles: Set<String> {
+        var out: Set<String> = []
+        if ar > 0 || cv > 0 { out.insert("artists") }
+        if wr > 0 { out.insert("writers") }
+        if out.isEmpty { out.insert("creators") }
+        return out
+    }
+}
+
+/// The explore-tools creator index: per-person writing /
+/// art / cover credit counts and distinct series dirs, from
+/// the issues payload's credits (split like the web's split:
+/// commas, &, "and"; names longer than 2 chars), keyed by
+/// nameKey. Only issues in valid (full) series dirs count.
+func khCreatorRoles(issues: [String: KHIssueCredits],
+                    validDirs: Set<String>) -> [String: KHCreatorRole] {
+    var m: [String: KHCreatorRole] = [:]
+    func add(_ n: String, dir: String, kind: Int) {
+        let key = khCrNameKey(n)
+        if key.isEmpty { return }
+        var x = m[key] ?? KHCreatorRole(name: n)
+        x.dirs.insert(dir)
+        if kind == 0 { x.wr += 1 } else if kind == 1 { x.ar += 1 } else { x.cv += 1 }
+        m[key] = x
+    }
+    for (path, e) in issues {
+        let dir = khDirOf(khFullPath(path))
+        if !validDirs.contains(dir) { continue }
+        for n in khSplitCreditNames(e.w) { add(n, dir: dir, kind: 0) }
+        for n in khSplitCreditNames(e.a) { add(n, dir: dir, kind: 1) }
+        for n in khSplitCreditNames(e.c) { add(n, dir: dir, kind: 2) }
+    }
+    return m
+}
+
+enum KHCrSort: String, Equatable { case pop, az, za
+    var label: String {
+        switch self {
+        case .pop: return "Most Popular"
+        case .az: return "A\u{2013}Z"
+        case .za: return "Z\u{2013}A"
+        }
+    }
+    var next: KHCrSort {
+        switch self {
+        case .pop: return .az
+        case .az: return .za
+        case .za: return .pop
+        }
+    }
+}
+
+/// buildCreators' section comparator: Most Popular = count
+/// desc, then sortKey; A–Z / Z–A by sortKey (name tiebreak).
+func khCrSorted(_ people: [(name: String, count: Int)],
+                sort: KHCrSort) -> [(name: String, count: Int)] {
+    switch sort {
+    case .pop:
+        return people.sorted { a, b in
+            if a.count != b.count { return a.count > b.count }
+            let ka = khCrSortKey(a.name), kb = khCrSortKey(b.name)
+            if ka != kb { return ka.localizedCompare(kb) == .orderedAscending }
+            return a.name.localizedCompare(b.name) == .orderedAscending
+        }
+    case .az:
+        return people.sorted { a, b in
+            let ka = khCrSortKey(a.name), kb = khCrSortKey(b.name)
+            if ka != kb { return ka.localizedCompare(kb) == .orderedAscending }
+            return a.name.localizedCompare(b.name) == .orderedAscending
+        }
+    case .za:
+        return people.sorted { a, b in
+            let ka = khCrSortKey(a.name), kb = khCrSortKey(b.name)
+            if ka != kb { return ka.localizedCompare(kb) == .orderedDescending }
+            return a.name.localizedCompare(b.name) == .orderedDescending
+        }
+    }
+}
+
+// MARK: §17 year cards (yearCard)
+
+/// The series' latest-dated issue inside `year` (issByDir +
+/// yearCard's best pick): full path + ISO date, or nil.
+func khYearBestIssue(iss: [String: KHIssueMeta], dir: String,
+                     year: Int) -> (path: String, date: String)? {
+    var best: (path: String, date: String)? = nil
+    for (key, meta) in iss {
+        guard let d = meta.date, !d.isEmpty,
+              d.hasPrefix(String(year)) else { continue }
+        let full = khFullPath(key)
+        if khDirOf(full) != dir { continue }
+        if best == nil || d > best!.date { best = (full, d) }
+    }
+    return best
+}
+
+/// fmtDate: "Mar 5, 2020" (en-US, UTC).
+func khFmtDate(_ iso: String) -> String {
+    let inF = DateFormatter()
+    inF.locale = Locale(identifier: "en_US_POSIX")
+    inF.timeZone = TimeZone(identifier: "UTC")
+    inF.dateFormat = "yyyy-MM-dd"
+    guard let date = inF.date(from: String(iso.prefix(10))) else { return iso }
+    let outF = DateFormatter()
+    outF.locale = Locale(identifier: "en_US")
+    outF.timeZone = TimeZone(identifier: "UTC")
+    outF.dateFormat = "MMM d, yyyy"
+    return outF.string(from: date)
+}
+
+/// countText(s) for a series lite (the yearCard fallback
+/// detail when a series has no dated issue in the year).
+func khYearCountText(_ s: KHSeriesLite) -> String {
+    func n(_ v: Int, _ one: String, _ many: String) -> String {
+        "\(v) \(v == 1 ? one : many)"
+    }
+    if s.m { return n(s.c, "Issue", "Issues") }
+    let ni = s.ni ?? 0
+    let nb = s.nb ?? (s.c - ni)
+    if ni > 0 && nb > 0 {
+        return n(nb, "Book", "Books") + " \u{00B7} " + n(ni, "Issue", "Issues")
+    }
+    return ni > 0 ? n(ni, "Issue", "Issues") : n(nb, "Book", "Books")
+}

@@ -147,13 +147,32 @@ private struct ExploreEventsView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @State private var progress: [String: KHEventProgress] = [:]
     @State private var leads: [String: [String]] = [:]
-    @State private var sort: KHEventSort = .newest
     @State private var query = ""
+    // §7 EVF state (home.js EVF): sort + character multi-select
+    // + decade, applied live; the sheet edits the same state.
+    @State private var evfSort: KHEventSort = .newest
+    @State private var evfChars: [String] = []
+    @State private var evfDec: String = ""
+    @State private var showEvfSheet = false
+
+    private var evfFiltered: Bool { !evfChars.isEmpty || !evfDec.isEmpty }
+    private var evfActive: Bool { evfFiltered || evfSort != .newest }
 
     private var shown: [KHEvent] {
-        if query.isEmpty { return store.events }
-        let q = query.lowercased()
-        return store.events.filter { $0.n.lowercased().contains(q) }
+        var list = khEvfFilter(store.events, chars: evfChars, dec: evfDec)
+        if !query.isEmpty {
+            let q = query.lowercased()
+            list = list.filter { $0.n.lowercased().contains(q) }
+        }
+        return khEvfSorted(list, sort: evfSort)
+    }
+
+    /// More Events topics that actually match series (evfOther).
+    private var moreMatched: [(name: String, rx: String, count: Int)] {
+        moreTopics.map { t in
+            (name: t.name, rx: t.rx,
+             count: KHNameMatch.matchAll(rx: t.rx, nameByRegex: nameByRegex, series: lites).count)
+        }.filter { $0.count > 0 }
     }
 
     /// KD event topics with no r10 namesake — the web's
@@ -172,28 +191,66 @@ private struct ExploreEventsView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
-                HStack {
-                    Spacer()
-                    Menu {
-                        Picker("Sort", selection: $sort) {
-                            Text("Newest First").tag(KHEventSort.newest)
-                            Text("Oldest First").tag(KHEventSort.oldest)
-                            Text("A–Z").tag(KHEventSort.az)
-                        }
-                    } label: {
-                        Label(sort == .newest ? "Newest First" : (sort == .oldest ? "Oldest First" : "A–Z"),
-                              systemImage: "arrow.up.arrow.down")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                // evFilterBar: Sort / Character / Year pills
+                // (+ Clear when anything is non-default).
+                HStack(spacing: 8) {
+                    evfPill(title: evfSort == .newest ? "Newest"
+                            : evfSort == .oldest ? "Oldest" : "A–Z",
+                            icon: "arrow.up.arrow.down",
+                            active: evfSort != .newest) { showEvfSheet = true }
+                    evfPill(title: evfChars.isEmpty ? "Character"
+                            : evfChars.count == 1 ? evfChars[0]
+                            : "\(evfChars.count) characters",
+                            icon: evfChars.isEmpty ? nil : "checkmark",
+                            active: !evfChars.isEmpty,
+                            clear: evfChars.isEmpty ? nil : { evfChars = [] }) {
+                        showEvfSheet = true
                     }
-                    .foregroundStyle(.white.opacity(0.85))
+                    evfPill(title: evfDec.isEmpty ? "Year" : evfDec,
+                            icon: evfDec.isEmpty ? nil : "checkmark",
+                            active: !evfDec.isEmpty,
+                            clear: evfDec.isEmpty ? nil : { evfDec = "" }) {
+                        showEvfSheet = true
+                    }
+                    if evfActive {
+                        Button {
+                            evfSort = .newest; evfChars = []; evfDec = ""
+                        } label: {
+                            Text("Clear")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white.opacity(0.85))
+                    }
+                    Spacer()
                 }
                 .padding(.horizontal, 16)
 
-                ForEach(khEventsByDecade(shown, sort: sort), id: \.decade) { section in
+                if evfSort == .az {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(khDecadeLabel(section.decade))
+                        Text("A–Z (\(shown.count + (evfFiltered ? 0 : moreMatched.count)) \(shown.count + (evfFiltered ? 0 : moreMatched.count) == 1 ? "Event" : "Events"))")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                            ForEach(shown, id: \.id) { ev in
+                                eventTile(ev)
+                            }
+                            if !evfFiltered {
+                                ForEach(moreMatched, id: \.name) { topic in
+                                    moreTile(topic)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+
+                ForEach(evfSort == .az ? [] : khEvfGroups(shown), id: \.decade) { section in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("\(section.decade) (\(section.events.count) \(section.events.count == 1 ? "Event" : "Events"))")
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
@@ -218,7 +275,7 @@ private struct ExploreEventsView: View {
                     }
                 }
 
-                if !moreTopics.isEmpty {
+                if !evfFiltered && evfSort != .az && !moreTopics.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("More Events")
                             .font(.title3.bold())
@@ -245,10 +302,38 @@ private struct ExploreEventsView: View {
                         .padding(.horizontal, 16)
                     }
                 }
+                if shown.isEmpty && evfFiltered {
+                    // evf-empty: nothing matches the filters.
+                    VStack(spacing: 10) {
+                        Text("No events match")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Text("Nothing for \(evfWhatText).")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.65))
+                        Button {
+                            evfSort = .newest; evfChars = []; evfDec = ""
+                        } label: {
+                            Text("Clear filters")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                }
             }
             .padding(.vertical, 8)
         }
         .searchable(text: $query, prompt: "Search events")
+        .sheet(isPresented: $showEvfSheet) {
+            KHEventFilterSheet(events: store.events,
+                               otherCount: moreMatched.count,
+                               sort: $evfSort, chars: $evfChars, dec: $evfDec)
+        }
         .task {
             if progress.isEmpty {
                 let engine = KHSearchEngine(store: store)
@@ -269,6 +354,248 @@ private struct ExploreEventsView: View {
         var nbr: [String: String] = [:]
         for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
         return nbr
+    }
+
+    /// The empty state's "Nothing for X in the Y" phrase.
+    private var evfWhatText: String {
+        let what = [evfChars.isEmpty ? "" : evfChars.joined(separator: " or "),
+                    evfDec.isEmpty ? ""
+                        : (evfDec == "Before 1990" ? "before 1990" : "the " + evfDec)]
+            .filter { !$0.isEmpty }
+        return what.joined(separator: " in ")
+    }
+
+    private func evfPill(title: String, icon: String?, active: Bool,
+                         clear: (() -> Void)? = nil,
+                         action: @escaping () -> Void) -> some View {
+        HStack(spacing: 5) {
+            Button(action: action) {
+                HStack(spacing: 5) {
+                    if let icon {
+                        Image(systemName: icon == "checkmark" ? "checkmark" : icon)
+                            .font(.caption.weight(.bold))
+                    }
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    if clear == nil {
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.bold))
+                    }
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            if let clear {
+                Button(action: clear) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .frame(width: 30, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Clear \(title)")
+            }
+        }
+        .padding(.horizontal, 12)
+        .background(active ? Color.white : Color.white.opacity(0.14), in: Capsule())
+        .foregroundStyle(active ? Color.black : Color.white)
+        .buttonStyle(.plain)
+    }
+
+    private func eventTile(_ ev: KHEvent) -> some View {
+        NavigationLink {
+            NativeEventView(id: ev.id)
+        } label: {
+            KHExploreTile(
+                title: ev.n,
+                detail: khEventYearsText(ev) + " · \(ev.o.count) Issues",
+                imageURL: nil,
+                fanURLs: (leads[ev.id] ?? []).compactMap {
+                    store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                },
+                dimmed: (progress[ev.id]?.owned ?? 0) == 0 && !progress.isEmpty)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func moreTile(_ topic: (name: String, rx: String, count: Int)) -> some View {
+        let m = KHNameMatch.matchAll(rx: topic.rx, nameByRegex: nameByRegex, series: lites)
+        return NavigationLink {
+            NativeShelfView(name: topic.name, rx: topic.rx)
+        } label: {
+            KHExploreTile(
+                title: topic.name,
+                detail: "\(m.count) Series",
+                imageURL: nil,
+                fanURLs: m.prefix(3).map { s in
+                    store.cardCoverURL(k: s.k, v: s.v) ?? ""
+                },
+                dimmed: m.isEmpty)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// §7: the EVF filter sheet (evfSheetHtml) — Sort by / Year
+/// (by start year) / Character (multi-select with counts and
+/// search), live-applied like the web's evfApply, with Reset,
+/// Clear all, and the "Show N Events" apply button.
+private struct KHEventFilterSheet: View {
+    let events: [KHEvent]
+    let otherCount: Int
+    @Binding var sort: KHEventSort
+    @Binding var chars: [String]
+    @Binding var dec: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var q = ""
+    @State private var more = false
+
+    private var active: Bool { !chars.isEmpty || !dec.isEmpty || sort != .newest }
+    private var showCount: Int {
+        khEvfCount(events, chars: chars, dec: dec, otherCount: otherCount)
+    }
+    private var charCounts: [(name: String, count: Int)] {
+        khEvfCharCounts(events, dec: dec, selected: chars)
+    }
+    private var shownChars: [(name: String, count: Int)] {
+        let all = charCounts
+        if !q.isEmpty {
+            let needle = q.trimmingCharacters(in: .whitespaces).lowercased()
+            return all.filter { $0.name.lowercased().contains(needle) }
+        }
+        if !more && all.count > 6 {
+            var top = Array(all.prefix(5))
+            for c in chars where !top.contains(where: { $0.name == c }) {
+                if let f = all.first(where: { $0.name == c }) { top.append(f) }
+            }
+            return top
+        }
+        return all
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Sort by", selection: $sort) {
+                        Text("Newest first").tag(KHEventSort.newest)
+                        Text("Oldest first").tag(KHEventSort.oldest)
+                        Text("Title A–Z").tag(KHEventSort.az)
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Sort by")
+                }
+                Section {
+                    KHFlowLayout(spacing: 8) {
+                        decChip("", label: "All years")
+                        ForEach(khEvDecades, id: \.self) { d in
+                            decChip(d, label: "\(d) \(khEvfFilter(events, chars: chars, dec: d).count)")
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                } header: {
+                    Text("Year · by start year")
+                }
+                Section {
+                    TextField("Search characters", text: $q)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if shownChars.isEmpty {
+                        Text("No characters match \u{201C}\(q.trimmingCharacters(in: .whitespaces))\u{201D}")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        KHFlowLayout(spacing: 8) {
+                            ForEach(shownChars, id: \.name) { c in
+                                charChip(c.name, count: c.count)
+                            }
+                            if q.isEmpty && charCounts.count > 6 {
+                                Button {
+                                    more.toggle()
+                                } label: {
+                                    Text(more ? "Less" : "More…")
+                                        .font(.subheadline.weight(.semibold))
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 36)
+                                        .background(Color.white.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                    }
+                } header: {
+                    Text("Character · tap to pick more than one")
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(khBG)
+            .navigationTitle("Filter & Sort")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset") {
+                        sort = .newest; chars = []; dec = ""; q = ""
+                    }
+                    .disabled(!active)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text(showCount == 0 ? "No Matching Events"
+                             : "Show \(showCount) \(showCount == 1 ? "Event" : "Events")")
+                            .fontWeight(.semibold)
+                    }
+                    .disabled(showCount == 0)
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Clear all") {
+                        sort = .newest; chars = []; dec = ""; q = ""
+                    }
+                    .disabled(!active)
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func decChip(_ d: String, label: String) -> some View {
+        let on = dec == d
+        return Button {
+            dec = d
+        } label: {
+            HStack(spacing: 4) {
+                if on { Image(systemName: "checkmark").font(.caption.weight(.bold)) }
+                Text(label).font(.subheadline.weight(.semibold))
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .background(on ? Color.white : Color.white.opacity(0.14), in: Capsule())
+            .foregroundStyle(on ? Color.black : Color.white)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func charChip(_ name: String, count: Int) -> some View {
+        let on = chars.contains(name)
+        return Button {
+            if on { chars.removeAll { $0 == name } } else { chars.append(name) }
+        } label: {
+            HStack(spacing: 4) {
+                if on { Image(systemName: "checkmark").font(.caption.weight(.bold)) }
+                Text(name).font(.subheadline.weight(.semibold))
+                Text("\(count)").font(.caption).opacity(0.7)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .background(on ? Color.white : Color.white.opacity(0.14), in: Capsule())
+            .foregroundStyle(on ? Color.black : Color.white)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -447,26 +774,117 @@ private struct ExploreCreatorsView: View {
         return out
     }
 
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
-                ForEach(tiles, id: \.name) { tile in
-                    NavigationLink {
-                        NativeCreatorView(name: tile.name)
-                    } label: {
-                        KHExploreTile(
-                            title: tile.name,
-                            detail: tile.detail,
-                            imageURL: nil,
-                            fanURLs: tile.fanDirs.compactMap { d in
-                                byDirLite[d].flatMap { store.cardCoverURL(k: $0.k, v: $0.v) }
-                            },
-                            dimmed: false)
-                    }
-                    .buttonStyle(.plain)
-                }
+    // §8 (explore-tools buildCreators): role sections from
+    // the issues credits — Artists (art or cover credit),
+    // Writers (writing credit), Creators (neither) — with the
+    // cycling sort (persisted) and the jump bar.
+    @AppStorage("kh.crSort") private var crSortRaw = "pop"
+    private var crSort: KHCrSort { KHCrSort(rawValue: crSortRaw) ?? .pop }
+
+    private var rolesIndex: [String: KHCreatorRole] {
+        khCreatorRoles(issues: creditsMap, validDirs: Set(store.byDir.keys))
+    }
+
+    private struct CrPerson {
+        var name: String
+        var detail: String
+        var fanDirs: [String]
+        var count: Int
+        var roles: Set<String>
+    }
+
+    private var people: [CrPerson] {
+        let roles = rolesIndex
+        return tiles.map { tile in
+            let role = roles[khCrNameKey(tile.name)]
+            let parsed = Int(tile.detail.split(separator: " ").first ?? "") ?? 0
+            return CrPerson(
+                name: tile.name,
+                detail: role != nil ? "\(role!.dirs.count) Series" : tile.detail,
+                fanDirs: tile.fanDirs.map { $0 },
+                count: role?.dirs.count ?? parsed,
+                roles: role?.roles ?? ["creators"])
+        }
+    }
+
+    private var crSections: [(role: String, label: String, items: [CrPerson])] {
+        let all = people
+        return [("artists", "Artists"), ("writers", "Writers"), ("creators", "Creators")]
+            .map { (role, label) in
+                let inRole = all.filter { $0.roles.contains(role) }
+                let sorted = khCrSorted(inRole.map { (name: $0.name, count: $0.count) },
+                                        sort: crSort)
+                let byName = Dictionary(uniqueKeysWithValues: inRole.map { ($0.name, $0) })
+                return (role: role, label: label,
+                        items: sorted.compactMap { byName[$0.name] })
             }
-            .padding(16)
+            .filter { !$0.items.isEmpty }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    // crBarHtml: the sort cycle + section jumps.
+                    HStack(spacing: 8) {
+                        Button {
+                            crSortRaw = crSort.next.rawValue
+                        } label: {
+                            Label(crSort.label, systemImage: "arrow.up.arrow.down")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .accessibilityLabel("Sort: \(crSort.label). Tap to Change")
+                        Divider().frame(height: 22)
+                        ForEach(crSections, id: \.role) { sec in
+                            Button {
+                                withAnimation { proxy.scrollTo(sec.role, anchor: .top) }
+                            } label: {
+                                Text(sec.label)
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.white.opacity(0.9))
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+
+                    ForEach(crSections, id: \.role) { sec in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("\(sec.label) (\(sec.items.count))")
+                                .font(.title3.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .id(sec.role)
+                            LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                                ForEach(sec.items, id: \.name) { person in
+                                    NavigationLink {
+                                        NativeCreatorView(name: person.name)
+                                    } label: {
+                                        KHExploreTile(
+                                            title: person.name,
+                                            detail: person.detail,
+                                            imageURL: nil,
+                                            fanURLs: person.fanDirs.compactMap { d in
+                                                byDirLite[d].flatMap { store.cardCoverURL(k: $0.k, v: $0.v) }
+                                            },
+                                            dimmed: false)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+                .padding(.vertical, 8)
+            }
         }
     }
 }
@@ -1024,7 +1442,12 @@ private struct ExploreYearsView: View {
     private var year: Int? { selectedYear ?? years.first }
     private var yearEvents: [KHEvent] {
         guard let year else { return [] }
-        return store.events.filter { $0.y.contains(year) }
+        // yearEvents: ev.y[0] <= y <= ev.y[1] (a range check —
+        // the old contains() missed an event's middle years).
+        return store.events.filter { ev in
+            guard let lo = ev.y.first, let hi = ev.y.last else { return false }
+            return lo <= year && year <= hi
+        }
     }
 
     var body: some View {
@@ -1053,7 +1476,7 @@ private struct ExploreYearsView: View {
 
                 if !yearEvents.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Events")
+                        Text("Events (\(yearEvents.count))")
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
@@ -1086,24 +1509,37 @@ private struct ExploreYearsView: View {
 
                 if let year {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Issues")
+                        Text("Issues (\((byYear[year] ?? []).count))")
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
                         LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
                             ForEach(byYear[year] ?? [], id: \.series.d) { entry in
-                                let raw = entry.z.isEmpty ? entry.a : entry.z
-                                let path = raw.hasPrefix("/") ? raw : khComicsRoot + raw
-                                Button {
-                                    if !router.presentNativeIssue(path) {
-                                        router.openFromNativeExplore(["kind": "issue", "path": path]) { _ in }
-                                    }
+                                // yearCard: the cover is the
+                                // series' latest-dated issue
+                                // inside the year (a/z in the
+                                // years data are DATES, never
+                                // paths); the card opens the
+                                // series, like the web's.
+                                let best = khYearBestIssue(iss: store.iss ?? [:],
+                                                           dir: entry.series.d, year: year)
+                                let cover = best.flatMap {
+                                    store.coverCardURL(path: $0.path)
+                                } ?? (best != nil && entry.series.f != nil
+                                      && khFullPath(entry.series.f!) == best!.path
+                                      ? store.cardCoverURL(k: entry.series.k, v: entry.series.v)
+                                      : nil)
+                                NavigationLink {
+                                    NativeSeriesView(dir: entry.series.d)
                                 } label: {
                                     KHExploreTile(
                                         title: entry.series.n,
-                                        detail: khBookName(path),
+                                        detail: best.map { khFmtDate($0.date) }
+                                            ?? (entry.z.isEmpty
+                                                ? khYearCountText(entry.series)
+                                                : khFmtDate(entry.z)),
                                         imageURL: nil,
-                                        fanURLs: [store.coverCardURL(path: path) ?? ""],
+                                        fanURLs: cover.map { [$0] } ?? [],
                                         dimmed: false)
                                 }
                                 .buttonStyle(.plain)
