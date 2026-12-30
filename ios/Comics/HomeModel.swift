@@ -3487,7 +3487,7 @@ func khParseHomeEdition(_ obj: [String: Any]) -> KHHomeEdition? {
 /// never runs under the Duo's floating sidebar rail; on
 /// compact widths native keeps the item-32 rail reserve
 /// (44pt) the row headers use.
-func khHeroTextReserve(width: Double) -> Double {
+func khHeroTextReserve(_ width: Double) -> Double {
     width >= 700 ? width * 0.42 : 44
 }
 
