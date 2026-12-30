@@ -105,8 +105,19 @@ struct ComicsTabShell: View {
     /// AppRouter; Search presents the native search scene.
     private func tabStack(_ tab: AppTab) -> some View {
         NavigationStack {
-            ComicsWebView(tab: tab)
-                .ignoresSafeArea()
+            Group {
+                if tab == .home {
+                    // Phase 1 (Dec 30 2026): the Home tab's root is
+                    // the native Home surface; its retained web view
+                    // stays underneath as the result layer (and keeps
+                    // its own full-bleed inset handling inside
+                    // HomeTabRootView).
+                    HomeTabRootView()
+                } else {
+                    ComicsWebView(tab: tab)
+                        .ignoresSafeArea()
+                }
+            }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         if router.activeCanGoBack {

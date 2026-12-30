@@ -425,13 +425,35 @@ final class AppRouter: ObservableObject {
     /// no selection repair is needed (the build 14 stranding this
     /// once fixed cannot recur).
     func searchSheetDismissed(from tab: AppTab) {
-        guard tab == .search, searchWebVisible else { return }
-        showNativeSearchRoot()
+        if tab == .search, searchWebVisible {
+            showNativeSearchRoot()
+            return
+        }
+        // Same rule on the Home tab's result layer (Phase 1): when
+        // the site's own search sheet closes there, the layer's
+        // business is done — return to the native Home root.
+        if tab == .home, homeWebVisible {
+            showNativeHomeRoot()
+        }
     }
 
     /// Open a result from the native search form through the web
     /// hook (__khNativeOpen) in the search scene's web view.
     func openFromNativeSearch(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
+        // Native presenters (Phase 2 series, Phase 3 reader) get
+        // first refusal, exactly as on the Home surface.
+        if let kind = spec["kind"] as? String {
+            if kind == "series", let dir = spec["dir"] as? String,
+               let presenter = nativeSeriesPresenter, presenter(dir) {
+                completion(true)
+                return
+            }
+            if kind == "issue", let path = spec["path"] as? String,
+               let presenter = nativeIssuePresenter, presenter(path) {
+                completion(true)
+                return
+            }
+        }
         guard let opener = searchNativeOpener else {
             completion(false)
             return
@@ -446,6 +468,126 @@ final class AppRouter: ObservableObject {
     }
 
     private func refreshActiveCanGoBack() {
+        // While the native Home root covers the Home tab's web view,
+        // the web view's history is not the user's Back story — the
+        // native root has nowhere to go back to, so Back hides.
+        if selectedTab == .home && !homeWebVisible {
+            activeCanGoBack = false
+            return
+        }
         activeCanGoBack = canGoBackByTab[selectedTab] ?? false
+    }
+
+    // MARK: Native Home (Phase 1, Dec 30 2026)
+    //
+    // The Home tab pairs its retained web view (the result layer —
+    // pages not yet native open there through __khNativeOpen) with
+    // the native Home surface, exactly the Search scene's pattern:
+    // homeWebVisible says which of the two is showing. The web
+    // view's Back chain ends at the native root (wired in the Home
+    // web view's controller, like Search).
+
+    /// Whether the Home tab is showing its web result layer (true)
+    /// or the native Home surface (false).
+    @Published private(set) var homeWebVisible = false
+
+    private var homeNativeOpener: (([String: Any], @escaping (Bool) -> Void) -> Void)?
+    private var homeOfflineOpener: ((String) -> Bool)?
+    private var homeRootShower: (() -> Void)?
+
+    func setHomeWebVisible(_ visible: Bool) {
+        if homeWebVisible != visible {
+            homeWebVisible = visible
+            refreshActiveCanGoBack()
+        }
+    }
+
+    func registerHomeNativeOpener(_ opener: @escaping ([String: Any], @escaping (Bool) -> Void) -> Void) {
+        homeNativeOpener = opener
+    }
+
+    func registerHomeOfflineOpener(_ opener: @escaping (String) -> Bool) {
+        homeOfflineOpener = opener
+    }
+
+    func registerHomeRootShower(_ shower: @escaping () -> Void) {
+        homeRootShower = shower
+    }
+
+    /// Pop the Home tab back to its native root (the result layer's
+    /// Back chain ends here).
+    func showNativeHomeRoot() {
+        if let shower = homeRootShower {
+            shower()
+        } else {
+            setHomeWebVisible(false)
+        }
+    }
+
+    /// The Home toolbar's Back while the web layer is up: the Home
+    /// web view's registered back chain (web history first, then
+    /// the native root).
+    func goBackOnHome() {
+        chromeActions[.home]?.goBack()
+    }
+
+    /// Open a result from the native Home surface through the web
+    /// hook (__khNativeOpen) in the Home tab's web view. Native
+    /// presenters (Phase 2 series pages, Phase 3 reader) get first
+    /// refusal for the kinds they own.
+    func openFromNativeHome(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
+        if let kind = spec["kind"] as? String {
+            if kind == "series", let dir = spec["dir"] as? String,
+               let presenter = nativeSeriesPresenter, presenter(dir) {
+                completion(true)
+                return
+            }
+            if kind == "issue", let path = spec["path"] as? String,
+               let presenter = nativeIssuePresenter, presenter(path) {
+                completion(true)
+                return
+            }
+        }
+        guard let opener = homeNativeOpener else {
+            completion(false)
+            return
+        }
+        opener(spec, completion)
+    }
+
+    /// Present the native offline reader for a downloaded issue
+    /// from the Home surface. Returns false when no presenter is
+    /// registered (the caller falls back to the web layer).
+    func openOfflineFromHome(_ path: String) -> Bool {
+        homeOfflineOpener?(path) ?? false
+    }
+
+    // MARK: Native surface presenters (Phases 2-3)
+    //
+    // Later phases register first-refusal presenters for series and
+    // issue opens; every native surface's open call funnels through
+    // openFromNativeHome / openFromNativeSearch-style hooks, so a
+    // kind goes native the moment its presenter registers, with no
+    // call-site changes.
+
+    private var nativeSeriesPresenter: ((String) -> Bool)?
+    private var nativeIssuePresenter: ((String) -> Bool)?
+
+    func registerNativeSeriesPresenter(_ presenter: @escaping (String) -> Bool) {
+        nativeSeriesPresenter = presenter
+    }
+
+    func registerNativeIssuePresenter(_ presenter: @escaping (String) -> Bool) {
+        nativeIssuePresenter = presenter
+    }
+
+    /// Open a series natively if a presenter is registered.
+    func presentNativeSeries(_ dir: String) -> Bool {
+        nativeSeriesPresenter?(dir) ?? false
+    }
+
+    /// Open an issue natively if a presenter is registered.
+    func presentNativeIssue(_ path: String) -> Bool {
+        nativeIssuePresenter?(path) ?? false
     }
 }

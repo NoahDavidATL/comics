@@ -210,10 +210,35 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 self.webView.goBack()
             } else if self.appTab == .search {
                 AppRouter.shared.showNativeSearchRoot()
+            } else if self.appTab == .home {
+                AppRouter.shared.showNativeHomeRoot()
             }
         }, scrollToTop: { [weak self] in
             self?.scrollWebViewToTop()
         })
+        if appTab == .home {
+            // Native Home (Phase 1): opens from the native Home
+            // surface arrive as __khNativeOpen specs for this web
+            // view — the Home tab's result layer — and a successful
+            // open brings the layer forward. Downloaded issues open
+            // in the native reader.
+            AppRouter.shared.registerHomeNativeOpener { [weak self] spec, done in
+                guard let self else { done(false); return }
+                guard let data = try? JSONSerialization.data(withJSONObject: spec),
+                      let json = String(data: data, encoding: .utf8) else {
+                    done(false)
+                    return
+                }
+                self.webView.evaluateJavaScript("window.__khNativeOpen ? window.__khNativeOpen(\(json)) : false") { result, _ in
+                    let ok = (result as? NSNumber)?.boolValue ?? false
+                    if ok { AppRouter.shared.setHomeWebVisible(true) }
+                    done(ok)
+                }
+            }
+            AppRouter.shared.registerHomeOfflineOpener { [weak self] path in
+                self?.openOfflineComic(path: path) ?? false
+            }
+        }
         if appTab == .search {
             // Native Search: result taps from the native search form
             // arrive as __khNativeOpen specs for this web view, and

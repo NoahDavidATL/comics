@@ -85,6 +85,7 @@ targets:
     sources:
       - path: ComicsTests
       - path: Comics/ChromeGeometry.swift
+      - path: Comics/HomeModel.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kody.comics.tests

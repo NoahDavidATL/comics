@@ -54,6 +54,7 @@ struct KHSeriesRow {
     var ni: Int?
     var nb: Int?
     var dup: Bool
+    var deep: Bool         // showcase depth rule (4+ numbered, or any trade/one-shot)
 }
 
 struct KHIssueMeta {
@@ -146,6 +147,19 @@ final class NativeSearchStore: ObservableObject {
     private(set) var readsDone: Set<String> = []
     private(set) var charImages: [String: String] = [:]
 
+    // Native Home datasets (Phase 1, Dec 30 2026): the full pitch
+    // records, the full reads map (page/pages/done per book), the
+    // /api/last payload for Continue Reading, and the ratings
+    // document for the affinity engine. All additive — Search keeps
+    // using the fields it already used.
+    private(set) var pitchesFull: [KHPitch] = []
+    private(set) var readsBooks: [String: KHReadState] = [:]
+    private(set) var lastItems: [KHContinueItem] = []
+    private(set) var lastSingle: KHContinueItem? = nil
+    private(set) var ratingsRaw: [String: (value: Int, atMs: Double)] = [:]
+    /// The xl cover versions from /api/covers (hero art source).
+    private(set) var coversXL: [String: String] = [:]
+
     private var started = false
     private var assetVersion: String? = nil
     private var cookieHeader: String? = nil
@@ -236,6 +250,8 @@ final class NativeSearchStore: ObservableObject {
             group.addTask { await self.loadPitches() }
             group.addTask { await self.loadR9() }
             group.addTask { await self.loadReads() }
+            group.addTask { await self.loadLast() }
+            group.addTask { await self.loadRatings() }
         }
     }
 
@@ -329,6 +345,36 @@ final class NativeSearchStore: ObservableObject {
             let p = khJDict(raw)
             return KHPitchRef(id: khJStr(p["id"]) ?? "", dir: khJStr(p["dir"]))
         }
+        pitchesFull = khJArr(obj["pitches"]).map { raw in
+            let p = khJDict(raw)
+            let years: String
+            if let ys = khJStr(p["years"]) {
+                years = ys
+            } else {
+                let parts = khJArr(p["years"]).compactMap { khJStr($0) }
+                years = parts.count == 2 ? parts[0] + "–" + parts[1] : parts.joined(separator: ", ")
+            }
+            return KHPitch(id: khJStr(p["id"]) ?? "",
+                           pub: khJStr(p["pub"]) ?? "",
+                           ev: khJBool(p["ev"]),
+                           name: khJStr(p["name"]) ?? "",
+                           kicker: khJStr(p["kicker"]) ?? "",
+                           head: khJStr(p["head"]) ?? "",
+                           hook: khJStr(p["hook"]) ?? "",
+                           cr: khJStr(p["cr"]) ?? "",
+                           cta: khJStr(p["cta"]) ?? "",
+                           path: khJStr(p["path"]) ?? "",
+                           dir: khJStr(p["dir"]) ?? "",
+                           n: khJInt(p["n"]) ?? 0,
+                           years: years,
+                           k: khJStr(p["k"]) ?? "",
+                           tag: khJStr(p["tag"]),
+                           evid: khJStr(p["evid"]),
+                           evparts: khJArr(p["evparts"]).compactMap { khJStr($0) },
+                           oneShot: khJBool(p["oneShot"]),
+                           sheetOnly: khJBool(p["sheetOnly"]),
+                           new: khJStr(p["new"]))
+        }
         kdEvents = khJArr(obj["events"]).compactMap { raw -> KHNamedRx? in
             let pair = khJArr(raw)
             guard let name = khJStr(pair.count > 0 ? pair[0] : nil),
@@ -379,14 +425,57 @@ final class NativeSearchStore: ObservableObject {
         guard let data = await fetchData(khSiteOrigin + "/api/reads"),
               let obj = parseJSON(data) as? [String: Any] else { return }
         var done: Set<String> = []
+        var books: [String: KHReadState] = [:]
         for (path, v) in khJDict(obj["books"]) {
             let arr = khJArr(v)
             if arr.count > 2 {
                 let flag = arr[2]
-                if let n = flag as? NSNumber, n.boolValue { done.insert(path) }
+                let isDone = (flag as? NSNumber)?.boolValue ?? false
+                if isDone { done.insert(path) }
+                books[path] = KHReadState(page: khJInt(arr.count > 0 ? arr[0] : nil) ?? 0,
+                                          pages: khJInt(arr.count > 1 ? arr[1] : nil) ?? 0,
+                                          done: isDone)
             }
         }
         readsDone = done
+        readsBooks = books
+        bump()
+    }
+
+    /// /api/last: { recent: [{path, title, page, pages}], last: {...} }
+    /// — the Continue Reading payload, same shape home.js reads.
+    private func loadLast() async {
+        guard let data = await fetchData(khSiteOrigin + "/api/last"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        func item(_ raw: Any) -> KHContinueItem? {
+            let b = khJDict(raw)
+            guard let path = khJStr(b["path"]) else { return nil }
+            let title = khJStr(b["title"])
+                ?? (path as NSString).lastPathComponent.replacingOccurrences(of: ".pdf", with: "",
+                                                                              options: [.caseInsensitive])
+            return KHContinueItem(path: path, title: title,
+                                  page: khJInt(b["page"]) ?? 1,
+                                  pages: khJInt(b["pages"]) ?? 0)
+        }
+        lastItems = khJArr(obj["recent"]).compactMap { item($0) }
+        if let lastRaw = obj["last"] { lastSingle = item(lastRaw) }
+        bump()
+    }
+
+    /// /api/ratings: { r: { key: [value, savedAtMs] } } — the
+    /// ratings document behind the affinity engine.
+    private func loadRatings() async {
+        guard let data = await fetchData(khSiteOrigin + "/api/ratings"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        var out: [String: (value: Int, atMs: Double)] = [:]
+        for (k, v) in khJDict(obj["r"]) {
+            let arr = khJArr(v)
+            if arr.count >= 2, let value = khJInt(arr[0]),
+               let ms = (arr[1] as? NSNumber)?.doubleValue {
+                out[k] = (value: value, atMs: ms)
+            }
+        }
+        ratingsRaw = out
         bump()
     }
 
@@ -409,7 +498,8 @@ final class NativeSearchStore: ObservableObject {
                                one: khJBool(s["one"]),
                                ni: khJInt(s["ni"]),
                                nb: khJInt(s["nb"]),
-                               dup: khJBool(s["dup"]))
+                               dup: khJBool(s["dup"]),
+                               deep: khJBool(s["deep"]))
         }
         let rx = KHRegexes.shared
         for i in all.indices {
@@ -435,6 +525,18 @@ final class NativeSearchStore: ObservableObject {
         var lg: [String: String] = [:]
         for (k, v) in khJDict(obj["large"]) { if let s = khJStr(v) { lg[k] = s } }
         large = lg
+        var xl: [String: String] = [:]
+        for (k, v) in khJDict(obj["xl"]) { if let s = khJStr(v) { xl[k] = s } }
+        coversXL = xl
+    }
+
+    /// The hero art URL for a series row: the xl cover when one
+    /// exists (never upscaled), else the card cover.
+    func heroCoverURL(_ s: KHSeriesRow) -> String? {
+        if let xlv = coversXL[s.k] {
+            return khSiteOrigin + "/api/cover?k=" + s.k + "&v=" + xlv + "&s=xl"
+        }
+        return cardCoverURL(k: s.k, v: s.v)
     }
 
     // MARK: Networking
