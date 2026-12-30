@@ -50,6 +50,14 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     /// CB-131: set while a Search Quick Action should bring up the keyboard once #kh-q exists.
     private var searchKeyboardGeneration = 0
     private var searchKeyboardDeadline: Date?
+    /// While the search focus poller runs: how many times the field was still
+    /// missing, and whether the one-time location.hash nudge has been used.
+    private var searchKeyboardAttempts = 0
+    private var searchHashNudged = false
+
+    /// Keeps AppRouter's picture of this web view's canGoBack current for the
+    /// landscape rail's Back button.
+    private var canGoBackObservation: NSKeyValueObservation?
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -126,6 +134,38 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         AppRouter.shared.register(tab: appTab) { [weak self] route in
             self?.applyTabRoute(route)
         }
+
+        // Feed the custom chrome: the landscape rail's Back button acts on this
+        // web view (enabled only while it can go back) and its Scroll-to-Top
+        // button scrolls this web view.
+        canGoBackObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] observed, _ in
+            guard let self else { return }
+            AppRouter.shared.updateCanGoBack(observed.canGoBack, for: self.appTab)
+        }
+        AppRouter.shared.registerChrome(tab: appTab, canGoBack: webView.canGoBack, goBack: { [weak self] in
+            self?.webView.goBack()
+        }, scrollToTop: { [weak self] in
+            self?.scrollWebViewToTop()
+        })
+    }
+
+    /// Scroll the web view to the top the way the site's own Back to Top button
+    /// does: an open sheet scrolls itself, otherwise the page scrolls.
+    private func scrollWebViewToTop() {
+        let script = """
+        (function () {
+          var wraps = document.querySelectorAll('.sheet-wrap');
+          for (var i = wraps.length - 1; i >= 0; i--) {
+            if (!wraps[i].hidden) {
+              var sh = wraps[i].querySelector('.sheet');
+              if (sh) { sh.scrollTo({ top: 0, behavior: 'smooth' }); return 'sheet'; }
+            }
+          }
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return 'page';
+        })()
+        """
+        webView.evaluateJavaScript(script)
     }
 
     /// The page this tab opens at when no launch route overrides it.
@@ -133,12 +173,17 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         switch appTab {
         case .home:
             return ComicsSite.home
+        case .search:
+            // An explicit section parameter, not the #search fragment: the site
+            // consumes the fragment with history.replaceState in several boot
+            // paths, which could leave this tab on the wrong section. The site
+            // honors ?khsection=search at boot and strips it from the URL.
+            // (The Search Quick Action keeps using home#search, as before.)
+            return siteURL("home?khsection=search") ?? ComicsSite.home
+        case .explore:
+            return siteURL("explore") ?? ComicsSite.home
         case .library:
             return siteURL("library") ?? ComicsSite.home
-        case .search:
-            return siteURL(AppNavigationRouter.ShortcutType.search.relativePath) ?? ComicsSite.home
-        case .downloads:
-            return siteURL(AppNavigationRouter.ShortcutType.downloads.relativePath) ?? ComicsSite.home
         }
     }
 
@@ -172,6 +217,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         if appTab == .search && !didAutoFocusSearch {
             didAutoFocusSearch = true
             beginSearchKeyboardFocus()
+        } else if appTab == .search {
+            // Coming back to the Search tab: if the search UI was closed while
+            // this tab was away, open it again (the site's own hash handler
+            // does the opening; the focus poller then raises the keyboard).
+            ensureSearchUIOpen()
         }
         if let path = pendingOfflineComicPath {
             pendingOfflineComicPath = nil
@@ -404,7 +454,27 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private func beginSearchKeyboardFocus() {
         searchKeyboardGeneration += 1
         searchKeyboardDeadline = Date().addingTimeInterval(8)
+        searchKeyboardAttempts = 0
+        searchHashNudged = false
         attemptSearchKeyboardFocus()
+    }
+
+    /// If the search field is not on the page, ask the site to open Search via
+    /// its hashchange handler, then run the usual keyboard focus poller.
+    private func ensureSearchUIOpen() {
+        let script = """
+        (function () {
+          if (document.getElementById('kh-q')) return 'open';
+          if (location.hash !== '#search') { location.hash = 'search'; return 'nudged'; }
+          return 'pending';
+        })()
+        """
+        webView.evaluateJavaScript(script) { [weak self] result, _ in
+            guard let self else { return }
+            if (result as? String) != "open" || self.searchKeyboardDeadline == nil {
+                self.beginSearchKeyboardFocus()
+            }
+        }
     }
 
     private func cancelSearchKeyboardFocus() {
@@ -442,6 +512,17 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 if !self.webView.isFirstResponder { _ = self.webView.becomeFirstResponder() }
                 self.refocusSearchFieldFromNative(generation: generation)
                 return
+            }
+            if state == "missing" {
+                self.searchKeyboardAttempts += 1
+                // The field never appeared: the load-time signal that should have
+                // opened Search was lost on the way (the site's boot consumes the
+                // #search fragment in several paths). Ask the site to open Search
+                // through its own hashchange handler, once, and keep polling.
+                if self.searchKeyboardAttempts >= 18 && !self.searchHashNudged {
+                    self.searchHashNudged = true
+                    self.webView.evaluateJavaScript("if (location.hash !== '#search') { location.hash = 'search'; }")
+                }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                 guard let self, self.searchKeyboardGeneration == generation else { return }

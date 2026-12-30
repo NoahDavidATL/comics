@@ -1,12 +1,15 @@
 import SwiftUI
 
-/// The four sections of the native tab shell. Each tab hosts its own web view
+/// The four sections of the native tab shell, in the site's own order:
+/// Home, Search, Explore, Library. Each tab hosts its own web view
 /// (this phase keeps the web content; the chrome and routing are native).
+/// Downloads is not a tab: it is a section of Library, reached through the
+/// Downloads Quick Action (see tab(for:)).
 enum AppTab: Hashable {
     case home
-    case library
     case search
-    case downloads
+    case explore
+    case library
 }
 
 /// A route delivered to one tab's web view by AppRouter.
@@ -27,15 +30,24 @@ enum AppTabRoute {
 final class AppRouter: ObservableObject {
     static let shared = AppRouter()
 
-    @Published var selectedTab: AppTab
+    @Published var selectedTab: AppTab {
+        didSet { activeCanGoBack = canGoBackByTab[selectedTab] ?? false }
+    }
 
     /// The tab selected at launch, after applying any cold-launch route.
     /// Only this tab's web view shows the native launch loading overlay.
     let launchTab: AppTab
 
+    /// Whether the selected tab's web view can go back. The landscape rail's
+    /// Back button enables itself from this; each tab's controller keeps its
+    /// own value current via updateCanGoBack.
+    @Published private(set) var activeCanGoBack = false
+
     private var handlers: [AppTab: (AppTabRoute) -> Void] = [:]
     private var queuedRoutes: [AppTab: [AppTabRoute]] = [:]
     private var initialRoute: AppNavigationRouter.PendingRoute?
+    private var canGoBackByTab: [AppTab: Bool] = [:]
+    private var chromeActions: [AppTab: (goBack: () -> Void, scrollToTop: () -> Void)] = [:]
 
     private init() {
         // A Quick Action or Spotlight tap that cold-launched the app was queued in
@@ -56,12 +68,14 @@ final class AppRouter: ObservableObject {
     }
 
     /// Which tab a router route belongs to. Spotlight comic taps go to Home,
-    /// where the reader has always opened.
+    /// where the reader has always opened. The Downloads Quick Action belongs
+    /// to the Library tab: its route (library#downloads) is delivered there
+    /// and opens the Library page at its Downloads section.
     static func tab(for route: AppNavigationRouter.PendingRoute) -> AppTab {
         switch route {
         case .relativeURL(let relativePath):
             if relativePath == AppNavigationRouter.ShortcutType.downloads.relativePath {
-                return .downloads
+                return .library
             }
             if relativePath == AppNavigationRouter.ShortcutType.search.relativePath {
                 return .search
@@ -113,5 +127,30 @@ final class AppRouter: ObservableObject {
         for route in pending {
             handler(route)
         }
+    }
+
+    // MARK: Custom chrome (landscape rail Back / Scroll to Top)
+
+    /// Register a tab's Back and Scroll-to-Top actions with the shell chrome,
+    /// along with the web view's current canGoBack.
+    func registerChrome(tab: AppTab, canGoBack: Bool, goBack: @escaping () -> Void, scrollToTop: @escaping () -> Void) {
+        chromeActions[tab] = (goBack: goBack, scrollToTop: scrollToTop)
+        updateCanGoBack(canGoBack, for: tab)
+    }
+
+    /// A tab's web view reports its canGoBack whenever it changes.
+    func updateCanGoBack(_ value: Bool, for tab: AppTab) {
+        canGoBackByTab[tab] = value
+        if tab == selectedTab { activeCanGoBack = value }
+    }
+
+    /// The rail's Back button: go back in the selected tab's web view.
+    func goBackOnActiveTab() {
+        chromeActions[selectedTab]?.goBack()
+    }
+
+    /// The rail's Scroll-to-Top button: scroll the selected tab's web view.
+    func scrollToTopOnActiveTab() {
+        chromeActions[selectedTab]?.scrollToTop()
     }
 }
