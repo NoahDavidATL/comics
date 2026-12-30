@@ -28,9 +28,12 @@ import UIKit
 ///   Search circle in the Duo presentation).
 /// - Sidebar-only destinations: Downloads, My List and Following —
 ///   Library sub-views with their own web views — declared in a
-///   TabSection and restricted to the sidebar with the standard
-///   sidebar-only visibility, so they never appear in the bottom
-///   bar. In bottom-bar form they stay reachable as the Library
+///   TabSection with the standard documented default visibility
+///   (.hidden for the tab bar — Apple's own TabSection example),
+///   so they never appear in the bottom bar. (Build 22's first CI
+///   run used a nonexistent .sidebarOnly Visibility member; the
+///   documented form is .hidden, and with customization never
+///   enabled the section tabs stay sidebar-only in practice.) In bottom-bar form they stay reachable as the Library
 ///   page's own sub-tabs, exactly as before. (Removable: delete a
 ///   Tab from the section and its case in AppTab.)
 /// - Selection is the system's own, bound to AppRouter.selectedTab.
@@ -84,7 +87,7 @@ struct ComicsTabShell: View {
                     tabContent { ComicsWebView(tab: .following) }
                 }
             }
-            .defaultVisibility(.sidebarOnly, for: .tabBar)
+            .defaultVisibility(.hidden, for: .tabBar)
         }
         .tabViewStyle(.sidebarAdaptable)
         .overlay { backPillOverlay }
