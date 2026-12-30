@@ -135,6 +135,32 @@ struct NativeLibraryView: View {
                 },
                 onCancelDrag: { dragOrder = nil })
 
+            // Item H #17: the web Library header carries the
+            // total count (libCount: "N Comics", the sum of
+            // every series' issue count) and, for guests, the
+            // guest bar ("Viewing as Guest" + sign-in). Both
+            // were missing natively. Native sign-in happens
+            // through the app's Kody session, so the bar is
+            // the label only — no web login link.
+            let totalIssues = store.series.reduce(0) { $0 + $1.c }
+            if totalIssues > 0 || (store.readsSettled && !store.signedIn) {
+                HStack(spacing: 10) {
+                    if totalIssues > 0 {
+                        Text("\(totalIssues.formatted()) Comics")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Spacer()
+                    if store.readsSettled && !store.signedIn {
+                        Text("Viewing as Guest")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
+            }
+
             Group {
                 switch tab {
                 case .az: LibraryAZView()
@@ -162,7 +188,15 @@ struct NativeLibraryView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.white.opacity(0.85))
             .padding(.horizontal, 12)
-            .padding(.bottom, 10)
+            // The web Library's version footer (the audit
+            // flagged it missing): native shows its own
+            // app version + build — the same "which build am
+            // I running" job the web footer does.
+            Text("Comics v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.4))
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 10)
         }
         .onChange(of: store.savedList) { _, next in
             if next.isEmpty && tab == .myList { tab = .az }
@@ -952,8 +986,11 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
     private var savedBooks: [String] {
         store.savedList.filter { $0.hasPrefix("bk:") }.map { String($0.dropFirst(3)) }
     }
-    /// The up: entries' drop issues, resolved against the
-    /// drops payload (the web's savedUps via DROPMAP).
+    /// The up: entries' drop issues: the current drops
+    /// payload first, then the save-time metadata (the
+    /// web's kh:upmeta) for entries whose week has rolled
+    /// off the feed — those used to vanish silently
+    /// (Item H #17).
     private var savedUps: [(id: String, issue: KHDropIssue, fri: String)] {
         let weeks = store.dropsLatest + store.dropsSoon
         return store.savedList.filter { $0.hasPrefix("up:") }.compactMap { entry in
@@ -962,6 +999,14 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
                 if let i = w.issues.first(where: { String($0.id) == id }) {
                     return (id: id, issue: i, fri: w.fri)
                 }
+            }
+            if let m = store.upMeta(id: id), let n = Int(id) {
+                let issue = KHDropIssue(id: n, t: m.t, y: nil, no: m.no,
+                                        print: "", avail: "", img: m.img,
+                                        readable: nil, available: nil,
+                                        inLibrary: nil, hasPathKey: false,
+                                        pathEmpty: true)
+                return (id: id, issue: issue, fri: m.fri)
             }
             return nil
         }
@@ -1085,13 +1130,53 @@ private struct LibraryFollowingView: View {
     }
 
     var body: some View {
-        if store.follows.isEmpty && watchedCount == 0 {
+        if !store.readsSettled && store.follows.isEmpty && watchedCount == 0 {
+            // Item H #17: the loading gate — the follows and
+            // watches ride the reads document; before it
+            // settles, "No Follows Yet" is a lie (the web's
+            // followedHtml has the same settled gate).
+            VStack(spacing: 12) {
+                ProgressView().tint(.white)
+                Text("Loading your follows…")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if store.follows.isEmpty && watchedCount == 0 {
             ContentUnavailableView("No Follows Yet",
                                    systemImage: "bell",
                                    description: Text("Follow upcoming issues, series, creators, characters and places, and they will show up here."))
                 .foregroundStyle(.white)
         } else {
             List {
+                // The web's push hint (pushPanel), shown
+                // while nothing is bell-watched yet.
+                if watchedCount == 0 {
+                    Section {
+                        Text("Tap the bell on a series, issue, creator, character or location to get notifications when it has a new issue.")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+                // Item H #17: the web's order is followed
+                // ISSUES first, then the watched entities —
+                // native had them reversed.
+                if !store.follows.isEmpty {
+                    Section {
+                        ForEach(store.follows, id: \.id) { f in
+                            followRow(f)
+                        }
+                        .onDelete { idx in
+                            let next = store.follows.enumerated()
+                                .filter { !idx.contains($0.offset) }
+                                .map { $0.element }
+                            Task { await store.setFollows(next) }
+                        }
+                    } header: {
+                        Text("Upcoming Issues")
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                }
                 // The watched entities (followedHtml's wf
                 // groups): series by dir (label = series name),
                 // creators and characters by name, locations
@@ -1118,22 +1203,6 @@ private struct LibraryFollowingView: View {
                             .foregroundStyle(.white.opacity(0.7))
                     }
                 }
-                if !store.follows.isEmpty {
-                    Section {
-                        ForEach(store.follows, id: \.id) { f in
-                            followRow(f)
-                        }
-                        .onDelete { idx in
-                            let next = store.follows.enumerated()
-                                .filter { !idx.contains($0.offset) }
-                                .map { $0.element }
-                            Task { await store.setFollows(next) }
-                        }
-                    } header: {
-                        Text("Upcoming Issues")
-                            .foregroundStyle(.white.opacity(0.7))
-                    }
-                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -1143,23 +1212,74 @@ private struct LibraryFollowingView: View {
         }
     }
 
+    /// A watched row: the row OPENS the entity's page (the
+    /// audit flagged these as dead-end text — the web rows
+    /// carry data-series/data-crname/etc. and navigate), and
+    /// Unfollow moves to a swipe action so the row itself
+    /// can be the link.
+    @ViewBuilder
     private func watchedRow(kind: String, name: String, label: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "bell.fill")
-                .foregroundStyle(.white.opacity(0.7))
-            Text(label)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-            Spacer()
-            Button("Unfollow") {
+        Group {
+            switch kind {
+            case "s":
+                NavigationLink {
+                    NativeSeriesView(dir: name)
+                } label: { watchedLabel(label, kind: kind) }
+            case "p":
+                NavigationLink {
+                    NativeCreatorView(name: name)
+                } label: { watchedLabel(label, kind: kind) }
+            case "c":
+                NavigationLink {
+                    NativeCharView(name: name,
+                                   rx: store.kdChars.first { $0.name == name }?.rx ?? "")
+                } label: { watchedLabel(label, kind: kind) }
+            case "l":
+                if let loc = store.r9Locations.first(where: { $0.id == name }) {
+                    NavigationLink {
+                        NativeLocView(loc: loc)
+                    } label: { watchedLabel(label, kind: kind) }
+                } else {
+                    watchedLabel(label, kind: kind)
+                }
+            default:
+                watchedLabel(label, kind: kind)
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            Button("Unfollow", role: .destructive) {
                 store.toggleWatch(kind: kind, name: name)
             }
-            .font(.subheadline)
-            .buttonStyle(.bordered)
-            .tint(.white.opacity(0.25))
-            .foregroundStyle(.white)
         }
+    }
+
+    private func watchedLabel(_ label: String, kind: String = "") -> some View {
+        // The web's per-kind subtitle (followedHtml's sub
+        // map): what a new issue means for this watch.
+        let sub: String? = switch kind {
+        case "p": "New issues they write or draw"
+        case "c": "New issues featuring them"
+        case "l": "New issues set there"
+        case "s": "New issues in this series"
+        default: nil
+        }
+        return HStack(spacing: 12) {
+            Image(systemName: "bell.fill")
+                .foregroundStyle(.white.opacity(0.7))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                if let sub {
+                    Text(sub)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+            Spacer()
+        }
+        .contentShape(Rectangle())
     }
 
     /// followedHtml's issue row: cover, name, the availability
@@ -1177,8 +1297,9 @@ private struct LibraryFollowingView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(2)
-                Text(availPath != nil ? "Available now"
-                     : khFollowStatus(owned: false, fri: f.fri, today: Date()))
+                // The web row's subtitle: "Issue · <status>".
+                Text("Issue · " + (availPath != nil ? "Available now"
+                     : khFollowStatus(owned: false, fri: f.fri, today: Date())))
                     .font(.caption)
                     .foregroundStyle(availPath != nil ? .green : .white.opacity(0.6))
             }
@@ -1292,6 +1413,19 @@ private struct LibraryDownloadsView: View {
         KHSmartPrefs.clamped(enabled: smartOn, keepNext: smartKeepNext,
                              autoRemove: smartAutoRemove, limitGb: smartLimitGb)
     }
+    /// The web's offline banner pill (offlineBannerHtml),
+    /// also missing here per the audit (§3).
+    private var offlinePill: some View {
+        Text("Offline Mode · Showing Downloaded Comics")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
     private var groups: [DLGroup] { khDLGroups(items) }
     private var totalSize: Int64 {
         items.filter { $0.state == "done" }.map { $0.size }.reduce(0, +)
@@ -1308,12 +1442,34 @@ private struct LibraryDownloadsView: View {
     var body: some View {
         Group {
             if items.isEmpty {
-                ContentUnavailableView("No Downloads",
-                                       systemImage: "arrow.down.circle",
-                                       description: Text("Comics you download from a series page will show up here for offline reading."))
-                    .foregroundStyle(.white)
+                // Item H #6: the web's empty Downloads state
+                // LEADS with "Set Up Smart Downloads" — the
+                // options must be reachable with zero
+                // downloads, not only from the summary card.
+                VStack(spacing: 16) {
+                    if !store.isOnline {
+                        offlinePill
+                    }
+                    ContentUnavailableView("No Downloads",
+                                           systemImage: "arrow.down.circle",
+                                           description: Text("Comics you download from a series page will show up here for offline reading."))
+                        .foregroundStyle(.white)
+                    Button {
+                        showSmart = true
+                    } label: {
+                        Text("Set Up Smart Downloads")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
             } else {
                 List {
+                    if !store.isOnline {
+                        Section { offlinePill }
+                    }
                     Section {
                         // Item G: the summary block is the
                         // entry point, as on web — tapping it

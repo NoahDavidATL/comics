@@ -399,6 +399,9 @@ private struct KHExploreTile: View {
     let imageURL: String?
     let fanURLs: [String]
     let dimmed: Bool
+    /// The web's evBadges chips (ev.b) under the detail line
+    /// (Item H #8); empty for non-event tiles.
+    var badges: [String] = []
     @ObservedObject private var store = NativeSearchStore.shared
 
     var body: some View {
@@ -425,6 +428,21 @@ private struct KHExploreTile: View {
                 .foregroundStyle(.white.opacity(0.6))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if !badges.isEmpty {
+                // .evb: a wrapping row of small bordered chips.
+                KHFlowLayout(spacing: 4) {
+                    ForEach(badges, id: \.self) { b in
+                        Text(b)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .overlay {
+                                Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                            }
+                    }
+                }
+            }
         }
         .opacity(dimmed ? 0.55 : 1)
         .contentShape(Rectangle())
@@ -467,11 +485,37 @@ private struct ExploreEventsView: View {
     private var evfFiltered: Bool { !evfChars.isEmpty || !evfDec.isEmpty }
     private var evfActive: Bool { evfFiltered || evfSort != .newest }
 
+    /// Owned-part counts per event, computed once per data
+    /// change in a chunked detached task (Item H #8): the
+    /// web's evVisible rule hides events with nothing owned
+    /// once the issues index has landed — the tab previously
+    /// listed every r10 event, owned or not, and counted ALL
+    /// parts on the tile. Nil until computed (the web shows
+    /// everything until IIX lands, too).
+    @State private var ownCounts: [String: Int]? = nil
+    private var ownCountsKey: String {
+        "\(store.events.count)|\(store.iixRaw != nil)|\(store.series.count)|\(store.generation)"
+    }
+
+    private var visibleEvents: [KHEvent] {
+        guard let ownCounts else { return store.events }
+        return store.events.filter { (ownCounts[$0.id] ?? 0) > 0 }
+    }
+
     private var shown: [KHEvent] {
         // Item 8: no second search field here — the root
         // Explore search is the only one.
-        khEvfSorted(khEvfFilter(store.events, chars: evfChars, dec: evfDec),
+        khEvfSorted(khEvfFilter(visibleEvents, chars: evfChars, dec: evfDec),
                     sort: evfSort)
+    }
+
+    /// Tile detail count: owned parts once known (the web's
+    /// evCount), the resolved page progress mid-flight, the
+    /// raw part count only before any resolution.
+    private func tileCount(_ ev: KHEvent) -> Int {
+        if let ownCounts { return ownCounts[ev.id] ?? 0 }
+        if let p = progress[ev.id] { return p.owned }
+        return ev.o.count
     }
 
     private var pagedShown: [KHEvent] {
@@ -559,30 +603,43 @@ private struct ExploreEventsView: View {
                     }
                 }
 
-                ForEach(evfSort == .az ? [] : khEvfGroups(pagedShown), id: \.decade) { section in
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("\(section.decade) (\(section.events.count) \(section.events.count == 1 ? "Event" : "Events"))")
-                            .font(.title3.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 28) {
-                            ForEach(section.events, id: \.id) { ev in
-                                NavigationLink {
-                                    NativeEventView(id: ev.id)
-                                } label: {
-                                    KHExploreTile(
-                                        title: ev.n,
-                                        detail: khEventYearsText(ev) + " · \(ev.o.count) Issues",
-                                        imageURL: nil,
-                                        fanURLs: (leads[ev.id] ?? []).compactMap {
-                                            store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
-                                        },
-                                        dimmed: (progress[ev.id]?.owned ?? 0) == 0 && !progress.isEmpty)
+                // Decade groups are built from the FULL
+                // filtered list (Item H #8: the header counts
+                // used to count only the 60-tile page, so a
+                // decade with 80 events claimed 60 or fewer);
+                // the render budget still pages the TILES:
+                // sections render in order until the budget is
+                // spent.
+                let decadeGroups = evfSort == .az ? [] : khEvfGroups(shown)
+                let budget = evLimit
+                ForEach(Array(decadeGroups.enumerated()), id: \.offset) { gi, section in
+                    let before = decadeGroups.prefix(gi).reduce(0) { $0 + $1.events.count }
+                    if before < budget {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("\(section.decade) (\(section.events.count) \(section.events.count == 1 ? "Event" : "Events"))")
+                                .font(.title3.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                            LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 28) {
+                                ForEach(Array(section.events.prefix(max(0, budget - before))), id: \.id) { ev in
+                                    NavigationLink {
+                                        NativeEventView(id: ev.id)
+                                    } label: {
+                                        KHExploreTile(
+                                            title: khEvName(ev),
+                                            detail: khEventYearsText(ev) + " · \(tileCount(ev)) Issues",
+                                            imageURL: nil,
+                                            fanURLs: (leads[ev.id] ?? []).compactMap {
+                                                store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                                            },
+                                            dimmed: (progress[ev.id]?.owned ?? 0) == 0 && !progress.isEmpty,
+                                            badges: ev.b)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(.horizontal, 16)
                         }
-                        .padding(.horizontal, 16)
                     }
                 }
 
@@ -654,9 +711,28 @@ private struct ExploreEventsView: View {
             .padding(.vertical, 8)
         }
         .sheet(isPresented: $showEvfSheet) {
-            KHEventFilterSheet(events: store.events,
+            KHEventFilterSheet(events: visibleEvents,
                                otherCount: moreMatched.count,
                                sort: $evfSort, chars: $evfChars, dec: $evfDec)
+        }
+        .task(id: ownCountsKey) {
+            // Item H #8: owned counts for every event,
+            // chunked with yields (the engine caches per
+            // generation, so a re-run after new data is
+            // mostly cache hits). Published once, complete —
+            // the tab shows everything until then (the web's
+            // pre-IIX behaviour).
+            guard !store.events.isEmpty else { return }
+            let engine = KHSearchEngine(store: store)
+            var out: [String: Int] = [:]
+            var n = 0
+            for ev in store.events {
+                if Task.isCancelled { return }
+                out[ev.id] = engine.evState(ev).own.count
+                n += 1
+                if n % 16 == 0 { await Task.yield() }
+            }
+            if !Task.isCancelled { ownCounts = out }
         }
         .task(id: evLimit) {
             // Item 34: resolve parts ONLY for the rendered
@@ -782,13 +858,14 @@ private struct ExploreEventsView: View {
             NativeEventView(id: ev.id)
         } label: {
             KHExploreTile(
-                title: ev.n,
-                detail: khEventYearsText(ev) + " · \(ev.o.count) Issues",
+                title: khEvName(ev),
+                detail: khEventYearsText(ev) + " · \(tileCount(ev)) Issues",
                 imageURL: nil,
                 fanURLs: (leads[ev.id] ?? []).compactMap {
                     store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
                 },
-                dimmed: (progress[ev.id]?.owned ?? 0) == 0 && !progress.isEmpty)
+                dimmed: (progress[ev.id]?.owned ?? 0) == 0 && !progress.isEmpty,
+                badges: ev.b)
         }
         .buttonStyle(.plain)
     }
@@ -1038,12 +1115,30 @@ private struct ExploreCharactersView: View {
     /// recovers on its own when the backend clears).
     @State private var entries: [(name: String, rx: String, matches: [KHSeriesLite])] = []
     @State private var computing = false
+    /// Item H #2: set when a compute overruns its budget —
+    /// the error state must be reachable even when kdChars
+    /// is non-empty (the old branch required kdChars empty,
+    /// so a starved series list or a stuck compute spun
+    /// forever with no way out).
+    @State private var computeFailed = false
+    /// Cached ratings factors across compute attempts
+    /// (Item H #2): rebuilding the ratings engine (rMaps
+    /// over the whole library) was the most expensive part
+    /// of every attempt, and attempts restart whenever any
+    /// input count moves during startup. The factors depend
+    /// only on ratings + issues + series, so they are cached
+    /// under that key and reused when only kdChars/kdEvents
+    /// changed.
+    @State private var factorCache: (key: String, factors: [String: Double])? = nil
 
     /// The inputs the tile computation actually reads. The
     /// task restarts only when one of these changes — not on
     /// every generation bump.
     private var inputsKey: String {
         "\(store.kdChars.count)|\(store.kdEvents.count)|\(store.series.count)|\(store.iss?.count ?? -1)|\(store.ratingsRaw.count)"
+    }
+    private var factorKey: String {
+        "\(store.ratingsRaw.count)|\(store.iss?.count ?? -1)|\(store.series.count)"
     }
 
     var body: some View {
@@ -1069,10 +1164,11 @@ private struct ExploreCharactersView: View {
                     }
                     .padding(16)
                 }
-            } else if store.kdChars.isEmpty && store.secondaryLoaded {
+            } else if (store.kdChars.isEmpty || store.series.isEmpty || computeFailed) && store.secondaryLoaded {
                 // The character data genuinely failed to load
-                // (pitches). Say so, and offer the retry —
-                // never an endless blank grid.
+                // (pitches), or the series list did, or the
+                // compute overran. Say so, and offer the
+                // retry — never an endless blank grid.
                 VStack(spacing: 14) {
                     Text("Characters couldn't load.")
                         .font(.headline)
@@ -1081,7 +1177,7 @@ private struct ExploreCharactersView: View {
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.7))
                         .multilineTextAlignment(.center)
-                    Button("Retry") { store.retry() }
+                    Button("Retry") { computeFailed = false; store.retry() }
                         .buttonStyle(.bordered)
                         .tint(.white)
                 }
@@ -1108,42 +1204,93 @@ private struct ExploreCharactersView: View {
             let iss = store.iss
             let ratings = store.ratingsRaw
             let covers = store.covers
+            let cachedFactors = factorCache?.key == factorKey ? factorCache?.factors : nil
+            let fKey = factorKey
             computing = true
-            let result = await Task.detached(priority: .userInitiated) {
-                () -> [(name: String, rx: String, matches: [KHSeriesLite])]? in
-                let ls = seriesRaw.filter { !$0.dup }.map { row in
-                    KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
-                                 lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni,
-                                 nb: row.nb, dup: row.dup, deep: row.deep,
-                                 hasCover: covers[row.k] != nil || (row.v != nil && row.v != "0"))
+            computeFailed = false
+            // Item H #2: publish INCREMENTALLY — matched
+            // chunks stream in and render as they land
+            // (in kdChars order), then the final ordered
+            // result replaces them in web tile order. A
+            // 25-second budget bounds the wait: on overrun
+            // the error state shows (entries stay empty)
+            // instead of an endless spinner, and the
+            // detached compute is cancelled.
+            let stream = AsyncStream<(chunk: [(name: String, rx: String, matches: [KHSeriesLite])],
+                                      final: [(name: String, rx: String, matches: [KHSeriesLite])]?,
+                                      factors: [String: Double]?)> { continuation in
+                let worker = Task.detached(priority: .userInitiated) {
+                    let ls = seriesRaw.filter { !$0.dup }.map { row in
+                        KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
+                                     lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni,
+                                     nb: row.nb, dup: row.dup, deep: row.deep,
+                                     hasCover: covers[row.k] != nil || (row.v != nil && row.v != "0"))
+                    }
+                    var nbr: [String: String] = [:]
+                    for e in chars + events where nbr[e.rx] == nil { nbr[e.rx] = e.name }
+                    var matched: [(name: String, rx: String, matches: [KHSeriesLite])] = []
+                    matched.reserveCapacity(chars.count)
+                    for (i, c) in chars.enumerated() {
+                        if Task.isCancelled { continuation.finish(); return }
+                        matched.append((name: c.name, rx: c.rx,
+                                        matches: KHNameMatch.matchAll(rx: c.rx, nameByRegex: nbr, series: ls)))
+                        if i % 16 == 15 {
+                            continuation.yield((chunk: Array(matched.suffix(16)), final: nil, factors: nil))
+                            await Task.yield()
+                        }
+                    }
+                    if Task.isCancelled { continuation.finish(); return }
+                    // Ratings factors: the cache when its key
+                    // still matches, else a fresh engine whose
+                    // factors are handed back for caching.
+                    var factors = cachedFactors
+                    var freshFactors: [String: Double]? = nil
+                    if factors == nil {
+                        let credits: [String: KHIssueCredits] = (iss ?? [:]).mapValues {
+                            KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+                        }
+                        let eng = KHRatingsEngine(
+                            ratings: ratings, series: ls,
+                            chars: chars.map { (name: $0.name, rx: $0.rx) },
+                            events: events.map { (name: $0.name, rx: $0.rx) },
+                            issues: credits)
+                        var f: [String: Double] = [:]
+                        for c in chars { f[c.name] = eng.charFactor(c.name) }
+                        factors = f
+                        freshFactors = f
+                    }
+                    let order = khCharTileOrder(matched.map { (name: $0.name, count: $0.matches.count) },
+                                                factor: { factors?[$0] ?? 1 })
+                    let byName = Dictionary(matched.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+                    continuation.yield((chunk: [], final: order.compactMap { byName[$0] }, factors: freshFactors))
+                    continuation.finish()
                 }
-                var nbr: [String: String] = [:]
-                for e in chars + events where nbr[e.rx] == nil { nbr[e.rx] = e.name }
-                let credits: [String: KHIssueCredits] = (iss ?? [:]).mapValues {
-                    KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+                continuation.onTermination = { _ in worker.cancel() }
+            }
+            // Soft budget: chunks keep publishing past it
+            // (content on screen beats a hard cut-off), but
+            // if NOTHING has landed 25s in, the wait is over
+            // — drop the stream (its termination cancels the
+            // worker) and surface the error state.
+            let started = Date()
+            var sawFinal = false
+            for await part in stream {
+                if let fresh = part.factors {
+                    factorCache = (key: fKey, factors: fresh)
                 }
-                let eng = KHRatingsEngine(
-                    ratings: ratings, series: ls,
-                    chars: chars.map { (name: $0.name, rx: $0.rx) },
-                    events: events.map { (name: $0.name, rx: $0.rx) },
-                    issues: credits)
-                var matched: [(name: String, rx: String, matches: [KHSeriesLite])] = []
-                matched.reserveCapacity(chars.count)
-                for (i, c) in chars.enumerated() {
-                    if Task.isCancelled { return nil }
-                    matched.append((name: c.name, rx: c.rx,
-                                    matches: KHNameMatch.matchAll(rx: c.rx, nameByRegex: nbr, series: ls)))
-                    if i % 16 == 15 { await Task.yield() }
+                if let final = part.final {
+                    entries = final
+                    sawFinal = true
+                } else if !part.chunk.isEmpty {
+                    entries += part.chunk
                 }
-                if Task.isCancelled { return nil }
-                let order = khCharTileOrder(matched.map { (name: $0.name, count: $0.matches.count) },
-                                            factor: { eng.charFactor($0) })
-                let byName = Dictionary(matched.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
-                return order.compactMap { byName[$0] }
-            }.value
+                if entries.isEmpty && Date().timeIntervalSince(started) > 25 {
+                    break
+                }
+            }
             computing = false
-            if let result, !Task.isCancelled {
-                entries = result
+            if !sawFinal && entries.isEmpty && !Task.isCancelled {
+                computeFailed = true
             }
         }
     }
@@ -1510,6 +1657,24 @@ struct NativeCharView: View {
                     .frame(width: 110, height: 150)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .onTapGesture { lightbox = true }
+            } else if let first = m.first,
+                      let url = store.cardCoverURL(k: first.k, v: first.v) {
+                // Item H #18: the web falls back to a
+                // cover-crop portrait when the character has
+                // no dedicated art; native rendered NOTHING
+                // (a hole in the header).
+                KHRemoteImage(urlString: url)
+                    .frame(width: 110, height: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            } else {
+                // And with no art at all, the initials tile —
+                // never an empty slot.
+                Text(String(name.prefix(1)))
+                    .font(.system(size: 44, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 110, height: 150)
+                    .background(Color.white.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -1546,6 +1711,33 @@ struct NativeCharView: View {
                 Text(khSeriesIssuesText(m))
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.65))
+                if fact == nil && !store.secondaryLoaded {
+                    // Item H #3: the character facts (powers,
+                    // Created By, bio) ride the R9 dataset in
+                    // the second load group — while it is
+                    // still in flight, say so here instead of
+                    // the sections silently not existing (the
+                    // build-86 device report read exactly
+                    // like "not ported").
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .tint(.white)
+                            .controlSize(.small)
+                        Text("Loading character details…")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                } else if fact == nil && store.secondaryLoaded && store.r9CharFacts.isEmpty {
+                    // The R9 dataset itself failed (not just
+                    // "this character has no entry"): offer
+                    // the retry rather than a permanently
+                    // thinner page.
+                    Button("Character details failed to load — Retry") {
+                        store.retry()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
+                }
             }
             Spacer()
         }
@@ -2621,6 +2813,40 @@ struct NativeTopicView: View {
                         }
                         Text("\(m.count) series in your library")
                             .font(.subheadline).foregroundStyle(.white.opacity(0.65))
+                        // Item H #11: the web's topic sheet
+                        // (exploreSheet) carries the standard
+                        // CTA + My List row for the lead
+                        // series; the native fallback branch
+                        // had neither — just the list.
+                        if let lead = m.sorted(by: { khNatCmp($0.n, $1.n) }).first {
+                            HStack(spacing: 10) {
+                                Button {
+                                    if !router.presentNativeSeries(lead.d) {
+                                        router.openFromNativeExplore(["kind": "series", "dir": lead.d]) { _ in }
+                                    }
+                                } label: {
+                                    Text("Start Reading")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.white)
+                                .foregroundStyle(.black)
+                                Button {
+                                    store.toggleSaved(dir: lead.d)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        KHFAIcon(def: store.savedDirs.contains(lead.d)
+                                                 ? KHFA.check : KHFA.plus, height: 13)
+                                        Text(store.savedDirs.contains(lead.d)
+                                             ? "In My List" : "My List")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.white)
+                            }
+                        }
                         ForEach(m.sorted { khNatCmp($0.n, $1.n) }, id: \.d) { lite in
                                 Button {
                                     if !router.presentNativeSeries(lite.d) {
@@ -2776,6 +3002,34 @@ private struct ExploreCreatorsView: View {
     }
 
     var body: some View {
+        // Item H #3: the role sections are built from the
+        // issues index (iss) — when it failed, every role
+        // collapsed and the tab looked empty with no signal.
+        // Loading and error states, like the Characters tab.
+        if store.iss == nil && !store.secondaryLoaded {
+            VStack(spacing: 12) {
+                ProgressView().tint(.white)
+                Text("Loading creators…")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if store.iss == nil && store.secondaryLoaded {
+            VStack(spacing: 14) {
+                Text("Creators couldn't load.")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text("The creator roles come from the issues index, which the server didn't deliver.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
+                Button("Retry") { store.retry() }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
@@ -2839,6 +3093,7 @@ private struct ExploreCreatorsView: View {
                 }
                 .padding(.vertical, 8)
             }
+        }
         }
     }
 }
@@ -3505,17 +3760,22 @@ private struct ExploreYearsView: View {
             }
             .padding(.vertical, 8)
         }
-        .task {
-            if leads.isEmpty {
-                let engine = KHSearchEngine(store: store)
-                var l: [String: String] = [:]
-                for event in store.events {
-                    if let first = event.o.compactMap({ engine.evPartPath($0) }).first {
-                        l[event.id] = first
-                    }
+        .task(id: "\(store.events.count)|\(store.iixRaw != nil)|\(store.series.count)") {
+            // Item H #4: was a one-shot .task — opened before
+            // the events dataset landed, the leads stayed
+            // empty for the life of the view. Re-resolve when
+            // the inputs land (and only fill ids not already
+            // resolved, so a warm pass is cheap).
+            let engine = KHSearchEngine(store: store)
+            var l = leads
+            var changed = false
+            for event in store.events where l[event.id] == nil {
+                if let first = event.o.compactMap({ engine.evPartPath($0) }).first {
+                    l[event.id] = first
+                    changed = true
                 }
-                leads = l
             }
+            if changed { leads = l }
         }
         .onAppear {
             if gsYear > 0 {
@@ -3610,10 +3870,16 @@ struct NativeEventView: View {
             .padding(.bottom, 32)
         }
         .background(khBG)
-        .navigationTitle(event?.n ?? "Event")
+        .navigationTitle(event.map { khEvName($0) } ?? "Event")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if resolved == nil, let event {
+        .task(id: "\(id)|\(store.events.count)|\(store.iixRaw != nil)|\(store.series.count)") {
+            // Item H #4: this was a one-shot .task — if the
+            // events/iix datasets hadn't landed when the page
+            // opened, `resolved` stayed nil and the page spun
+            // forever. Re-resolve whenever the inputs land;
+            // resolution is cheap once the engine's caches
+            // are warm.
+            if let event {
                 let engine = KHSearchEngine(store: store)
                 resolved = event.o.map { engine.evPartPath($0) }
             }
@@ -4064,6 +4330,18 @@ struct NativeCreatorView: View {
             issues: iss.map { (path: khFullPath($0.key), w: $0.value.w, a: $0.value.a, c: $0.value.cover) },
             name: name)
     }
+    /// Item H #3/#11: the web falls back to the creator's
+    /// PITCH dirs when the credits index has nothing (or
+    /// hasn't landed) — native showed an empty Series
+    /// section. The header sub and the section both read
+    /// this.
+    private var displayDirs: [String] {
+        if !creditedDirs.isEmpty { return creditedDirs }
+        var seen = Set<String>()
+        return pitches.map { $0.dir }.filter {
+            store.byDir[$0] != nil && seen.insert($0).inserted
+        }
+    }
     private var pitches: [KHPitch] {
         store.pitchesFull.filter { khCreditMatch($0.cr, name: name) }
     }
@@ -4112,9 +4390,9 @@ struct NativeCreatorView: View {
     var body: some View {
         List {
             headerSection
-            if !creditedDirs.isEmpty {
+            if !displayDirs.isEmpty {
                 Section {
-                    ForEach(creditedDirs, id: \.self) { dir in
+                    ForEach(displayDirs, id: \.self) { dir in
                         if let s = store.byDir[dir] {
                             Button {
                                 if !router.presentNativeSeries(dir) {
@@ -4224,6 +4502,22 @@ struct NativeCreatorView: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
+                }
+                // Item H #11: the web's creator sub —
+                // "N Series in Your Library" — was missing.
+                if !displayDirs.isEmpty {
+                    Text("\(displayDirs.count) \(displayDirs.count == 1 ? "Series" : "Series") in Your Library")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                } else if store.iss == nil && !store.secondaryLoaded {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .tint(.white)
+                            .controlSize(.small)
+                        Text("Loading series…")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
                 }
                 if let note {
                     if !note.h.isEmpty {
@@ -4411,6 +4705,24 @@ struct NativeCreatorView: View {
     private var coversSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 10) {
+                // Item H #11: the web's explicit "View
+                // Gallery" button — the gallery used to be
+                // reachable only by tapping a cover, which
+                // nothing on the page advertises.
+                Button {
+                    gallery = KHCXGalleryRequest(
+                        entries: creditedCoverPaths.map {
+                            KHCXGalleryEntry(path: $0, img: "", variant: false)
+                        },
+                        index: 0)
+                } label: {
+                    Text("View Gallery")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
                     ForEach(Array(creditedCoverPaths.prefix(covShown).enumerated()),
                             id: \.offset) { i, path in

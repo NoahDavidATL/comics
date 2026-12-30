@@ -287,6 +287,16 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
     }
 
+    /// The Smart engine's view of the pool (offline.js
+    /// smartRoom): free concurrent slots and the paths with a
+    /// live job. Item H #6.
+    func smartSnapshot(_ done: @escaping (_ room: Int, _ active: Set<String>) -> Void) {
+        state.async {
+            done(max(0, Self.maxConcurrent - self.running.count - self.waiting.count),
+                 self.running.union(self.waiting))
+        }
+    }
+
     /// The finished-path set from GET /api/reads (books map:
     /// path -> [page, pages, finished]) — the same read state the
     /// web's eviction pass consults.
@@ -392,6 +402,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         if var job = store.jobs().first(where: { $0.path == path }) {
             job.failedAt = Date().timeIntervalSince1970 * 1000
             store.saveJob(job)
+            // The web's smartFailed: a failed SMART download
+            // is not retried by the engine this session.
+            if job.smart { SmartDownloadEngine.shared.noteFailed(path) }
         }
         try? FileManager.default.removeItem(at: store.partURL(path))
         emit(["type": "failed", "path": path, "error": message])
@@ -527,8 +540,11 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         finish(path: job.path)
         // The web runs its eviction pass whenever the smart engine
         // settles after a download; the native pipeline does the
-        // same after each completion.
+        // same after each completion — and then the engine
+        // refills the freed slot (Item H #6: runSmart's fill
+        // half, previously missing natively).
         enforceSmartCap()
+        SmartDownloadEngine.shared.run(store: NativeSearchStore.shared)
     }
 
     private func finishCancelled(_ path: String) {

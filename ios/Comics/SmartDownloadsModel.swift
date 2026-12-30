@@ -93,3 +93,129 @@ func khSmartEvictions(entries: [KHSmartEntry], finished: Set<String>,
     }
     return remove
 }
+
+// MARK: - Smart selection (Item H #6: the web runSmart fill half)
+
+/// One series' ordered book paths (loadBooks' output).
+struct KHSmartContext {
+    var reads: [String: KHReadState]
+    var activeDirs: [String]
+    var activePaths: [String]
+    var booksByDir: [String: [String]]
+    /// The current reading-order record (kh.ro), if any.
+    var order: KHReadingOrderRecord?
+    /// Paths already on device (manifest entries).
+    var saved: Set<String>
+    /// Paths with a live download job (waiting or running).
+    var active: Set<String>
+    /// Paths whose smart download failed this session.
+    var failed: Set<String>
+    /// User-excluded paths (the manager's smartSkip set is
+    /// consulted by the caller into this set).
+    var skipped: Set<String>
+    /// Manual (non-smart) downloads on device or in flight —
+    /// they anchor their series like a read does.
+    var manual: Set<String>
+}
+
+/// The web's orderWants + tryDir selection, returning the
+/// book paths to enqueue, in enqueue order, capped at `room`.
+func khSmartSelectWants(ctx: KHSmartContext, prefs: KHSmartPrefs, room: Int) -> [String] {
+    guard prefs.enabled, room > 0 else { return [] }
+    var wants: [String] = []
+    func isDoneRead(_ p: String) -> Bool { ctx.reads[p]?.done == true }
+    func isInProgressRead(_ p: String) -> Bool {
+        ctx.reads[p] != nil && !isDoneRead(p)
+    }
+    func notSaved(_ p: String) -> Bool {
+        !ctx.saved.contains(p) && !ctx.active.contains(p)
+            && !ctx.failed.contains(p) && !ctx.skipped.contains(p)
+    }
+    func addWant(_ p: String) {
+        if wants.count >= room { return }
+        if !wants.contains(p) { wants.append(p) }
+    }
+    func dirOf(_ p: String) -> String {
+        (p as NSString).deletingLastPathComponent
+    }
+    // Next keepNext unread issues after `from` in an order
+    // (orderWants): the in-progress anchor itself first, then
+    // the following not-finished paths — every not-finished
+    // path COUNTS toward keepNext, saved ones just don't push.
+    func orderWants(order: KHReadingOrderRecord, from: String) {
+        guard let idx = order.paths.firstIndex(of: from) else { return }
+        if isInProgressRead(from) && notSaved(from) { addWant(from) }
+        var picked = 0
+        var j = idx + 1
+        while j < order.paths.count && picked < prefs.keepNext {
+            let p = order.paths[j]
+            j += 1
+            if isDoneRead(p) { continue }
+            picked += 1
+            if notSaved(p) { addWant(p) }
+        }
+    }
+
+    var anchorDirs = Set(ctx.activePaths.map(dirOf))
+    var orderDirs = Set<String>()
+
+    // Anchors carrying an order context come first, most
+    // recent first (tryAnchor).
+    if let order = ctx.order {
+        for ap in ctx.activePaths {
+            if wants.count >= room { break }
+            if order.paths.contains(ap) {
+                orderDirs.insert(dirOf(ap))
+                orderWants(order: order, from: ap)
+            }
+        }
+    }
+
+    // Then series by series (tryDir).
+    for dir in ctx.activeDirs {
+        if wants.count >= room { break }
+        guard let books = ctx.booksByDir[dir], !books.isEmpty else { continue }
+        // Anchor: scan from the END for the last book with a
+        // read record or a manual download.
+        var start = 0
+        var anchor = ""
+        var current: String? = nil
+        var i = books.count - 1
+        while i >= 0 {
+            let bp = books[i]
+            let br = ctx.reads[bp]
+            let manDl = ctx.manual.contains(bp)
+            if br != nil && br?.done != true {
+                start = i + 1; anchor = bp
+                if notSaved(bp) { current = bp }
+                break
+            }
+            if br?.done == true { start = i + 1; anchor = bp; break }
+            if manDl { start = i + 1; anchor = bp; break }
+            i -= 1
+        }
+        // A finished/in-progress anchor read inside an order
+        // follows the order instead of the series.
+        if !anchor.isEmpty, let order = ctx.order,
+           order.paths.contains(anchor), !orderDirs.contains(dir) {
+            orderDirs.insert(dir)
+            orderWants(order: order, from: anchor)
+            continue
+        }
+        // This series is where an order anchor lives: don't
+        // also jump ahead in the series itself.
+        if orderDirs.contains(dir) && anchorDirs.contains(dir) { continue }
+        if let current { addWant(current) }
+        var picked = 0
+        var j = start
+        while j < books.count && picked < prefs.keepNext && wants.count < room {
+            let b = books[j]
+            j += 1
+            if isDoneRead(b) { continue }
+            picked += 1
+            if notSaved(b) { addWant(b) }
+        }
+    }
+    return wants
+}
+

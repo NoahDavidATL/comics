@@ -17,6 +17,11 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(khAZKey("1602"), "#")
         XCTAssertEqual(khAZKey("  X-Men"), "X")
         XCTAssertEqual(khAZKey(""), "#")
+        // Item H #17: the web's azKey files a leading "The "
+        // under the next word.
+        XCTAssertEqual(khAZKey("The Avengers (2012)"), "A")
+        XCTAssertEqual(khAZKey("the walking dead"), "W")
+        XCTAssertEqual(khAZKey("Theatre"), "T")
     }
 
     func testAZSectionsSortAndHashLast() {
@@ -49,7 +54,7 @@ final class LibraryModelTests: XCTestCase {
         let future = khFollowStatus(owned: false, fri: "2027-01-06", today: today)
         XCTAssertTrue(future.contains("In 7 days"), future)
         let tomorrow = khFollowStatus(owned: false, fri: "2026-12-31", today: today)
-        XCTAssertTrue(tomorrow.contains("Tomorrow"), tomorrow)
+        XCTAssertTrue(tomorrow.contains("In 1 day"), tomorrow)
         let due = khFollowStatus(owned: false, fri: "2026-12-25", today: today)
         XCTAssertTrue(due.hasPrefix("Due "), due)
         XCTAssertEqual(khFollowStatus(owned: false, fri: "junk", today: today), "")

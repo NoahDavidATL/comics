@@ -517,6 +517,11 @@ func khEvDecade(_ y: Int) -> String {
         : y >= 1990 ? "1990s" : "Before 1990"
 }
 
+/// evName: the display title — the short name when the
+/// event carries one (web evName = sn || n; 161 of 281 r10
+/// events have a distinct sn).
+func khEvName(_ ev: KHEvent) -> String { ev.sn ?? ev.n }
+
 /// evfSortKey: strip a leading article, lowercase.
 func khEvfSortKey(_ s: String) -> String {
     var t = s.lowercased()

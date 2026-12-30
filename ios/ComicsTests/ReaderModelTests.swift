@@ -137,3 +137,38 @@ extension ReaderModelTests {
         XCTAssertNil(khReadingOrder())
     }
 }
+
+// MARK: - Item H #7: panel shape preservation
+
+final class PanelShapeTests: XCTestCase {
+    func testShapeSurvivesParse() {
+        let obj: [String: Any] = ["panels": [[
+            "x": 0.1, "y": 0.2, "w": 0.5, "h": 0.4,
+            "shape": ["v": [[0.1, 0.2, 0.6, 0.2, 0.55, 0.6, 0.1, 0.6]],
+                      "c": [[0.2, 0.3, 0.3, 0.3, 0.3, 0.4, 0.2, 0.4]]]
+        ]]]
+        let steps = khParsePageSteps(obj)
+        XCTAssertEqual(steps?.panels.count, 1)
+        XCTAssertEqual(steps?.panels.first?.shape?.v.count, 1)
+        XCTAssertEqual(steps?.panels.first?.shape?.v.first?.count, 8)
+        XCTAssertEqual(steps?.panels.first?.shape?.c?.count, 1)
+    }
+
+    func testInvalidShapeDroppedRectKept() {
+        // A 4-number "polygon" fails cleanShape's rules; the
+        // rect itself still parses, shapeless.
+        let obj: [String: Any] = ["panels": [[
+            "x": 0.1, "y": 0.2, "w": 0.5, "h": 0.4,
+            "shape": ["v": [[0.1, 0.2, 0.6, 0.6]]]
+        ]]]
+        let steps = khParsePageSteps(obj)
+        XCTAssertEqual(steps?.panels.count, 1)
+        XCTAssertNil(steps?.panels.first?.shape)
+    }
+
+    func testShapelessRectUnchanged() {
+        let obj: [String: Any] = ["panels": [["x": 0, "y": 0, "w": 1, "h": 1]]]
+        let steps = khParsePageSteps(obj)
+        XCTAssertEqual(steps?.panels.first, KHPanelRect.wholePage)
+    }
+}

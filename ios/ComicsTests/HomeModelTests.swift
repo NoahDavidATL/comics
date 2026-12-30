@@ -443,11 +443,30 @@ final class HomeModelTests: XCTestCase {
         let a = series("/d/a", "A (2020)")
         let b = series("/d/b", "B (2021)")
         let c = composer(series: [a, b])
-        let row = c.savedRow(dirs: ["/d/b", "/d/a", "/d/missing"])
+        let row = c.savedRow(savedList: ["/d/b", "/d/a", "/d/missing"], ups: [:])
         XCTAssertEqual(row?.title, "My List")
         XCTAssertEqual(row?.subtitle, "2 on My List")
         XCTAssertEqual(row?.cards.map { $0.seriesDir }, ["/d/b", "/d/a"])
-        XCTAssertNil(c.savedRow(dirs: []))
+        XCTAssertNil(c.savedRow(savedList: [], ups: [:]))
+    }
+
+    func testSavedRowLeadsWithBooksThenSeriesThenUpcoming() {
+        // Item H #9 (the web's savedRow order): bk: books
+        // first, then series dirs, then up: upcoming.
+        let a = series("/d/a", "A (2020)")
+        let c = composer(series: [a])
+        let up = KHDropIssue(id: 7, t: "Future", y: 2027, no: "#1", print: "",
+                             avail: "", img: "https://x/y.jpg", readable: nil,
+                             available: nil, inLibrary: nil, hasPathKey: false,
+                             pathEmpty: true)
+        let row = c.savedRow(
+            savedList: ["/d/a", "up:7", "bk:/d/a/A (2020) #1.pdf"],
+            ups: [7: (issue: up, fri: "2027-01-02")])
+        XCTAssertEqual(row?.cards.count, 3)
+        XCTAssertEqual(row?.cards[0].issuePath, "/d/a/A (2020) #1.pdf")
+        XCTAssertEqual(row?.cards[1].seriesDir, "/d/a")
+        XCTAssertEqual(row?.cards[2].dropId, 7)
+        XCTAssertEqual(row?.subtitle, "3 on My List")
     }
 
     func testThemeRowSeriesKind() {

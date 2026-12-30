@@ -153,3 +153,32 @@ final class SeriesModelTests: XCTestCase {
         XCTAssertEqual(khBookStateText(KHReadState(page: 3, pages: 0, done: false)), "Page 3")
     }
 }
+
+// MARK: - Item H #10: seriesDesc fallback
+
+final class SeriesDescTests: XCTestCase {
+    private func meta(_ b: String?) -> KHIssueMeta {
+        KHIssueMeta(date: nil, w: nil, a: nil, cover: nil, blurb: b)
+    }
+    func testOwnEntryBlurbWins() {
+        let iss = ["Marvel/X (2020)/X (2020) #1.pdf": meta("Own blurb"),
+                   "Marvel/X (2020)/X (2020) #2.pdf": meta("Other")]
+        XCTAssertEqual(khSeriesDesc(iss: iss, dir: "/Documents/Fun & Games/Comics/Marvel/X (2020)",
+                                    firstPath: "/Documents/Fun & Games/Comics/Marvel/X (2020)/X (2020) #1.pdf"),
+                       "Own blurb")
+    }
+    func testFirstIssueUnderDirFallback() {
+        let iss = ["Marvel/Y (2021)/Y (2021) #2.pdf": meta("Second"),
+                   "Marvel/Y (2021)/Y (2021) #10.pdf": meta("Tenth"),
+                   "Marvel/Y (2021)/Y (2021) #1.pdf": meta("First")]
+        // Natural order: #1 beats #10 (numeric-aware).
+        XCTAssertEqual(khSeriesDesc(iss: iss, dir: "/Documents/Fun & Games/Comics/Marvel/Y (2021)",
+                                    firstPath: nil),
+                       "First")
+    }
+    func testEmptyWhenNoBlurbs() {
+        let iss = ["Marvel/Z (2022)/Z (2022) #1.pdf": meta(nil)]
+        XCTAssertEqual(khSeriesDesc(iss: iss, dir: "/Documents/Fun & Games/Comics/Marvel/Z (2022)",
+                                    firstPath: nil), "")
+    }
+}

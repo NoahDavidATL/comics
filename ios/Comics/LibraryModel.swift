@@ -25,12 +25,17 @@ enum KHLibraryFormat: String, CaseIterable {
 /// uppercased; anything else (digits, punctuation) files under
 /// "#", which sorts last — the standard iOS section-index shape.
 func khAZKey(_ name: String) -> String {
-    for ch in name {
-        if ch.isLetter {
-            let up = String(ch).uppercased()
-            return up.count == 1 ? up : String(up.prefix(1))
-        }
-        if !ch.isWhitespace { return "#" }
+    // The web's azKey: a leading "The " files under the
+    // NEXT word (Item H #17 — native filed "The Avengers"
+    // under T), then the first character uppercased, A–Z
+    // or "#" for anything else (digits, punctuation).
+    var t = name.trimmingCharacters(in: .whitespaces)
+    if t.lowercased().hasPrefix("the ") { t = String(t.dropFirst(4)) }
+    guard let first = t.first else { return "#" }
+    let up = String(first).uppercased()
+    if up.count == 1, let v = up.unicodeScalars.first,
+       v.value >= 65, v.value <= 90 {
+        return up
     }
     return "#"
 }
@@ -190,7 +195,9 @@ func khFollowStatus(owned: Bool, fri: String, today: Date) -> String {
     out.dateFormat = "EEE, MMM d"
     out.timeZone = TimeZone(identifier: "America/New_York")
     if days <= 0 { return "Due \(out.string(from: date)) · Waiting for your library to pick it up" }
-    if days == 1 { return "Available \(out.string(from: date)) · Tomorrow" }
+    // The web's inDays(): "In 1 day", never "Tomorrow"
+    // (followedHtml — Item H #17).
+    if days == 1 { return "Available \(out.string(from: date)) · In 1 day" }
     return "Available \(out.string(from: date)) · In \(days) days"
 }
 

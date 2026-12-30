@@ -2416,12 +2416,39 @@ extension KHHomeComposer {
     /// and appends saved upcoming releases — neither exists
     /// in any native or server source (both live only in the
     /// web's localStorage), so the native row is series only.
-    func savedRow(dirs: [String]) -> KHHomeRow? {
-        let list = dirs.compactMap { byDir[$0] }
-        if list.isEmpty { return nil }
+    /// savedRow (web): the row leads with the saved BOOKS
+    /// (bk: entries as book cards), then the saved series,
+    /// then the saved upcoming issues (up: entries resolved
+    /// against the drops feed). Item H #9: native rendered
+    /// series only — the synced bk:/up: entries were in
+    /// savedList all along but never reached this row.
+    /// `ups` maps a drop id to (issue, week Friday).
+    func savedRow(savedList: [String],
+                  ups: [Int: (issue: KHDropIssue, fri: String)]) -> KHHomeRow? {
+        var cards: [KHHomeCard] = []
+        for entry in savedList where entry.hasPrefix("bk:") {
+            cards.append(bookCard(String(entry.dropFirst(3))))
+        }
+        // Series entries are plain dirs (which may themselves
+        // contain a colon — "Tony Stark: Iron Man (2018)"), so
+        // the bk:/up: prefixes are the only discriminator.
+        for entry in savedList where !entry.hasPrefix("bk:") && !entry.hasPrefix("up:") {
+            if let s = byDir[entry] { cards.append(card(s)) }
+        }
+        for entry in savedList where entry.hasPrefix("up:") {
+            guard let id = Int(entry.dropFirst(3)),
+                  let hit = ups[id] else { continue }
+            cards.append(KHHomeCard(
+                seriesDir: "", title: hit.issue.t + " " + hit.issue.no,
+                subtitle: khFmtFri(hit.fri, stripWeekday: true),
+                badge: khFmtFri(hit.fri), coverKey: "", coverVersion: nil,
+                hasLargeCover: false, done: false, imageURL: hit.issue.img,
+                dropId: hit.issue.id))
+        }
+        if cards.isEmpty { return nil }
         return KHHomeRow(title: "My List",
-                         subtitle: "\(list.count) on My List",
-                         cards: list.map { card($0) })
+                         subtitle: "\(cards.count) on My List",
+                         cards: cards)
     }
 
     /// New Series (newSeriesRow): pitches flagged new within

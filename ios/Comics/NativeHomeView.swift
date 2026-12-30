@@ -174,6 +174,74 @@ struct NativeHomeView: View {
 
     // MARK: Content
 
+    /// Item H #9: the web's two Home banners, both MISSING
+    /// natively — the offline banner (offlineBannerHtml)
+    /// and the followed-issue banner (bannerHtml: "<Title>
+    /// #N is out. Read Now." for one, "N followed issues
+    /// are out. Open Library." for several, with a dismiss
+    /// persisted per device like the web's kh:bn).
+    @AppStorage("kh.bn") private var dismissedBannerIds = ""
+    @ViewBuilder private var homeBanners: some View {
+        if !store.isOnline {
+            Text("Offline Mode · Showing Downloaded Comics")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 16)
+        }
+        let dismissed = Set(dismissedBannerIds.split(separator: ",").map(String.init))
+        let out = store.follows.filter {
+            store.followAvail[$0.id] != nil && !dismissed.contains($0.id)
+        }
+        if !out.isEmpty {
+            HStack(spacing: 10) {
+                Button {
+                    if out.count == 1, let path = store.followAvail[out[0].id] {
+                        if !(OfflineComicStore.shared.has(path)
+                             && router.openOfflineFromHome(path)) {
+                            router.openFromNativeHome(["kind": "issue", "path": path]) { _ in }
+                        }
+                    } else {
+                        router.selectTab(.library)
+                    }
+                } label: {
+                    Group {
+                        if out.count == 1 {
+                            Text("\(out[0].t) \(out[0].no) is out. ").bold()
+                            + Text("Read Now.").underline()
+                        } else {
+                            Text("\(out.count) followed issues are out. ").bold()
+                            + Text("Open Library.").underline()
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Button {
+                    var d = dismissed
+                    for f in out { d.insert(f.id) }
+                    dismissedBannerIds = d.sorted().joined(separator: ",")
+                } label: {
+                    KHFAIcon(def: KHFA.xmark, height: 13)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.8))
+                .accessibilityLabel("Dismiss")
+            }
+            .padding(.leading, 12)
+            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 16)
+        }
+    }
+
     private func content(_ snap: KHHomeSnapshot) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 26) {
@@ -183,6 +251,8 @@ struct NativeHomeView: View {
                     .padding(.horizontal, 16)
                     .padding(.trailing, 44)
                     .padding(.top, 8)
+
+                homeBanners
 
                 if let hero = snap.hero {
                     HeroCardView(pitch: hero, snapshot: snap)
@@ -284,6 +354,8 @@ struct NativeHomeView: View {
                     .padding(.horizontal, 16)
                     .padding(.trailing, 44)
                     .padding(.top, 8)
+
+                homeBanners
 
                 if let hero = ed.hero {
                     EditionHeroView(pitch: hero, art: ed.heroArt, logo: ed.heroLogo)
@@ -824,7 +896,29 @@ struct NativeHomeView: View {
             continueItems: KHContinue.items(recent: store.lastItems, last: store.lastSingle),
             rows: rows, newSeries: newAct, downloads: downloads, byDir: byDir,
             eventNames: Set(store.kdEvents.map { $0.name.lowercased() }),
-            savedRow: composer.savedRow(dirs: store.savedDirs),
+            savedRow: composer.savedRow(
+                savedList: store.savedList,
+                ups: {
+                    var map = Dictionary(uniqueKeysWithValues:
+                        (store.dropsLatest + store.dropsSoon).flatMap { w in
+                            w.issues.map { (id: $0.id, hit: (issue: $0, fri: w.fri)) }
+                        }.map { ($0.id, $0.hit) })
+                    // Save-time metadata for entries whose
+                    // week rolled off the feed (kh:upmeta).
+                    for entry in store.savedList where entry.hasPrefix("up:") {
+                        let key = String(entry.dropFirst(3))
+                        if let n = Int(key), map[n] == nil,
+                           let m = store.upMeta(id: key) {
+                            map[n] = (issue: KHDropIssue(
+                                id: n, t: m.t, y: nil, no: m.no, print: "",
+                                avail: "", img: m.img, readable: nil,
+                                available: nil, inLibrary: nil,
+                                hasPathKey: false, pathEmpty: true),
+                                      fri: m.fri)
+                        }
+                    }
+                    return map
+                }()),
             newSeriesRow: newSeriesPinned,
             millerRow: millerRow,
             milestonesRow: milestonesRow,
@@ -994,11 +1088,29 @@ struct HeroCardView: View {
         OfflineComicStore.shared.has(cta.path)
     }
 
+    /// The fan's books: the CTA book centered, flanked by
+    /// its series neighbours (the web's fanImg picks the
+    /// hero book and the books around it in the series).
+    private var fanBookPaths: [String] {
+        guard let books, books.count > 1 else { return [] }
+        if let ci = books.firstIndex(of: cta.path) {
+            var out: [String] = []
+            if ci > 0 { out.append(books[ci - 1]) }
+            out.append(books[ci])
+            if ci + 1 < books.count { out.append(books[ci + 1]) }
+            return out.count > 1 ? out : []
+        }
+        return Array(books.prefix(3))
+    }
+    private var fanCenter: Int {
+        fanBookPaths.firstIndex(of: cta.path) ?? (fanBookPaths.count > 1 ? 1 : 0)
+    }
+
     private var isCustom: Bool { khHeroCustomIds.contains(pitch.id) }
 
     private var artURL: String? {
         if isCustom {
-            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=art"
+            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=art&v=21"
         }
         guard let s = snapshot.byDir[pitch.dir] else { return nil }
         let row = store.byDir[s.d]
@@ -1006,7 +1118,7 @@ struct HeroCardView: View {
     }
 
     private var logoURL: String? {
-        isCustom ? khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo" : nil
+        isCustom ? khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo&v=20" : nil
     }
 
     /// The hero badge: the web's showcasePill (item 20) —
@@ -1032,10 +1144,46 @@ struct HeroCardView: View {
     var body: some View {
         VStack(spacing: 0) {
         ZStack(alignment: .bottomLeading) {
-            KHRemoteImage(urlString: artURL)
-                .frame(maxWidth: .infinity)
-                .frame(height: 470)
-                .clipped()
+            if isCustom {
+                KHRemoteImage(urlString: artURL)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 470)
+                    .clipped()
+            } else {
+                // Item H #12: the web's non-custom hero is
+                // a 3-cover FAN over a blurred wash of the
+                // center cover (fanImg/fillFan) — native
+                // showed one full-bleed cover. Center = the
+                // CTA book; sides = the series' next books.
+                KHRemoteImage(urlString: artURL)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 470)
+                    .clipped()
+                    .blur(radius: 28)
+                    .opacity(0.55)
+                let fanPaths = fanBookPaths
+                if fanPaths.count > 1 {
+                    HStack(spacing: -22) {
+                        ForEach(Array(fanPaths.enumerated()), id: \.offset) { i, p in
+                            KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
+                                .frame(width: i == fanCenter ? 118 : 100,
+                                       height: i == fanCenter ? 177 : 150)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .rotationEffect(.degrees(Double(i - fanCenter) * 9))
+                                .zIndex(i == fanCenter ? 2 : 1)
+                                .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 4)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 30)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                } else {
+                    KHRemoteImage(urlString: artURL)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 470)
+                        .clipped()
+                }
+            }
             LinearGradient(colors: [.clear, .black.opacity(0.88)],
                            startPoint: .center, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 8) {
@@ -1086,12 +1234,6 @@ struct HeroCardView: View {
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(3)
                 }
-                if !pitch.cr.isEmpty {
-                    Text(pitch.cr)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
-                        .lineLimit(2)
-                }
                 HStack(spacing: 10) {
                     Button {
                         router.openFromNativeHome(["kind": "issue", "path": cta.path]) { _ in }
@@ -1116,17 +1258,24 @@ struct HeroCardView: View {
                     // Download = fa-arrow-down (never an
                     // arrow-in-circle), Info = fa-info.
                     if cta.label != "Read Again" {
+                        // Item H #12: the web's hero save
+                        // saves the series DIR (heroHtml's
+                        // data-save is the pitch's dir) — the
+                        // local hero saved the CTA BOOK (bk:)
+                        // while the edition hero saved the
+                        // dir, so the two heroes disagreed
+                        // about what the button meant.
                         Button {
-                            store.toggleSavedBook(path: cta.path)
+                            store.toggleSaved(dir: pitch.dir)
                         } label: {
-                            KHFAIcon(def: store.savedList.contains("bk:" + cta.path)
+                            KHFAIcon(def: store.savedDirs.contains(pitch.dir)
                                      ? KHFA.check : KHFA.plus, height: 15)
                                 .frame(width: 40, height: 40)
                                 .background(Color.white.opacity(0.18), in: Circle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.white)
-                        .accessibilityLabel(store.savedList.contains("bk:" + cta.path)
+                        .accessibilityLabel(store.savedDirs.contains(pitch.dir)
                                             ? "Remove from My List" : "Add to My List")
                     }
                     Button {
@@ -1145,10 +1294,25 @@ struct HeroCardView: View {
                                         : cta.path]?.pg))
                         }
                     } label: {
-                        KHFAIcon(def: (ctaDownloaded || downloadStarted)
-                                 ? KHFA.check : KHFA.arrowDown, height: 16)
-                            .frame(width: 40, height: 40)
-                            .background(Color.white.opacity(0.18), in: Circle())
+                        // Item H #13: a check means DOWNLOADED
+                        // — never "download started". While
+                        // the fetch is in flight the button
+                        // shows a spinner ring instead (the
+                        // web's dlRingBtn carries ring + %;
+                        // the % text is a named remainder).
+                        Group {
+                            if ctaDownloaded {
+                                KHFAIcon(def: KHFA.check, height: 16)
+                            } else if downloadStarted {
+                                ProgressView()
+                                    .tint(.white)
+                                    .controlSize(.small)
+                            } else {
+                                KHFAIcon(def: KHFA.arrowDown, height: 16)
+                            }
+                        }
+                        .frame(width: 40, height: 40)
+                        .background(Color.white.opacity(0.18), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white)
@@ -1164,6 +1328,15 @@ struct HeroCardView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.white)
                     .accessibilityLabel("Info")
+                }
+                // Item H #12: the web's credit line sits
+                // BELOW the buttons row (heroHtml order:
+                // buttons, then the credit), not above it.
+                if !pitch.cr.isEmpty {
+                    Text(pitch.cr)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(2)
                 }
             }
             .padding(16)
@@ -1602,7 +1775,11 @@ struct DropCardView: View {
                         .frame(width: 1, height: 20)
                     Button {
                         if let id = card.dropId {
-                            store.toggleSavedEntry("up:\(id)")
+                            // Record the save-time metadata
+                            // (kh:upmeta) so the entry survives
+                            // its week rolling off the feed.
+                            store.toggleSavedUp(id: id, t: f.t, no: f.no,
+                                                fri: f.fri, img: f.img)
                         }
                     } label: {
                         KHFAIcon(def: KHFA.plusStroke, height: 22)
@@ -1754,14 +1931,14 @@ struct EditionHeroView: View {
     private var artURL: String? {
         if let u = khEditionAbsURL(art) { return u }
         if khHeroCustomIds.contains(pitch.id) {
-            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=art"
+            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=art&v=21"
         }
         return nil
     }
     private var logoURL: String? {
         if let u = khEditionAbsURL(logo) { return u }
         if khHeroCustomIds.contains(pitch.id) {
-            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo"
+            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo&v=20"
         }
         return nil
     }

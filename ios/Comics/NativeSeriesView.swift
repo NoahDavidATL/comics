@@ -60,6 +60,7 @@ struct NativeSeriesView: View {
     @State private var loadToken = 0
     @State private var flowStart: Int? = nil
     @State private var dlStartedFor: String? = nil
+    @State private var confirmMarkAllUnread = false
     /// The shared format filter (kh:fmt), the Hide Read toggle
     /// (kh:hideread) and the per-series order map (kh:bord) —
     /// the same stores the web sheet reads.
@@ -156,6 +157,20 @@ struct NativeSeriesView: View {
                 header
                 actions
                 detailsSection
+                // Item H #10: the format filter CONTROL —
+                // its effect (the shared kh.fmt) was ported
+                // but the only way to change it was the
+                // Library page. The web's series sheet has
+                // the fmtBar right above the book list.
+                HStack {
+                    KHCompactOptionBar(
+                        options: [(value: "all", label: "All"),
+                                  (value: "books", label: "Books"),
+                                  (value: "issues", label: "Issues")],
+                        selection: $fmt)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
                 controlsRow
                 issueList
             }
@@ -164,8 +179,34 @@ struct NativeSeriesView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle(series?.n ?? pitch?.name ?? "Series")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            "Mark all \((books ?? []).count) books in \(series?.n ?? pitch?.name ?? "this series") as unread?",
+            isPresented: $confirmMarkAllUnread,
+            titleVisibility: .visible) {
+            Button("Mark All as Unread", role: .destructive) {
+                Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: false) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .task(id: loadToken) {
             if books == nil {
+                // Item H #15: the web's quickBooks first
+                // paint — when the issues index is already in
+                // memory, the list renders INSTANTLY from it
+                // (titles from the paths, covers via the
+                // covers map) and the endpoint answer then
+                // replaces it. Native used to spinner for the
+                // full fetch even with the index in hand.
+                var hadQuick = false
+                if let iss = store.iss,
+                   let quick = khQuickBooks(dir: dir, issKeys: Array(iss.keys),
+                                            lite: lite), !quick.isEmpty {
+                    books = quick.map { path in
+                        KHBookRow(path: path, t: khBookTitle(path),
+                                  k: "", v: nil)
+                    }
+                    hadQuick = true
+                }
                 // Retry with backoff before the error state: a
                 // transient failure must not strand the page
                 // (the Dec 29 hero-retry pattern). loadBooks
@@ -181,8 +222,15 @@ struct NativeSeriesView: View {
                     loaded = await store.loadBooks(dir: dir)
                     if loaded != nil { break }
                 }
-                books = loaded ?? []
-                loadFailed = loaded == nil || (loaded!.isEmpty && (series?.c ?? 0) > 0)
+                if let loaded {
+                    if !loaded.isEmpty { books = loaded }
+                    loadFailed = loaded.isEmpty && !hadQuick && (series?.c ?? 0) > 0
+                } else {
+                    // Fetch failed: quick books (if any) are
+                    // the page; without them it's the error.
+                    loadFailed = !hadQuick
+                    if books == nil { books = [] }
+                }
             }
         }
         .fullScreenCover(item: Binding(
@@ -275,6 +323,17 @@ struct NativeSeriesView: View {
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                 }
+            } else if let iss = store.iss {
+                // Item H #10: the pitch-less fallback
+                // description (the web's seriesDesc) — an
+                // issue blurb from this series. Pitch-less
+                // series showed no description at all.
+                let desc = khSeriesDesc(iss: iss, dir: dir, firstPath: series?.f)
+                if !desc.isEmpty {
+                    Text(desc)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -339,11 +398,24 @@ struct NativeSeriesView: View {
                     } label: {
                         // Items 12 + 18: the web's download glyph
                         // is fa-arrow-down — a plain down arrow,
-                        // no circle around it (check when done).
-                        KHFAIcon(def: (OfflineComicStore.shared.has(curPath) || dlStartedFor == curPath)
-                                 ? KHFA.check : KHFA.arrowDown, height: 20)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                        // no circle around it. Item H #13: the
+                        // check means DOWNLOADED — it used to
+                        // appear the moment the download STARTED
+                        // (dlStartedFor), claiming a state that
+                        // hadn't happened; in flight shows a
+                        // spinner instead.
+                        Group {
+                            if OfflineComicStore.shared.has(curPath) {
+                                KHFAIcon(def: KHFA.check, height: 20)
+                            } else if dlStartedFor == curPath {
+                                ProgressView()
+                                    .tint(.white)
+                            } else {
+                                KHFAIcon(def: KHFA.arrowDown, height: 20)
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white.opacity(0.9))
@@ -373,7 +445,10 @@ struct NativeSeriesView: View {
                         Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: true) }
                     } label: { Label("Mark All as Read", systemImage: "checkmark.circle") }
                     Button(role: .destructive) {
-                        Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: false) }
+                        // Item H #15: the web confirms before
+                        // Mark All Unread (it wipes the series'
+                        // progress); native fired immediately.
+                        confirmMarkAllUnread = true
                     } label: { Label("Mark All as Unread", systemImage: "arrow.uturn.backward.circle") }
                 } label: {
                     KHFAIcon(def: KHFA.ellipsisVertical, height: 20)
@@ -652,8 +727,6 @@ struct NativeIssueView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var flowBooks: [KHBookRow]? = nil
-    @State private var showFlow = false
 
     private var meta: KHIssueMeta? { store.issMeta(forPath: book.path) }
     @State private var bookInfo: (pages: Int, size: Int64)? = nil
@@ -682,12 +755,12 @@ struct NativeIssueView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            Task {
-                                if flowBooks == nil {
-                                    flowBooks = await store.loadBooks(dir: dir) ?? [book]
-                                }
-                                showFlow = true
-                            }
+                            // Item H #15: the web's issue
+                            // cover tap opens the READER
+                            // (renderHeaderForIssue) — native
+                            // opened Cover Flow. The flow stays
+                            // on the series page's own button.
+                            khOpenIssue(book.path, router: router) { dismiss() }
                         }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(book.t)
@@ -722,7 +795,13 @@ struct NativeIssueView: View {
                 Button {
                     khOpenIssue(book.path, router: router) { dismiss() }
                 } label: {
-                    Text(state?.done == true ? "Read Again" : (state != nil ? "Continue Reading" : "Read"))
+                    // Item H #15: the web's labels — "Read
+                    // Issue" when unstarted, "Continue Reading"
+                    // only once past page 1, "Read Again" when
+                    // finished. Native said "Read" and showed
+                    // Continue for any started state.
+                    Text(state?.done == true ? "Read Again"
+                         : (state?.page ?? 0) > 1 ? "Continue Reading" : "Read Issue")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
@@ -750,20 +829,6 @@ struct NativeIssueView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle(khIssueLabel(title: book.t, seriesName: seriesName))
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(isPresented: $showFlow) {
-            let list = flowBooks ?? [book]
-            KHCoverFlowView(
-                items: khSeriesCoverFlow(list).map {
-                    KHCoverFlowItem(path: $0.path, title: $0.title)
-                },
-                startIndex: list.firstIndex { $0.path == book.path } ?? 0
-            ) { item in
-                showFlow = false
-                if item.path != book.path {
-                    khOpenIssue(item.path, router: router) { dismiss() }
-                }
-            }
-        }
     }
 
     private var credits: some View {

@@ -1,5 +1,6 @@
 import Compression
 import Foundation
+import Network
 import UIKit
 import WebKit
 
@@ -247,12 +248,24 @@ final class NativeSearchStore: ObservableObject {
         return URLSession(configuration: cfg)
     }()
 
+    /// Connectivity for the web's offline banner (Item H
+    /// #9): the web shows offlineBannerHtml from
+    /// navigator.onLine; native had no connectivity signal
+    /// at all, so neither Home nor Downloads could show it.
+    @Published var isOnline = true
+    private let pathMonitor = NWPathMonitor()
+
     private init() {
         recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
         savedDirs = khSavedDirs(savedList)
         // Item 40: last launch's asset version, so the cache
         // replay can build the same /v/<ver>/ URLs at once.
         assetVersion = UserDefaults.standard.string(forKey: "kh.assetVersion")
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in self?.isOnline = online }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "kh.pathmonitor"))
     }
 
     // MARK: Recents (native-only; web recents in localStorage do not
@@ -434,6 +447,11 @@ final class NativeSearchStore: ObservableObject {
         if !fromCache {
             await recoverDatasets()
         }
+        // Item H #6: the Smart Downloads engine's launch
+        // trigger (the web schedules runSmart once the app
+        // has its data). Guarded internally on prefs, online
+        // state, and read/series data being present.
+        SmartDownloadEngine.shared.run(store: self)
     }
 
     /// Item F root-cause fix (Dec 30): every dataset loader is
@@ -1234,13 +1252,61 @@ final class NativeSearchStore: ObservableObject {
     /// Toggle one book entry ("bk:<path>") — the Cover Flow's
     /// My List button, the web gallery's toggle.
     func toggleSavedBook(path: String) {
+        let adding = !savedList.contains("bk:" + path)
         setSavedList(khToggleSavedEntry(savedList, entry: "bk:" + path).list)
+        // The web records the cover at save time
+        // (kh:savedCovers) so it survives a covers-map
+        // failure later.
+        if adding { rememberSavedCover(path: path) }
     }
 
     /// Toggle any raw saved entry (a series dir, "bk:<path>",
     /// or "up:<id>") — the My List tab's remove buttons.
     func toggleSavedEntry(_ entry: String) {
         setSavedList(khToggleSavedEntry(savedList, entry: entry).list)
+    }
+
+    // MARK: Saved-upcoming metadata (the web's kh:upmeta)
+    //
+    // Item H #17: the web stores an upcoming issue's
+    // metadata AT SAVE TIME (toggleUpSave → kh:upmeta), so a
+    // saved upcoming entry survives its week rolling off the
+    // drops feed. Native resolved up: entries only against
+    // the CURRENT drops weeks — entries silently vanished
+    // when their week rolled off. The native store is
+    // per-device UserDefaults (the web's is per-device
+    // localStorage — same scope).
+
+    private static let upMetaKey = "kh.upmetaNative"
+
+    private func upMetaStore() -> [String: [String: String]] {
+        guard let data = UserDefaults.standard.data(forKey: Self.upMetaKey),
+              let obj = try? JSONSerialization.jsonObject(with: data)
+                as? [String: [String: String]] else { return [:] }
+        return obj
+    }
+
+    func upMeta(id: String) -> (t: String, no: String, fri: String, img: String)? {
+        guard let m = upMetaStore()[id] else { return nil }
+        return (t: m["t"] ?? "", no: m["no"] ?? "",
+                fri: m["fri"] ?? "", img: m["img"] ?? "")
+    }
+
+    /// Toggle an up:<id> entry, recording its metadata when
+    /// it is being added (and dropping the record on remove).
+    func toggleSavedUp(id: Int, t: String, no: String, fri: String, img: String) {
+        let key = String(id)
+        let adding = !savedList.contains("up:" + key)
+        var store = upMetaStore()
+        if adding {
+            store[key] = ["t": t, "no": no, "fri": fri, "img": img]
+        } else {
+            store.removeValue(forKey: key)
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: store) {
+            UserDefaults.standard.set(data, forKey: Self.upMetaKey)
+        }
+        toggleSavedEntry("up:" + key)
     }
 
     // MARK: Online reader data (Phase 3)
@@ -1427,8 +1493,19 @@ final class NativeSearchStore: ObservableObject {
         guard let rec = pendingPanels.removeValue(forKey: path) else { return }
         var pages: [String: Any] = [:]
         for (n, steps) in rec.pages {
-            var p: [String: Any] = ["panels": steps.panels.map {
-                ["x": $0.x, "y": $0.y, "w": $0.w, "h": $0.h]
+            var p: [String: Any] = ["panels": steps.panels.map { rect in
+                // Item H #7: re-emit the panel shape — the
+                // POST writes into the SHARED panel cache, so
+                // dropping it here poisoned the page for
+                // later web reads.
+                var r: [String: Any] = ["x": rect.x, "y": rect.y,
+                                        "w": rect.w, "h": rect.h]
+                if let s = rect.shape {
+                    var sh: [String: Any] = ["v": s.v]
+                    if let c = s.c { sh["c"] = c }
+                    r["shape"] = sh
+                }
+                return r
             }]
             if let f = steps.fallback { p["fallback"] = f }
             if let g = steps.gutter { p["gutter"] = g }
@@ -1691,7 +1768,7 @@ final class NativeSearchStore: ObservableObject {
     /// cover(path) without the big flag: covers[shortHash] only.
     func coverURL(path: String) -> String? {
         let k = khShortHash(path)
-        guard let v = covers[k] else { return nil }
+        guard let v = covers[k] else { return storedCoverURL(path: path) }
         return khSiteOrigin + "/api/cover?k=" + k + "&v=" + v
     }
 
@@ -1701,7 +1778,32 @@ final class NativeSearchStore: ObservableObject {
         if covers[k] != nil || large[k] != nil {
             return cardCoverURL(k: k, v: covers[k])
         }
-        return nil
+        return storedCoverURL(path: path)
+    }
+
+    // MARK: Stored covers (the web's kh:savedCovers)
+    //
+    // Item H #5: when a book is saved to My List, its cover
+    // URL is remembered on device; if the /api/covers map
+    // later fails to load, saved books still show their
+    // covers instead of blank tiles (the web's ndSaveCover /
+    // savedCoverOf pattern, which the Downloads rows also
+    // use via the entry record above).
+
+    private static let savedCoversKey = "kh.savedCoversNative"
+
+    private func storedCoverURL(path: String) -> String? {
+        (UserDefaults.standard.dictionary(forKey: Self.savedCoversKey)
+            as? [String: String])?[path]
+    }
+
+    func rememberSavedCover(path: String) {
+        guard let url = coverCardURL(path: path) ?? coverURL(path: path),
+              storedCoverURL(path: path) != url else { return }
+        var map = (UserDefaults.standard.dictionary(forKey: Self.savedCoversKey)
+            as? [String: String]) ?? [:]
+        map[path] = url
+        UserDefaults.standard.set(map, forKey: Self.savedCoversKey)
     }
 
     /// savedCoverOf(path): the offline file's cover, when downloaded.

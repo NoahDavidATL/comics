@@ -599,3 +599,49 @@ func khFormatBytes(_ bytes: Int64) -> String {
     }
     return "\(max(1, Int((n / 1024).rounded()))) KB"
 }
+
+/// issPunct (web): the punctuation-insensitive key form —
+/// lowercase, "…" → "...", "&" → " and ", then everything
+/// that isn't [a-z0-9#./] removed.
+func khIssPunct(_ k: String) -> String {
+    var s = k.lowercased()
+        .replacingOccurrences(of: "\u{2026}", with: "...")
+        .replacingOccurrences(of: "&", with: " and ")
+    s = s.unicodeScalars.filter { sc in
+        (sc.value >= 97 && sc.value <= 122) || (sc.value >= 48 && sc.value <= 57)
+            || sc == "#" || sc == "." || sc == "/"
+    }.map { String($0) }.joined()
+    return s
+}
+
+/// seriesDesc (web, Item H #10): the fallback description
+/// for a series with NO pitch — the blurb of the series'
+/// own issues.json entry, else the blurb of the naturally
+/// first issue under the series dir (with the
+/// punctuation-insensitive prefix as a second pass). The
+/// native series page showed nothing at all for pitch-less
+/// series; the web always has this text when any issue in
+/// the series carries a blurb.
+func khSeriesDesc(iss: [String: KHIssueMeta], dir: String, firstPath: String?) -> String {
+    func rel(_ p: String) -> String {
+        p.hasPrefix(khComicsRoot) ? String(p.dropFirst(khComicsRoot.count)) : p
+    }
+    if let f = firstPath {
+        if let b = iss[rel(f)]?.blurb ?? iss[f]?.blurb, !b.isEmpty { return b }
+    }
+    let pre = rel(dir) + "/"
+    var best: String? = nil
+    for k in iss.keys where k.hasPrefix(pre) {
+        guard let b = iss[k]?.blurb, !b.isEmpty else { continue }
+        if best == nil || khNatCmp(k, best!) { best = k }
+    }
+    if let best { return iss[best]?.blurb ?? "" }
+    let ppre = khIssPunct(rel(dir)) + "/"
+    var pbest: String? = nil
+    for k in iss.keys where khIssPunct(k).hasPrefix(ppre) {
+        guard let b = iss[k]?.blurb, !b.isEmpty else { continue }
+        if pbest == nil || khNatCmp(k, pbest!) { pbest = k }
+    }
+    if let pbest { return iss[pbest]?.blurb ?? "" }
+    return ""
+}

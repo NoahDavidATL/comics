@@ -349,3 +349,78 @@ final class FAIconPathTests: XCTestCase {
         XCTAssertLessThan(bb.minY, 40)
     }
 }
+
+// MARK: - Item H #6: Smart Downloads selection (runSmart port)
+
+final class SmartSelectTests: XCTestCase {
+    private func prefs(_ keep: Int = 2) -> KHSmartPrefs {
+        KHSmartPrefs(enabled: true, keepNext: keep, autoRemove: true, limitGb: 1.5)
+    }
+    private func ctx(books: [String], reads: [String: KHReadState],
+                     saved: Set<String> = [], order: KHReadingOrderRecord? = nil,
+                     manual: Set<String> = []) -> KHSmartContext {
+        KHSmartContext(reads: reads, activeDirs: ["/S"], activePaths: [],
+                       booksByDir: ["/S": books], order: order,
+                       saved: saved, active: [], failed: [], skipped: [],
+                       manual: manual)
+    }
+
+    func testNextUnreadAfterFinishedAnchor() {
+        // #1 finished, #2/#3/#4 unread: keepNext 2 after the
+        // anchor (#1) → #2 and #3.
+        let books = ["/S/a #1.pdf", "/S/a #2.pdf", "/S/a #3.pdf", "/S/a #4.pdf"]
+        let c = ctx(books: books, reads: [books[0]: KHReadState(page: 20, pages: 20, done: true)])
+        XCTAssertEqual(khSmartSelectWants(ctx: c, prefs: prefs(), room: 3),
+                       [books[1], books[2]])
+    }
+
+    func testInProgressAnchorDownloadsItselfFirst() {
+        // #2 in progress (not saved): it comes first, then
+        // the next 2 unread.
+        let books = ["/S/a #1.pdf", "/S/a #2.pdf", "/S/a #3.pdf", "/S/a #4.pdf", "/S/a #5.pdf"]
+        let c = ctx(books: books, reads: [
+            books[0]: KHReadState(page: 20, pages: 20, done: true),
+            books[1]: KHReadState(page: 5, pages: 20, done: false)])
+        XCTAssertEqual(khSmartSelectWants(ctx: c, prefs: prefs(), room: 3),
+                       [books[1], books[2], books[3]])
+    }
+
+    func testSavedCountsTowardKeepNextButDoesNotPush() {
+        // #2 already saved: it counts toward keepNext (the
+        // web counts every not-finished book), so only #2 is
+        // considered and nothing is enqueued beyond it.
+        let books = ["/S/a #1.pdf", "/S/a #2.pdf", "/S/a #3.pdf"]
+        let c = ctx(books: books,
+                    reads: [books[0]: KHReadState(page: 20, pages: 20, done: true)],
+                    saved: [books[1]])
+        XCTAssertEqual(khSmartSelectWants(ctx: c, prefs: prefs(1), room: 3), [])
+    }
+
+    func testRoomCapsWants() {
+        let books = ["/S/a #1.pdf", "/S/a #2.pdf", "/S/a #3.pdf", "/S/a #4.pdf"]
+        let c = ctx(books: books, reads: [books[0]: KHReadState(page: 20, pages: 20, done: true)])
+        XCTAssertEqual(khSmartSelectWants(ctx: c, prefs: prefs(3), room: 1), [books[1]])
+    }
+
+    func testOrderContextFollowsTheOrder() {
+        // Reading inside an order: the next order paths win
+        // over the series' own next issues.
+        let s = ["/S/a #1.pdf", "/S/a #2.pdf", "/S/a #3.pdf"]
+        let other = "/T/b #1.pdf"
+        let order = KHReadingOrderRecord(name: "Ev", paths: [s[0], other, s[2]])
+        let c = ctx(books: s,
+                    reads: [s[0]: KHReadState(page: 20, pages: 20, done: true)],
+                    order: order)
+        var c2 = c
+        c2.activePaths = [s[0]]
+        XCTAssertEqual(khSmartSelectWants(ctx: c2, prefs: prefs(), room: 3),
+                       [other, s[2]])
+    }
+
+    func testDisabledPrefsSelectNothing() {
+        let books = ["/S/a #1.pdf", "/S/a #2.pdf"]
+        let c = ctx(books: books, reads: [books[0]: KHReadState(page: 20, pages: 20, done: true)])
+        let off = KHSmartPrefs(enabled: false, keepNext: 2, autoRemove: true, limitGb: 1.5)
+        XCTAssertEqual(khSmartSelectWants(ctx: c, prefs: off, room: 3), [])
+    }
+}

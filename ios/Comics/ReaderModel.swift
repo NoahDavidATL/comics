@@ -66,14 +66,33 @@ func khProgressSave(id: String, path: String, title: String,
 
 // MARK: - Guided (panel) mode
 
+/// A panel's shaped outline (the web's shape record):
+/// `v` = the visible polygons, `c` = optional cutouts, each
+/// polygon a flat [x0, y0, x1, y1, …] list in normalized
+/// page coordinates — exactly the wire shape panels.js
+/// emits and src/lib/store.js cleanShape validates.
+struct KHPanelShape: Equatable {
+    var v: [[Double]]
+    var c: [[Double]]? = nil
+}
+
 /// One panel rect in normalized page coordinates (0..1), the
-/// detector's output shape. A rect may carry a `shape` polygon in
-/// the web data; native framing uses the rect only.
+/// detector's output shape. A rect may carry a `shape` (its
+/// non-rectangular outline).
+///
+/// Item H #7: the shape used to be STRIPPED here at parse —
+/// and because the reader POSTs its detected pages to the
+/// SHARED /api/panels cache, natively-detected pages entered
+/// the cache shapeless and degraded later WEB reads of the
+/// same book. The shape now round-trips: parse keeps it, the
+/// POST payload re-emits it. (Native guided framing still
+/// frames the rect; shaped masks remain a named limit.)
 struct KHPanelRect: Equatable {
     var x: Double
     var y: Double
     var w: Double
     var h: Double
+    var shape: KHPanelShape? = nil
 
     static let wholePage = KHPanelRect(x: 0, y: 0, w: 1, h: 1)
 }
@@ -96,12 +115,34 @@ private func rmJDict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
 private func rmJStr(_ v: Any?) -> String? { v as? String }
 private func rmJNum(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
 
+/// cleanShape's validity rules, mirrored: a polygon is a
+/// flat list of 6...80 numbers (even count); v must hold at
+/// least one valid polygon or the shape is dropped whole.
+private func khParsePanelShape(_ raw: Any?) -> KHPanelShape? {
+    let s = rmJDict(raw)
+    if s.isEmpty { return nil }
+    func poly(_ v: Any?) -> [Double]? {
+        let a = rmJArr(v).compactMap { rmJNum($0) }
+        guard a.count >= 6, a.count <= 80, a.count % 2 == 0,
+              rmJArr(v).count == a.count else { return nil }
+        return a
+    }
+    func list(_ v: Any?) -> [[Double]] {
+        Array(rmJArr(v).prefix(24)).compactMap { poly($0) }
+    }
+    let v = list(s["v"])
+    if v.isEmpty { return nil }
+    let c = list(s["c"])
+    return KHPanelShape(v: v, c: c.isEmpty ? nil : c)
+}
+
 func khParsePageSteps(_ obj: [String: Any]) -> KHPageSteps? {
     let panels = rmJArr(obj["panels"]).compactMap { raw -> KHPanelRect? in
         let r = rmJDict(raw)
         guard let x = rmJNum(r["x"]), let y = rmJNum(r["y"]),
               let w = rmJNum(r["w"]), let h = rmJNum(r["h"]) else { return nil }
-        return KHPanelRect(x: x, y: y, w: w, h: h)
+        return KHPanelRect(x: x, y: y, w: w, h: h,
+                           shape: khParsePanelShape(r["shape"]))
     }
     // A steps record always carries at least one panel (the
     // web's writers never store an empty page); anything else
