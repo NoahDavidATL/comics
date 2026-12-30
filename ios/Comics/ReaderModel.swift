@@ -161,3 +161,126 @@ func khResumeIndex(serverPage: Int?, serverFinished: Bool,
     }
     return max(idx, 0)
 }
+
+// MARK: - End of book / Up Next (§6)
+//
+// The web reader's end card (reader.js fetchNextBook /
+// endNext / leaveBook + reading.js orderNext): reaching the
+// end arms the card; a second Next past the 300 ms guard
+// leaves — to the next book when there is one, else back to
+// the library. The next book comes from the Reading Order
+// record when the book was opened from one (the order's next
+// not-finished book, resolved through /api/next?to=), else
+// from /api/next (the next book in the same folder).
+
+struct KHNextBook: Equatable {
+    var nextPath: String? = nil
+    var nextTitle: String? = nil
+    var nextCover: String? = nil
+    var folderName: String = ""
+    var order: Bool = false
+    var orderEnd: Bool = false
+}
+
+/// Parse a GET /api/next payload: { next: {path, title,
+/// cover?} | null, folder, folderName, order? }.
+func khParseNextBook(_ obj: [String: Any]) -> KHNextBook {
+    var out = KHNextBook()
+    if let next = obj["next"] as? [String: Any] {
+        out.nextPath = next["path"] as? String
+        out.nextTitle = next["title"] as? String
+        out.nextCover = next["cover"] as? String
+    }
+    out.folderName = (obj["folderName"] as? String) ?? ""
+    out.order = (obj["order"] as? NSNumber)?.boolValue ?? false
+    return out
+}
+
+struct KHOrderNext: Equatable {
+    var to: String?
+    var end: Bool
+}
+
+/// orderNext(record, path, isDone): the step after `path` in
+/// a Reading Order record's paths. With an isDone test, a
+/// finished `to` is skipped forward to the first unfinished
+/// book after it. nil when the record does not contain path.
+func khOrderNext(paths: [String], path: String,
+                 isDone: ((String) -> Bool)?) -> KHOrderNext? {
+    guard let i = paths.firstIndex(of: path) else { return nil }
+    var to: String? = i + 1 < paths.count ? paths[i + 1] : nil
+    if let isDone, let first = to, isDone(first) {
+        for j in (i + 2)..<paths.count {
+            if paths[j] != path && !isDone(paths[j]) { to = paths[j]; break }
+        }
+    }
+    return KHOrderNext(to: to, end: to == nil)
+}
+
+enum KHEndNextAction: Equatable { case showCard, wait, leave }
+
+/// endNext(): the card hidden → show it; a second Next inside
+/// END_GUARD_MS (300) of arming is the same tap → wait; after
+/// that, leave the book.
+func khEndNextAction(cardVisible: Bool, nowMs: Int, armedMs: Int) -> KHEndNextAction {
+    if !cardVisible { return .showCard }
+    if nowMs - armedMs < 300 { return .wait }
+    return .leave
+}
+
+// MARK: - Duo / spread (§6)
+//
+// facing.js: the Pooh book is the only per-book facing book;
+// every other book pairs pages in landscape when facing is
+// 'spread' (the default unless prefs say otherwise). Guided
+// never pairs on the facing-book path; the web's guided
+// spread steps (spread-panels.js) are NOT ported — native
+// Guided stays single-page (named deviation).
+
+let khFacingBookPath = "/Documents/Fun & Games/Magazines/TIME/TIME Winnie the Pooh.pdf"
+
+func khIsFacingBook(_ path: String) -> Bool { path == khFacingBookPath }
+
+/// duoActive(): facing wanted AND (landscape OR the facing
+/// book outside Guided).
+func khDuoActive(facingSpread: Bool, landscape: Bool,
+                 isFacingBook: Bool, mode: String) -> Bool {
+    if !facingSpread { return false }
+    if landscape { return true }
+    if isFacingBook && mode != "guided" { return true }
+    return false
+}
+
+/// A page is "wide" (shown single even in a spread) when its
+/// aspect exceeds WIDE = 1.15 (facing.js). PDFKit's two-up
+/// does not special-case wide pages — named deviation.
+func khIsWidePage(width: Double, height: Double) -> Bool {
+    width > 0 && height > 0 && width / height > 1.15
+}
+
+/// The saved Reading Order record: the group name and its
+/// book paths in order (full paths, as the web stores them).
+struct KHReadingOrderRecord: Equatable {
+    var name: String
+    var paths: [String]
+}
+
+private let khROKey = "kh.ro"
+
+func khSaveReadingOrder(name: String, paths: [String]) {
+    let obj: [String: Any] = ["g": name, "paths": paths]
+    if let data = try? JSONSerialization.data(withJSONObject: obj) {
+        UserDefaults.standard.set(data, forKey: khROKey)
+    }
+}
+
+func khReadingOrder() -> KHReadingOrderRecord? {
+    guard let data = UserDefaults.standard.data(forKey: khROKey),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let paths = obj["paths"] as? [String] else { return nil }
+    return KHReadingOrderRecord(name: (obj["g"] as? String) ?? "", paths: paths)
+}
+
+func khClearReadingOrder() {
+    UserDefaults.standard.removeObject(forKey: khROKey)
+}

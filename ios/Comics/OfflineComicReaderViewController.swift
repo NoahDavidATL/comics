@@ -52,6 +52,42 @@ final class OfflineComicReaderViewController: UIViewController {
     var onStepProgress: ((_ pageIndex: Int, _ pageCount: Int, _ panel: Int,
                           _ rect: KHPanelRect?, _ mode: String, _ finished: Bool) -> Void)?
 
+    /// End-of-book hand-off: the presenter replaces this
+    /// reader with the Up Next book (leaveBook's navigation).
+    var onOpenNextBook: ((_ path: String) -> Void)?
+
+    // MARK: Reader §6 surfaces (strip, slider, end card, duo)
+    //
+    // The web reader's bottom bar carries a page slider with a
+    // scrub preview and a thumbnail strip that opens with the
+    // bars; its end card arms on the last page and a second
+    // Next leaves to Up Next; Duo pairs pages in landscape.
+    private let stripScroll = UIScrollView()
+    private let stripContent = UIView()
+    private var stripCells: [Int: UIView] = [:]
+    private var stripThumbs: [Int: UIImage] = [:]
+    private var stripBuiltFor = -1
+    private let pageSlider = UISlider()
+    private let scrubView = UIView()
+    private let scrubImage = UIImageView()
+    private let scrubLabel = UILabel()
+    private var scrubbing = false
+    private let spreadButton = UIButton(type: .system)
+    private var duoWanted: Bool {
+        get { UserDefaults.standard.object(forKey: "kh.readerDuo") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "kh.readerDuo") }
+    }
+    private var lastAtEnd = false
+    private let endCard = UIView()
+    private let endCover = UIImageView()
+    private let endTitle = UILabel()
+    private let endNextButton = UIButton(type: .system)
+    private var endVisible = false
+    private var endArmedMs = 0
+    private var endDismissed = false
+    private var nextResolved: KHNextBook? = nil
+    private var nextFetched = false
+
     private var pdfDocument: PDFDocument?
     private var mode: String = "page"
     private var fill = false
@@ -151,6 +187,7 @@ final class OfflineComicReaderViewController: UIViewController {
         super.viewDidAppear(animated)
         previousIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
+        becomeFirstResponder()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -242,7 +279,46 @@ final class OfflineComicReaderViewController: UIViewController {
         bottomBar.addSubview(nextButton)
         bottomBar.addSubview(modeButton)
         bottomBar.addSubview(fillButton)
+
+        // Thumbnail strip (opens with the bars, like the web's
+        // openStrip) + the page slider with its scrub preview.
+        stripScroll.translatesAutoresizingMaskIntoConstraints = false
+        stripScroll.showsHorizontalScrollIndicator = false
+        stripScroll.alwaysBounceHorizontal = true
+        bottomBar.addSubview(stripScroll)
+        stripContent.translatesAutoresizingMaskIntoConstraints = false
+        stripScroll.addSubview(stripContent)
+
+        pageSlider.translatesAutoresizingMaskIntoConstraints = false
+        pageSlider.minimumTrackTintColor = .white
+        pageSlider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.25)
+        pageSlider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
+        pageSlider.addTarget(self, action: #selector(sliderEnded), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        bottomBar.addSubview(pageSlider)
+
+        spreadButton.translatesAutoresizingMaskIntoConstraints = false
+        spreadButton.setImage(UIImage(systemName: "rectangle.split.2x1"), for: .normal)
+        spreadButton.tintColor = .white
+        spreadButton.accessibilityLabel = "Two-Page Spread"
+        spreadButton.addTarget(self, action: #selector(spreadTapped), for: .touchUpInside)
+        bottomBar.addSubview(spreadButton)
         updateModeButtons()
+
+        scrubView.translatesAutoresizingMaskIntoConstraints = false
+        scrubView.backgroundColor = UIColor(red: 23/255, green: 23/255, blue: 31/255, alpha: 0.97)
+        scrubView.layer.cornerRadius = 8
+        scrubView.isHidden = true
+        view.addSubview(scrubView)
+        scrubImage.translatesAutoresizingMaskIntoConstraints = false
+        scrubImage.contentMode = .scaleAspectFit
+        scrubView.addSubview(scrubImage)
+        scrubLabel.translatesAutoresizingMaskIntoConstraints = false
+        scrubLabel.textColor = .white
+        scrubLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        scrubLabel.textAlignment = .center
+        scrubView.addSubview(scrubLabel)
+
+        buildEndCard(barColor: barColor)
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.textColor = UIColor.white.withAlphaComponent(0.75)
@@ -275,19 +351,48 @@ final class OfflineComicReaderViewController: UIViewController {
             bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            bottomBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -54),
+            bottomBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -160),
+
+            stripScroll.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 2),
+            stripScroll.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
+            stripScroll.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
+            stripScroll.heightAnchor.constraint(equalToConstant: 70),
+            stripContent.topAnchor.constraint(equalTo: stripScroll.topAnchor),
+            stripContent.bottomAnchor.constraint(equalTo: stripScroll.bottomAnchor),
+            stripContent.leadingAnchor.constraint(equalTo: stripScroll.leadingAnchor),
+            stripContent.trailingAnchor.constraint(equalTo: stripScroll.trailingAnchor),
+            stripContent.heightAnchor.constraint(equalTo: stripScroll.heightAnchor),
+
+            pageSlider.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 16),
+            pageSlider.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16),
+            pageSlider.topAnchor.constraint(equalTo: stripScroll.bottomAnchor, constant: 4),
+            pageSlider.heightAnchor.constraint(equalToConstant: 28),
+
+            scrubView.widthAnchor.constraint(equalToConstant: 96),
+            scrubView.heightAnchor.constraint(equalToConstant: 150),
+            scrubImage.topAnchor.constraint(equalTo: scrubView.topAnchor, constant: 6),
+            scrubImage.centerXAnchor.constraint(equalTo: scrubView.centerXAnchor),
+            scrubImage.widthAnchor.constraint(equalToConstant: 84),
+            scrubImage.heightAnchor.constraint(equalToConstant: 118),
+            scrubLabel.topAnchor.constraint(equalTo: scrubImage.bottomAnchor, constant: 4),
+            scrubLabel.leadingAnchor.constraint(equalTo: scrubView.leadingAnchor),
+            scrubLabel.trailingAnchor.constraint(equalTo: scrubView.trailingAnchor),
 
             modeButton.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 10),
             modeButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
             modeButton.widthAnchor.constraint(equalToConstant: 84),
 
             prevButton.leadingAnchor.constraint(equalTo: modeButton.trailingAnchor, constant: 2),
-            prevButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 8),
+            prevButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 110),
             prevButton.widthAnchor.constraint(equalToConstant: 40),
             prevButton.heightAnchor.constraint(equalToConstant: 38),
 
-            nextButton.trailingAnchor.constraint(equalTo: fillButton.leadingAnchor, constant: -2),
-            nextButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 8),
+            nextButton.trailingAnchor.constraint(equalTo: spreadButton.leadingAnchor, constant: -2),
+            nextButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 110),
+            spreadButton.trailingAnchor.constraint(equalTo: fillButton.leadingAnchor, constant: -2),
+            spreadButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
+            spreadButton.widthAnchor.constraint(equalToConstant: 36),
+            spreadButton.heightAnchor.constraint(equalToConstant: 38),
             nextButton.widthAnchor.constraint(equalToConstant: 40),
             nextButton.heightAnchor.constraint(equalToConstant: 38),
 
@@ -328,24 +433,79 @@ final class OfflineComicReaderViewController: UIViewController {
                 self?.updatePageIndicator()
             }
         }
+        buildStrip()
         updatePageIndicator()
+        // The web reader resolves Up Next at open (loadNextBook).
+        let path = entry.path
+        Task { [weak self] in
+            let nb = await NativeSearchStore.shared.fetchNextBookResolved(path: path)
+            await MainActor.run {
+                guard let self else { return }
+                self.nextResolved = nb
+                self.nextFetched = true
+                if self.endVisible { self.fillEndCard() }
+            }
+        }
     }
 
     /// Paged + fit for Full Page; a plain single-page view (where
     /// scale and position are ours to set) for Guided and Fill
     /// Screen. Switching the page-view-controller mode requires
     /// reassigning the document.
+    private func duoActiveNow() -> Bool {
+        khDuoActive(facingSpread: duoWanted,
+                    landscape: view.bounds.width > view.bounds.height,
+                    isFacingBook: khIsFacingBook(entry.path), mode: mode)
+    }
+
     private func configureReaderMode() {
         if mode == "guided" || fill {
             pdfView.usePageViewController(false, withViewOptions: nil)
             pdfView.displayMode = .singlePage
+            pdfView.displaysAsBook = false
             pdfView.autoScales = false
+        } else if duoActiveNow() {
+            // Duo: PDFKit's two-up with the cover shown alone
+            // (displaysAsBook) — the web's spread pairing.
+            pdfView.usePageViewController(true, withViewOptions: nil)
+            pdfView.displayMode = .twoUp
+            pdfView.displaysAsBook = true
+            pdfView.autoScales = true
         } else {
             pdfView.usePageViewController(true, withViewOptions: nil)
             pdfView.displayMode = .singlePage
+            pdfView.displaysAsBook = false
             pdfView.autoScales = true
         }
         if let pdfDocument { pdfView.document = pdfDocument }
+        spreadButton.isHidden = !(view.bounds.width > view.bounds.height)
+        spreadButton.alpha = duoWanted ? 1.0 : 0.55
+        spreadButton.accessibilityValue = duoWanted ? "On" : "Off"
+    }
+
+    override func viewWillTransition(to size: CGSize,
+                                     with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            // remountIfDuoChanged: re-pair (or unpair) on rotation.
+            guard let self, self.pdfDocument != nil else { return }
+            let idx = self.pdfView.currentPage.flatMap { self.pdfDocument?.index(for: $0) } ?? 0
+            self.configureReaderMode()
+            if let page = self.pdfDocument?.page(at: idx) { self.pdfView.go(to: page) }
+            if self.mode == "guided" { self.frameCurrentStep() }
+            self.updatePageIndicator()
+        }
+    }
+
+    @objc private func spreadTapped() {
+        duoWanted.toggle()
+        let on = duoWanted
+        Task { await NativeSearchStore.shared.setReaderDuo(on) }
+        guard let cur = pdfView.currentPage else { return }
+        let idx = pdfDocument?.index(for: cur) ?? 0
+        configureReaderMode()
+        if let page = pdfDocument?.page(at: idx) { pdfView.go(to: page) }
+        updatePageIndicator()
     }
 
     private func updateModeButtons() {
@@ -375,9 +535,19 @@ final class OfflineComicReaderViewController: UIViewController {
             atEnd = idx >= total - 1
         }
         prevButton.isEnabled = !atStart
-        nextButton.isEnabled = !atEnd
+        // Next is never disabled: at the end it arms (then
+        // leaves through) the end card, like the web's endNext.
+        nextButton.isEnabled = true
         prevButton.alpha = prevButton.isEnabled ? 1.0 : 0.35
-        nextButton.alpha = nextButton.isEnabled ? 1.0 : 0.35
+        nextButton.alpha = 1.0
+        lastAtEnd = atEnd
+        if !scrubbing {
+            pageSlider.minimumValue = 1
+            pageSlider.maximumValue = Float(max(1, total))
+            pageSlider.value = Float(idx + 1)
+        }
+        syncStrip()
+        syncEndCard()
         UserDefaults.standard.set(idx, forKey: pageDefaultsKey)
         // The step-aware callback supersedes the page-level one
         // when a presenter wired it (it carries the same page
@@ -425,6 +595,7 @@ final class OfflineComicReaderViewController: UIViewController {
 
     @objc private func prevTapped() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        hideEndCard(dismiss: false)
         if mode == "guided" {
             stepBackward()
             return
@@ -436,6 +607,11 @@ final class OfflineComicReaderViewController: UIViewController {
 
     @objc private func nextTapped() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if lastAtEnd {
+            endNext()
+            return
+        }
+        hideEndCard(dismiss: false)
         if mode == "guided" {
             stepForward()
             return
@@ -464,6 +640,8 @@ final class OfflineComicReaderViewController: UIViewController {
                 self?.updatePageIndicator()
             }
             updatePageIndicator()
+        } else if lastAtEnd {
+            endNext()
         }
     }
 
@@ -675,6 +853,307 @@ final class OfflineComicReaderViewController: UIViewController {
             pop.sourceRect = CGRect(x: view.bounds.midX, y: 80, width: 1, height: 1)
         }
         present(sheet, animated: true)
+    }
+
+    // MARK: Strip, slider, end card, keyboard (§6)
+
+    private func buildEndCard(barColor: UIColor) {
+        endCard.translatesAutoresizingMaskIntoConstraints = false
+        endCard.backgroundColor = UIColor(red: 23/255, green: 23/255, blue: 31/255, alpha: 0.98)
+        endCard.layer.cornerRadius = 16
+        endCard.isHidden = true
+        view.addSubview(endCard)
+        endCover.translatesAutoresizingMaskIntoConstraints = false
+        endCover.contentMode = .scaleAspectFit
+        endCard.addSubview(endCover)
+        endTitle.translatesAutoresizingMaskIntoConstraints = false
+        endTitle.textColor = .white
+        endTitle.font = .systemFont(ofSize: 16, weight: .semibold)
+        endTitle.textAlignment = .center
+        endTitle.numberOfLines = 3
+        endCard.addSubview(endTitle)
+        endNextButton.translatesAutoresizingMaskIntoConstraints = false
+        endNextButton.setTitle("Read next", for: .normal)
+        endNextButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        endNextButton.setTitleColor(.black, for: .normal)
+        endNextButton.backgroundColor = .white
+        endNextButton.layer.cornerRadius = 10
+        endNextButton.addTarget(self, action: #selector(endNextTapped), for: .touchUpInside)
+        endCard.addSubview(endNextButton)
+        let endClose = UIButton(type: .system)
+        endClose.translatesAutoresizingMaskIntoConstraints = false
+        endClose.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        endClose.tintColor = .white
+        endClose.accessibilityLabel = "Close"
+        endClose.addTarget(self, action: #selector(endCloseTapped), for: .touchUpInside)
+        endCard.addSubview(endClose)
+        NSLayoutConstraint.activate([
+            endCard.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            endCard.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            endCard.widthAnchor.constraint(equalToConstant: 248),
+            endCover.topAnchor.constraint(equalTo: endCard.topAnchor, constant: 20),
+            endCover.centerXAnchor.constraint(equalTo: endCard.centerXAnchor),
+            endCover.widthAnchor.constraint(equalToConstant: 120),
+            endCover.heightAnchor.constraint(equalToConstant: 180),
+            endTitle.topAnchor.constraint(equalTo: endCover.bottomAnchor, constant: 12),
+            endTitle.leadingAnchor.constraint(equalTo: endCard.leadingAnchor, constant: 16),
+            endTitle.trailingAnchor.constraint(equalTo: endCard.trailingAnchor, constant: -16),
+            endNextButton.topAnchor.constraint(equalTo: endTitle.bottomAnchor, constant: 14),
+            endNextButton.leadingAnchor.constraint(equalTo: endCard.leadingAnchor, constant: 16),
+            endNextButton.trailingAnchor.constraint(equalTo: endCard.trailingAnchor, constant: -16),
+            endNextButton.heightAnchor.constraint(equalToConstant: 44),
+            endNextButton.bottomAnchor.constraint(equalTo: endCard.bottomAnchor, constant: -16),
+            endClose.topAnchor.constraint(equalTo: endCard.topAnchor, constant: 8),
+            endClose.trailingAnchor.constraint(equalTo: endCard.trailingAnchor, constant: -8),
+            endClose.widthAnchor.constraint(equalToConstant: 32),
+            endClose.heightAnchor.constraint(equalToConstant: 32),
+        ])
+        _ = barColor
+    }
+
+    private func fillEndCard() {
+        let nb = nextResolved
+        let next = nb?.nextPath
+        endTitle.text = next != nil ? (nb?.nextTitle ?? "")
+            : (nb?.folderName ?? "")
+        endNextButton.setTitle(next != nil ? "Read next" : "Back to library", for: .normal)
+        endCover.image = nil
+        if let cover = nb?.nextCover, !cover.isEmpty {
+            let urlString = cover.hasPrefix("/") ? khSiteOrigin + cover : cover
+            if let url = URL(string: urlString) {
+                Task { [weak self] in
+                    let (data, _) = (try? await URLSession.shared.data(from: url)) ?? (nil, nil)
+                    let img = data.flatMap { UIImage(data: $0) }
+                    await MainActor.run {
+                        if self?.nextResolved?.nextCover == cover { self?.endCover.image = img }
+                    }
+                }
+            }
+        }
+    }
+
+    private func showEndCard() {
+        if endArmedMs == 0 {
+            endArmedMs = Int(Date().timeIntervalSince1970 * 1000)
+        }
+        endVisible = true
+        endCard.isHidden = false
+        fillEndCard()
+    }
+
+    private func hideEndCard(dismiss: Bool) {
+        endCard.isHidden = true
+        endVisible = false
+        endArmedMs = 0
+        endDismissed = dismiss
+    }
+
+    /// syncEndCard: at the end the card shows itself (unless
+    /// dismissed); leaving the end hides it.
+    private func syncEndCard() {
+        if !lastAtEnd {
+            if endVisible { hideEndCard(dismiss: false) }
+        } else if !endDismissed {
+            showEndCard()
+        }
+    }
+
+    private func endNext() {
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        switch khEndNextAction(cardVisible: endVisible, nowMs: now, armedMs: endArmedMs) {
+        case .showCard:
+            showEndCard()
+        case .wait:
+            return
+        case .leave:
+            leaveBook()
+        }
+    }
+
+    private func leaveBook() {
+        let path = entry.path
+        Task { [weak self] in
+            guard let self else { return }
+            let nb = self.nextFetched ? self.nextResolved
+                : await NativeSearchStore.shared.fetchNextBookResolved(path: path)
+            await MainActor.run {
+                if let next = nb?.nextPath, let onOpenNextBook = self.onOpenNextBook {
+                    onOpenNextBook(next)
+                } else {
+                    self.dismiss(animated: true)
+                }
+            }
+        }
+    }
+
+    @objc private func endNextTapped() { leaveBook() }
+
+    @objc private func endCloseTapped() { hideEndCard(dismiss: true) }
+
+    // MARK: Thumbnail strip + slider
+
+    private func buildStrip() {
+        guard let doc = pdfDocument else { return }
+        if stripBuiltFor == doc.pageCount { return }
+        stripBuiltFor = doc.pageCount
+        for v in stripCells.values { v.removeFromSuperview() }
+        stripCells.removeAll()
+        stripThumbs.removeAll()
+        var x: CGFloat = 8
+        for i in 0..<doc.pageCount {
+            let cell = UIView(frame: CGRect(x: x, y: 4, width: 48, height: 62))
+            let img = UIImageView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+            img.contentMode = .scaleAspectFit
+            img.tag = 1
+            cell.addSubview(img)
+            let num = UILabel(frame: CGRect(x: 0, y: 48, width: 48, height: 14))
+            num.text = "\(i + 1)"
+            num.font = .systemFont(ofSize: 10, weight: .medium)
+            num.textColor = UIColor.white.withAlphaComponent(0.65)
+            num.textAlignment = .center
+            num.tag = 2
+            cell.addSubview(num)
+            cell.layer.borderColor = UIColor.white.cgColor
+            cell.layer.cornerRadius = 4
+            let tap = UITapGestureRecognizer(target: self, action: #selector(stripTapped(_:)))
+            cell.addGestureRecognizer(tap)
+            cell.tag = i + 1
+            stripContent.addSubview(cell)
+            stripCells[i] = cell
+            x += 56
+        }
+        stripContent.frame = CGRect(x: 0, y: 0, width: x + 2, height: 70)
+        stripScroll.contentSize = stripContent.frame.size
+        let count = doc.pageCount
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let doc = self?.pdfDocument, doc.pageCount == count else { return }
+            for i in 0..<count {
+                if self?.stripThumbs[i] != nil { continue }
+                guard let page = doc.page(at: i) else { continue }
+                let thumb = page.thumbnail(of: CGSize(width: 96, height: 144), for: .mediaBox)
+                DispatchQueue.main.async {
+                    self?.stripThumbs[i] = thumb
+                    if let cell = self?.stripCells[i],
+                       let img = cell.viewWithTag(1) as? UIImageView {
+                        img.image = thumb
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncStrip() {
+        guard let doc = pdfDocument, let cur = pdfView.currentPage else { return }
+        let idx = doc.index(for: cur)
+        for (i, cell) in stripCells {
+            let isCur = i == idx
+            cell.layer.borderWidth = isCur ? 2 : 0
+            if let num = cell.viewWithTag(2) as? UILabel {
+                num.textColor = isCur ? .white : UIColor.white.withAlphaComponent(0.65)
+                num.font = .systemFont(ofSize: 10, weight: isCur ? .bold : .medium)
+            }
+        }
+        if chromeVisible, let cell = stripCells[idx] {
+            let target = max(0, cell.frame.midX - stripScroll.bounds.width / 2)
+            if abs(stripScroll.contentOffset.x - target) > 60 {
+                stripScroll.setContentOffset(CGPoint(x: target, y: 0), animated: true)
+            }
+        }
+    }
+
+    @objc private func stripTapped(_ gesture: UITapGestureRecognizer) {
+        guard let n = gesture.view?.tag else { return }
+        hideEndCard(dismiss: false)
+        goToPage(n)
+    }
+
+    /// showPage(n) for the strip and the slider (1-based).
+    private func goToPage(_ n: Int) {
+        guard let doc = pdfDocument, n >= 1, n <= doc.pageCount,
+              let page = doc.page(at: n - 1) else { return }
+        panelIndex = 0
+        pdfView.go(to: page)
+        if mode == "guided" {
+            ensureSteps(forPage: n - 1) { [weak self] in
+                self?.frameCurrentStep()
+                self?.updatePageIndicator()
+            }
+        }
+        updatePageIndicator()
+    }
+
+    @objc private func sliderChanged() {
+        scrubbing = true
+        let n = Int(pageSlider.value.rounded())
+        pageLabel.text = "Page \(n) of \(pdfDocument?.pageCount ?? 0)"
+        scrubLabel.text = "Page \(n) / \(pdfDocument?.pageCount ?? 0)"
+        if let doc = pdfDocument, let page = doc.page(at: n - 1) {
+            scrubImage.image = stripThumbs[n - 1]
+                ?? page.thumbnail(of: CGSize(width: 168, height: 252), for: .mediaBox)
+        }
+        let frame = pageSlider.convert(pageSlider.bounds, to: view)
+        let frac = pageSlider.maximumValue > pageSlider.minimumValue
+            ? CGFloat((pageSlider.value - pageSlider.minimumValue)
+                      / (pageSlider.maximumValue - pageSlider.minimumValue)) : 0
+        let cx = min(max(frame.minX + frac * frame.width, 56), view.bounds.width - 56)
+        scrubView.frame = CGRect(x: cx - 48, y: frame.minY - 158, width: 96, height: 150)
+        scrubView.isHidden = false
+    }
+
+    @objc private func sliderEnded() {
+        scrubbing = false
+        scrubView.isHidden = true
+        hideEndCard(dismiss: false)
+        goToPage(Int(pageSlider.value.rounded()))
+    }
+
+    // MARK: Keyboard (the web reader's keydown map)
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let next: [UIKeyCommand] = [
+            UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [],
+                         action: #selector(nextTapped)),
+            UIKeyCommand(input: UIKeyCommand.inputPageDown, modifierFlags: [],
+                         action: #selector(nextTapped)),
+            UIKeyCommand(input: " ", modifierFlags: [], action: #selector(nextTapped)),
+            UIKeyCommand(input: "j", modifierFlags: [], action: #selector(nextTapped)),
+        ]
+        let prev: [UIKeyCommand] = [
+            UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [],
+                         action: #selector(prevTapped)),
+            UIKeyCommand(input: UIKeyCommand.inputPageUp, modifierFlags: [],
+                         action: #selector(prevTapped)),
+            UIKeyCommand(input: "k", modifierFlags: [], action: #selector(prevTapped)),
+        ]
+        let misc: [UIKeyCommand] = [
+            UIKeyCommand(input: "f", modifierFlags: [], action: #selector(modeTapped)),
+            UIKeyCommand(input: "g", modifierFlags: [], action: #selector(modeTapped)),
+            UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [],
+                         action: #selector(toggleChromeCommand)),
+            UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(toggleChromeCommand)),
+            UIKeyCommand(input: UIKeyCommand.inputHome, modifierFlags: [],
+                         action: #selector(firstPageCommand)),
+            UIKeyCommand(input: UIKeyCommand.inputEnd, modifierFlags: [],
+                         action: #selector(lastPageCommand)),
+        ]
+        return next + prev + misc
+    }
+
+    @objc private func toggleChromeCommand() {
+        chromeVisible.toggle()
+        UIView.animate(withDuration: 0.2) {
+            self.topBar.alpha = self.chromeVisible ? 1 : 0
+            self.bottomBar.alpha = self.chromeVisible ? 1 : 0
+            self.setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+
+    @objc private func firstPageCommand() { goToPage(1) }
+
+    @objc private func lastPageCommand() {
+        if let count = pdfDocument?.pageCount { goToPage(count) }
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {

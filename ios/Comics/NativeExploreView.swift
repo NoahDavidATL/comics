@@ -665,7 +665,8 @@ struct NativeOrderView: View {
             if ownFull.count == 1, let only = ownFull.first {
                 Section {
                     Button {
-                        _ = router.presentNativeIssue(only)
+                        khOpenIssueFromOrder(only, groupName: group.n,
+                                             paths: ownFull, router: router)
                     } label: {
                         VStack(spacing: 8) {
                             KHRemoteImage(urlString: store.coverCardURL(path: only)
@@ -740,7 +741,8 @@ struct NativeOrderView: View {
                 if let cta {
                     HStack(spacing: 10) {
                         Button {
-                            khOpenIssue(cta.path, router: router) {}
+                            khOpenIssueFromOrder(cta.path, groupName: group.n,
+                                                 paths: ownFull, router: router)
                         } label: {
                             Text(cta.again ? "Read Again"
                                  : khReadLabel(started: khPartRead(store.readsBooks[cta.path]),
@@ -974,7 +976,8 @@ struct NativeOrderView: View {
             Spacer()
             if isNext {
                 Button {
-                    khOpenIssue(path, router: router) {}
+                    khOpenIssueFromOrder(path, groupName: group.n,
+                                         paths: ownFull, router: router)
                 } label: {
                     Text(seg.read > 0 ? "Continue" : "Read")
                         .font(.caption.weight(.bold))
@@ -988,7 +991,8 @@ struct NativeOrderView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            _ = router.presentNativeIssue(path)
+            khOpenIssueFromOrder(path, groupName: group.n,
+                                 paths: ownFull, router: router)
         }
         .contextMenu {
             let k = khShortHash(path)

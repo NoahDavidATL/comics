@@ -1102,6 +1102,71 @@ final class NativeSearchStore: ObservableObject {
         _ = await postJSON(khSiteOrigin + "/api/prefs", ["fill": fill])
     }
 
+    /// The Duo (spread) pref write — the web reader's
+    /// toggleFacing body ({duo: facing == 'spread'}).
+    func setReaderDuo(_ spread: Bool) async {
+        _ = await postJSON(khSiteOrigin + "/api/prefs", ["duo": spread])
+    }
+
+    /// GET /api/next?path= (and &to= for a Reading Order step).
+    func fetchNextBook(path: String, to: String? = nil) async -> KHNextBook? {
+        var comps = URLComponents(string: khSiteOrigin + "/api/next")
+        var items = [URLQueryItem(name: "path", value: path)]
+        if let to { items.append(URLQueryItem(name: "to", value: to)) }
+        comps?.queryItems = items
+        guard let url = comps?.url?.absoluteString,
+              let data = await fetchData(url),
+              let obj = parseJSON(data) as? [String: Any] else { return nil }
+        return khParseNextBook(obj)
+    }
+
+    /// fetchNextBook() port: a Reading Order record containing
+    /// this book resolves the order's next unfinished book
+    /// through /api/next?to= (falling back to the plain folder
+    /// step); the end of an order is its own card. Races a 4 s
+    /// timeout like leaveBook's.
+    func fetchNextBookResolved(path: String) async -> KHNextBook? {
+        await withTaskGroup(of: KHNextBook?.self) { group in
+            group.addTask { await self.fetchNextBookInner(path: path) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func fetchNextBookInner(path: String) async -> KHNextBook? {
+        if let rec = khReadingOrder(), rec.paths.contains(path) {
+            var ro = khOrderNext(paths: rec.paths, path: path, isDone: nil)
+            if ro != nil {
+                let done: (String) -> Bool = { self.readsBooks[$0]?.done == true }
+                ro = khOrderNext(paths: rec.paths, path: path, isDone: done) ?? ro
+                if ro!.end {
+                    return KHNextBook(
+                        folderName: rec.name.isEmpty
+                            ? "End of the reading order"
+                            : "End of the \(rec.name) reading order",
+                        order: true, orderEnd: true)
+                }
+                if let to = ro!.to,
+                   let step = await fetchNextBook(path: path, to: to),
+                   step.nextPath != nil {
+                    return step
+                }
+            }
+        }
+        return await fetchNextBook(path: path)
+    }
+
+    // MARK: Reading Order record (the web's sessionStorage
+    // 'comics:ro', written by rememberOrder on library clicks:
+    // set when a book opens from a Reading Order group, removed
+    // when one opens from anywhere else).
+
+
     // MARK: Payload application
 
     /// useCore(): the all-caps name fix, then dispName on every name;

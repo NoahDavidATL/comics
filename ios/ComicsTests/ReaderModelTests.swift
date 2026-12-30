@@ -70,3 +70,70 @@ final class ReaderModelTests: XCTestCase {
                                      localIndex: -2, pageCount: 24), 0)
     }
 }
+
+// MARK: - Batch F (§6): Up Next, end guard, duo
+
+extension ReaderModelTests {
+    func testParseNextBook() {
+        let nb = khParseNextBook([
+            "next": ["path": "/p/B #2.pdf", "title": "B #2", "cover": "/api/cover?k=x"],
+            "folder": "/p", "folderName": "B (2020)",
+        ])
+        XCTAssertEqual(nb.nextPath, "/p/B #2.pdf")
+        XCTAssertEqual(nb.nextTitle, "B #2")
+        XCTAssertEqual(nb.nextCover, "/api/cover?k=x")
+        XCTAssertEqual(nb.folderName, "B (2020)")
+        XCTAssertFalse(nb.order)
+        let end = khParseNextBook(["next": NSNull(), "folderName": "B (2020)"])
+        XCTAssertNil(end.nextPath)
+    }
+
+    func testOrderNext() {
+        let paths = ["/a/1.pdf", "/a/2.pdf", "/a/3.pdf"]
+        XCTAssertEqual(khOrderNext(paths: paths, path: "/a/1.pdf", isDone: nil),
+                       KHOrderNext(to: "/a/2.pdf", end: false))
+        XCTAssertEqual(khOrderNext(paths: paths, path: "/a/3.pdf", isDone: nil),
+                       KHOrderNext(to: nil, end: true))
+        XCTAssertNil(khOrderNext(paths: paths, path: "/x.pdf", isDone: nil))
+        // A finished next is skipped to the first unfinished.
+        let done: (String) -> Bool = { $0 == "/a/2.pdf" }
+        XCTAssertEqual(khOrderNext(paths: paths, path: "/a/1.pdf", isDone: done),
+                       KHOrderNext(to: "/a/3.pdf", end: false))
+        let allDone: (String) -> Bool = { _ in true }
+        XCTAssertEqual(khOrderNext(paths: paths, path: "/a/1.pdf", isDone: allDone),
+                       KHOrderNext(to: "/a/2.pdf", end: false))
+    }
+
+    func testEndNextAction() {
+        XCTAssertEqual(khEndNextAction(cardVisible: false, nowMs: 1000, armedMs: 0), .showCard)
+        XCTAssertEqual(khEndNextAction(cardVisible: true, nowMs: 1100, armedMs: 1000), .wait)
+        XCTAssertEqual(khEndNextAction(cardVisible: true, nowMs: 2000, armedMs: 1000), .leave)
+    }
+
+    func testDuoActive() {
+        XCTAssertTrue(khDuoActive(facingSpread: true, landscape: true,
+                                  isFacingBook: false, mode: "page"))
+        XCTAssertTrue(khDuoActive(facingSpread: true, landscape: true,
+                                  isFacingBook: false, mode: "guided"))
+        XCTAssertFalse(khDuoActive(facingSpread: true, landscape: false,
+                                   isFacingBook: false, mode: "page"))
+        XCTAssertTrue(khDuoActive(facingSpread: true, landscape: false,
+                                  isFacingBook: true, mode: "page"))
+        XCTAssertFalse(khDuoActive(facingSpread: true, landscape: false,
+                                   isFacingBook: true, mode: "guided"))
+        XCTAssertFalse(khDuoActive(facingSpread: false, landscape: true,
+                                   isFacingBook: false, mode: "page"))
+        XCTAssertTrue(khIsFacingBook(khFacingBookPath))
+        XCTAssertFalse(khIsFacingBook("/Documents/Fun & Games/Magazines/TIME/TIME.pdf"))
+        XCTAssertTrue(khIsWidePage(width: 200, height: 100))
+        XCTAssertFalse(khIsWidePage(width: 100, height: 150))
+    }
+
+    func testReadingOrderRecordRoundTrip() {
+        khSaveReadingOrder(name: "Saga", paths: ["/a/1.pdf", "/a/2.pdf"])
+        XCTAssertEqual(khReadingOrder(),
+                       KHReadingOrderRecord(name: "Saga", paths: ["/a/1.pdf", "/a/2.pdf"]))
+        khClearReadingOrder()
+        XCTAssertNil(khReadingOrder())
+    }
+}

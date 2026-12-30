@@ -40,6 +40,10 @@ struct NativeSeriesRootView: View {
 /// otherwise the open falls through to the web layer, and the
 /// modal closes so the user lands on what they opened.
 func khOpenIssue(_ path: String, router: AppRouter, closeModal: @escaping () -> Void) {
+    // rememberOrder: a book opened outside a Reading Order
+    // group clears the record (the order page's opens set it
+    // through khOpenIssueFromOrder instead).
+    khClearReadingOrder()
     if router.presentNativeIssue(path) { return }
     router.openFromNativeHome(["kind": "issue", "path": path]) { ok in
         if ok { closeModal() }
@@ -988,4 +992,14 @@ struct KHIssueMenuItems: View {
         }
         KHRateMenuItems(ratingKey: khRkIssue(book.path))
     }
+}
+
+/// Opening a book from a Reading Order page: rememberOrder
+/// records the group's books so the reader's Up Next follows
+/// the order.
+func khOpenIssueFromOrder(_ path: String, groupName: String,
+                          paths: [String], router: AppRouter) {
+    khSaveReadingOrder(name: groupName, paths: paths)
+    if router.presentNativeIssue(path) { return }
+    router.openFromNativeHome(["kind": "issue", "path": path]) { _ in }
 }

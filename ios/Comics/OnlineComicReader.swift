@@ -251,6 +251,14 @@ final class KHReaderLoadingViewController: UIViewController {
             Task { await self.store.saveProgress(id: bookId, path: self.path, title: title,
                                                  pageIndex: idx, pageCount: total) }
         }
+        reader.onOpenNextBook = { [weak self] nextPath in
+            // leaveBook's navigation: close this book's screens,
+            // then open Up Next fresh.
+            guard let self else { return }
+            self.dismiss(animated: false) {
+                _ = KHOnlineReader.present(path: nextPath)
+            }
+        }
         reader.onReaderClose = { [weak self] in
             guard let self else { return }
             // The reader already fired a final onProgressChange for
