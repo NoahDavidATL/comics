@@ -544,10 +544,11 @@ struct KHSearchFilters: Equatable {
     var type: String = "all"   // all | comics | mags
     var pub: String = ""
     var one: Bool = false
-    // V1 omission (intended, per Noah's Dec 29 2026 spec): the web's
-    // SF.unread "Not Started" filter is not offered natively, so
-    // searchSeriesOk below has no unread clause.
-    var isDefault: Bool { type == "all" && pub.isEmpty && !one }
+    // Build 27: Noah asked for the web's "Not Started" facet in the
+    // native filter sheet after all — searchSeriesOk has the clause
+    // now, fed by the store's /api/reads set (see startedDirs()).
+    var unread: Bool = false
+    var isDefault: Bool { type == "all" && pub.isEmpty && !one && !unread }
 }
 
 struct KHSearchRow: Identifiable {
@@ -669,10 +670,27 @@ final class KHSearchEngine {
         if f.type == "mags" && !s.m { return false }
         if !f.pub.isEmpty && s.p != f.pub { return false }
         if f.one && !s.one { return false }
+        if f.unread && startedDirs().contains(s.d) { return false }
         return true
     }
 
-    /// The filter sheet's publisher chips: counts over S.series with the
+    private var startedDirsCache: Set<String>? = nil
+    private var startedDirsGen = -1
+
+    /// The series directories with at least one finished book, from
+    /// the store's /api/reads set — the Not Started filter's data.
+    /// (Issue files live directly in their series directory, so a
+    /// read book's directory is its series' directory.) Cached per
+    /// data generation like the engine's other indexes.
+    func startedDirs() -> Set<String> {
+        if let c = startedDirsCache, startedDirsGen == store.generation { return c }
+        let dirs = Set(store.readsDone.map { khDirOf($0) })
+        startedDirsCache = dirs
+        startedDirsGen = store.generation
+        return dirs
+    }
+
+    /// The filter sheet's publisher list: counts over S.series with the
     /// Magazines pseudo-publisher excluded, top 10 by count.
     func topPublishers() -> [(name: String, count: Int)] {
         var counts: [String: Int] = [:]

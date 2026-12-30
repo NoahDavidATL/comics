@@ -44,29 +44,21 @@ enum SiteSection: Equatable {
     case library
 }
 
-/// The Library page's sub-views that have their own sidebar
-/// destinations. The raw values are the site's own route fragments,
-/// verified against the site's client code: its hash router
-/// initialises the Library tab from #downloads / #following at boot,
-/// and My List is its 'saved' tab.
-enum LibrarySubTab: Equatable {
-    case downloads
-    case following
-    case myList
-}
-
-/// Every destination the shell's tab bar can select: the four core
-/// tabs plus the sidebar-only Library destinations. Mirrors AppTab
-/// one-to-one (AppRouter converts); living here keeps the routing
-/// decision fully testable.
+/// Every destination the shell can select or present: the three
+/// tab-bar tabs plus Search. Search is NOT a tab (build 27, Noah:
+/// "The toolbar will have Back and Search. The Tab Bar will have
+/// Home. Explore. Library.") — it is a toolbar item that presents
+/// the native search scene, and its web view is a result layer, not
+/// a tab's content. The Library page's sub-views (Downloads,
+/// Following, My List) are not destinations either: they are the
+/// Library page's own sub-tabs, reached inside the Library tab.
+/// Mirrors AppTab one-to-one (AppRouter converts); living here
+/// keeps the routing decision fully testable.
 enum TabDestination: Equatable {
     case home
     case search
     case explore
     case library
-    case downloads
-    case following
-    case myList
 }
 
 enum SectionRouting {
@@ -88,33 +80,17 @@ enum SectionRouting {
         }
     }
 
-    /// Which Library sub-view a URL fragment names, in the site's own
-    /// route vocabulary ("saved" is its name for My List).
-    static func librarySubTab(forFragment fragment: String?) -> LibrarySubTab? {
-        switch fragment {
-        case "downloads":
-            return .downloads
-        case "following":
-            return .following
-        case "saved":
-            return .myList
-        default:
-            return nil
-        }
-    }
-
-    /// The section a destination belongs to. The sidebar-only
-    /// destinations are Library sub-views, so they share the Library
-    /// family. Search returns nil: its web view is a result layer
-    /// whose base page is the Home page by design, so it is exempt
-    /// from rerouting — native Search owns that tab's selection.
+    /// The section a destination belongs to. Search returns nil:
+    /// its web view is a result layer whose base page is the Home
+    /// page by design, so it is exempt from rerouting — the native
+    /// search scene owns that layer.
     static func family(of destination: TabDestination) -> SiteSection? {
         switch destination {
         case .home:
             return .home
         case .explore:
             return .explore
-        case .library, .downloads, .following, .myList:
+        case .library:
             return .library
         case .search:
             return nil
@@ -132,17 +108,6 @@ enum SectionRouting {
         }
     }
 
-    static func destination(for subTab: LibrarySubTab) -> TabDestination {
-        switch subTab {
-        case .downloads:
-            return .downloads
-        case .following:
-            return .following
-        case .myList:
-            return .myList
-        }
-    }
-
     /// The rerouting decision: a navigation to (path, fragment) is
     /// requested inside the web view of `current`. Returns the
     /// destination the open should be routed to instead, or nil when
@@ -152,35 +117,82 @@ enum SectionRouting {
     ///
     /// Rules:
     /// - A different section than the current destination's family
-    ///   always reroutes, to that section's core tab — or, for a
-    ///   Library URL whose fragment names a sub-view, to that
-    ///   sub-view's sidebar destination.
-    /// - Inside the Library family, a fragment naming a different
-    ///   sub-view reroutes to that sub-view's destination. A plain
-    ///   Library URL never reroutes within the family: it is every
-    ///   sub-view destination's own start page, so it cannot be told
-    ///   apart from one — it is shared ground for the whole family,
-    ///   and the core Library tab stays one tap away in the bar.
-    /// - Anything else stays in place: in-page sub-tab switches via
-    ///   the site's own tab bar (which never change the URL), hash
-    ///   views inside the current section, and the reader.
+    ///   always reroutes, to that section's tab. A Library URL whose
+    ///   fragment names a sub-view (#downloads / #following /
+    ///   #saved) still lands on the one Library tab — the fragment
+    ///   rides along in the delivered route, and the Library page
+    ///   itself shows the named sub-view (its hash router honours
+    ///   the first two at boot; the shell taps the page's own saved
+    ///   tab for the third).
+    /// - Inside the current section, nothing reroutes: in-page
+    ///   sub-tab switches, hash views inside the section, and the
+    ///   reader all stay in place.
+    /// - The result is therefore never `current` itself: a reroute
+    ///   always changes the tab, and ordinary returns to a tab never
+    ///   pass through here at all. (Build 27's no-reload invariant:
+    ///   tab switches and re-taps load nothing — see TabLayout.)
     static func resolveTarget(path: String, fragment: String?, current: TabDestination) -> TabDestination? {
         guard let targetSection = section(forPath: path) else { return nil }
         guard let currentFamily = family(of: current) else { return nil }
         if targetSection != currentFamily {
-            if targetSection == .library, let sub = librarySubTab(forFragment: fragment) {
-                return destination(for: sub)
-            }
             return coreDestination(for: targetSection)
         }
-        if targetSection == .library {
-            if let sub = librarySubTab(forFragment: fragment) {
-                let dest = destination(for: sub)
-                return dest == current ? nil : dest
-            }
-            return nil
-        }
         return nil
+    }
+}
+
+// MARK: - The shell's structure (build 27)
+
+/// The tab bar's contents, pinned by tests because Noah's spec is
+/// exact: the tab bar holds THREE tabs — Home, Explore, Library.
+/// Search is not a tab and not a sidebar-only extra; it is a
+/// toolbar item (with Back) that presents the native search scene.
+/// There are no sidebar-only destinations anywhere in the shell.
+enum TabLayout {
+    /// The tab bar's tabs, in order.
+    static let navigationTabs: [TabDestination] = [.home, .explore, .library]
+    /// The toolbar's search destination — presented, never a tab.
+    static let searchDestination: TabDestination = .search
+    /// Every selectable/presentable destination, tab order first.
+    static let allDestinations: [TabDestination] = [.home, .search, .explore, .library]
+}
+
+// MARK: - Native search filter selection (build 27)
+
+/// The native search scene's filter state, as edited in the filter
+/// sheet and applied to a search run. Pure value type so the tests
+/// can pin Noah's rules: the search form itself carries NO filters,
+/// a search runs across everything by default, and filtering is
+/// exclusively post-search — a draft edited in the sheet changes
+/// nothing until Apply commits it (the view keeps the draft and the
+/// applied value as separate copies of this struct).
+struct SearchFilterSelection: Equatable {
+    enum Format: Equatable {
+        case all
+        case comics
+        case magazines
+    }
+
+    var format: Format = .all
+    /// "" means every publisher — the default. A search always
+    /// covers all publishers until the user narrows it in the sheet.
+    var publisher: String = ""
+    var hasFirstIssue: Bool = false
+    var notStarted: Bool = false
+
+    /// True when nothing narrows the search: the unfiltered state
+    /// every search starts in.
+    var isDefault: Bool {
+        format == .all && publisher.isEmpty && !hasFirstIssue && !notStarted
+    }
+
+    /// How many facets currently narrow the search — the Filter
+    /// button's badge count.
+    var activeCount: Int {
+        (format == .all ? 0 : 1)
+            + (publisher.isEmpty ? 0 : 1)
+            + (hasFirstIssue ? 1 : 0)
+            + (notStarted ? 1 : 0)
     }
 }
 

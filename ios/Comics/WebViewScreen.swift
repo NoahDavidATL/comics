@@ -21,9 +21,11 @@ struct ComicsWebView: UIViewControllerRepresentable {
     var tab: AppTab = .home
 
     func makeUIViewController(context: Context) -> ComicsWebViewController {
-        let controller = ComicsWebViewController()
-        controller.appTab = tab
-        return controller
+        // Retained by AppRouter (build 27): the same controller —
+        // and the same WKWebView, with its page exactly as left —
+        // comes back every time. A fresh controller here would mean
+        // a fresh load, which is the reload Noah banned.
+        AppRouter.shared.obtainWebController(for: tab)
     }
     func updateUIViewController(_ controller: ComicsWebViewController, context: Context) {}
 }
@@ -36,9 +38,14 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private var showingOfflinePage = false
     private var lastRequested: URL = ComicsSite.home
 
-    /// Which tab of the native shell this web view belongs to; set before the view loads.
+    /// Which destination of the native shell this web view belongs
+    /// to; set before the view loads (by AppRouter, which creates
+    /// and retains these controllers).
     var appTab: AppTab = .home
-    private var didAutoFocusSearch = false
+
+    /// A cold-launch Search Quick Action: present the native search
+    /// scene once this (Home) view has appeared.
+    private var pendingPresentSearch = false
 
     /// A cold-launch Spotlight route whose comic is already downloaded: the native
     /// offline reader is presented over the home page once this view has appeared.
@@ -54,16 +61,8 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private var launchNavigationFinished = false
     private var launchDismissScheduled = false
 
-    /// CB-131: set while a Search Quick Action should bring up the keyboard once #kh-q exists.
-    private var searchKeyboardGeneration = 0
-    private var searchKeyboardDeadline: Date?
-    /// While the search focus poller runs: how many times the field was still
-    /// missing, and whether the one-time location.hash nudge has been used.
-    private var searchKeyboardAttempts = 0
-    private var searchHashNudged = false
-
     /// Keeps AppRouter's picture of this web view's canGoBack current for the
-    /// landscape rail's Back button.
+    /// toolbar's Back button.
     private var canGoBackObservation: NSKeyValueObservation?
 
     /// Keeps AppRouter's picture of this web view's scroll depth current
@@ -82,10 +81,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private var urlObservation: NSKeyValueObservation?
     private var lastObservedPath: String?
 
-    /// My List tab: the bounded poller that taps the Library page's
-    /// own 'saved' tab once it renders (see beginMyListTabSelection).
-    private var myListGeneration = 0
-    private var myListDeadline: Date?
+    /// The bounded poller that taps the Library page's own 'saved'
+    /// tab once it renders, when a route targets the My List
+    /// sub-view (see beginSavedTabSelection).
+    private var savedTabGeneration = 0
+    private var savedTabDeadline: Date?
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -147,7 +147,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         monitor.start(queue: DispatchQueue(label: "com.kody.comics.network"))
 
         BackgroundDownloadManager.shared.activate()
-        // CB-131: a Home Screen Quick Action that launched the app loads its own screen first,
+        // A Home Screen Quick Action that launched the app loads its own screen first,
         // instead of loading the tab's start page and navigating again once it finishes.
         // AppRouter took the launch route out of AppNavigationRouter; if it was aimed at
         // this tab, it becomes this tab's first load. Warm routes (Quick Actions,
@@ -159,18 +159,15 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             // instead of sending the web view to the /read page for a local file.
             pendingOfflineComicPath = path
             load(ComicsSite.home)
+        } else if let route = launchRoute, case .relativeURL(let rel) = route,
+                  rel == AppNavigationRouter.ShortcutType.search.relativePath {
+            // Search Quick Action cold launch: there is no Search
+            // tab — the launch tab is Home. Load its start page and
+            // present the native search scene once it has appeared.
+            pendingPresentSearch = true
+            load(startURL)
         } else if let route = launchRoute, let url = initialURL(for: route) {
-            if appTab == .search, case .relativeURL(let rel) = route, rel == AppNavigationRouter.ShortcutType.search.relativePath {
-                // Search Quick Action cold launch: the native search
-                // root is already this tab's root — just load Home in
-                // the (hidden) result layer.
-                load(startURL)
-            } else {
-                if case .relativeURL(let rel) = route, rel == AppNavigationRouter.ShortcutType.search.relativePath {
-                    beginSearchKeyboardFocus()
-                }
-                load(url)
-            }
+            load(url)
         } else {
             load(startURL)
         }
@@ -178,9 +175,9 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             self?.applyTabRoute(route)
         }
 
-        // Feed the custom chrome: the landscape rail's Back button acts on this
-        // web view (enabled only while it can go back) and its Scroll-to-Top
-        // button scrolls this web view.
+        // Feed the toolbar: its Back button acts on this web view
+        // (enabled only while it can go back) and its Scroll-to-Top
+        // action scrolls this web view.
         canGoBackObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] observed, _ in
             guard let self else { return }
             AppRouter.shared.updateCanGoBack(observed.canGoBack, for: self.appTab)
@@ -200,20 +197,21 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             guard let self, let url = observed.url else { return }
             self.handlePossibleCrossSectionURL(url)
         }
+        // Back chain: web history first. For the search scene's
+        // result layer, the end of history pops back to the native
+        // search form instead.
+        AppRouter.shared.registerChrome(tab: appTab, canGoBack: webView.canGoBack, goBack: { [weak self] in
+            guard let self else { return }
+            if self.webView.canGoBack {
+                self.webView.goBack()
+            } else if self.appTab == .search {
+                AppRouter.shared.showNativeSearchRoot()
+            }
+        }, scrollToTop: { [weak self] in
+            self?.scrollWebViewToTop()
+        })
         if appTab == .search {
-            // Back chain for the Search tab's web layer: web history
-            // first, then pop back to the native search root.
-            AppRouter.shared.registerChrome(tab: appTab, canGoBack: webView.canGoBack, goBack: { [weak self] in
-                guard let self else { return }
-                if self.webView.canGoBack {
-                    self.webView.goBack()
-                } else {
-                    AppRouter.shared.showNativeSearchRoot()
-                }
-            }, scrollToTop: { [weak self] in
-                self?.scrollWebViewToTop()
-            })
-            // Native Search: result taps from the native search screen
+            // Native Search: result taps from the native search form
             // arrive as __khNativeOpen specs for this web view, and
             // downloaded issues open in the native reader.
             AppRouter.shared.registerSearchNativeOpener { [weak self] spec, done in
@@ -230,12 +228,6 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             AppRouter.shared.registerSearchOfflineOpener { [weak self] path in
                 self?.openOfflineComic(path: path) ?? false
             }
-        } else {
-            AppRouter.shared.registerChrome(tab: appTab, canGoBack: webView.canGoBack, goBack: { [weak self] in
-                self?.webView.goBack()
-            }, scrollToTop: { [weak self] in
-                self?.scrollWebViewToTop()
-            })
         }
     }
 
@@ -258,36 +250,25 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         webView.evaluateJavaScript(script)
     }
 
-    /// The page this tab opens at when no launch route overrides it.
+    /// The page this destination opens at when no launch route
+    /// overrides it. (The Downloads / Following / My List sub-views
+    /// have no start URLs of their own — they are the Library page's
+    /// sub-tabs, reached by routes delivered to the Library tab:
+    /// library#downloads and library#following are honoured by the
+    /// site's hash router at boot, and library#saved arms the
+    /// saved-tab tap in applyTabRoute.)
     private var startURL: URL {
         switch appTab {
         case .home:
             return ComicsSite.home
         case .search:
-            // Native Search (Dec 29 2026): the tab's root is the native
-            // search screen; this web view is its result layer, so it
-            // just loads Home — no khsection=search sheet boot. (The
-            // Search Quick Action lands on the native root directly.)
+            // The native search scene's result layer: it just loads
+            // Home — the native form is the scene's root, and result
+            // pages open here through __khNativeOpen.
             return ComicsSite.home
         case .explore:
             return siteURL("explore") ?? ComicsSite.home
         case .library:
-            return siteURL("library") ?? ComicsSite.home
-        case .downloads:
-            // The site's hash router initialises the Library tab from
-            // #downloads at boot (and the Downloads Quick Action uses
-            // the same route).
-            return siteURL("library#downloads") ?? ComicsSite.home
-        case .following:
-            // Same: #following is honoured by the Library boot code
-            // (and the site's follow notifications link here).
-            return siteURL("library#following") ?? ComicsSite.home
-        case .myList:
-            // My List is the Library page's 'saved' tab. Unlike the
-            // two above, the site does NOT initialise it from a hash,
-            // so this web view loads the Library page and then taps
-            // the page's own My List tab (beginMyListTabSelection) —
-            // the same thing a user's tap does.
             return siteURL("library") ?? ComicsSite.home
         }
     }
@@ -300,7 +281,15 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         case .push(let raw):
             openPushURL(raw)
         }
-        if appTab == .myList { beginMyListTabSelection() }
+        // A route into the Library page's My List sub-view
+        // (library#saved): the site does not initialise that
+        // sub-tab from the hash, so tap the page's own saved tab
+        // once it renders (see beginSavedTabSelection).
+        if appTab == .library,
+           case .navigation(.relativeURL(let rel)) = route,
+           rel.split(separator: "#").last == "saved" {
+            beginSavedTabSelection()
+        }
     }
 
     /// The site URL a launch route should open directly.
@@ -319,10 +308,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         super.viewDidAppear(animated)
         BackgroundDownloadManager.shared.refreshCookies()
         AppNavigationRouter.shared.flushPending()
-        // The Search tab's root is the native search screen, which
-        // focuses its own field; the web view underneath needs no
-        // focus management (CB-131's web-sheet machinery is retired
-        // for this tab).
+        if pendingPresentSearch {
+            pendingPresentSearch = false
+            AppRouter.shared.presentSearch()
+        }
         if let path = pendingOfflineComicPath {
             pendingOfflineComicPath = nil
             openOfflineComic(path: path)
@@ -449,15 +438,17 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         switch route {
         case .relativeURL(let rel):
             if rel == AppNavigationRouter.ShortcutType.search.relativePath {
+                // Search routes present the native search scene
+                // (AppRouter.dispatch intercepts the Quick Action
+                // before delivery; this covers any other path one
+                // could arrive by). Inside the scene's own web view
+                // the route just pops back to the native form.
                 if appTab == .search {
-                    // Search Quick Action: the native search root is
-                    // the destination — pop the web layer back to it.
                     AppRouter.shared.showNativeSearchRoot()
-                    return
+                } else {
+                    AppRouter.shared.presentSearch()
                 }
-                beginSearchKeyboardFocus()
-            } else {
-                cancelSearchKeyboardFocus()
+                return
             }
             openAppURL(rel)
         case .comicPath(let path):
@@ -496,12 +487,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             }
             // Cross-section opens route through the tab switch
             // (build 22): when a navigation would take THIS tab's web
-            // view into another section (SectionRouting decides —
-            // including a Library sub-view's sidebar destination),
+            // view into another section (SectionRouting decides),
             // cancel the in-place load and deliver the URL to that
             // section's own tab instead, so the system bar's
             // selection always matches the content on screen. Only
-            // the visible tab reroutes, and the Search tab's result
+            // the visible tab reroutes, and the search scene's result
             // layer is exempt (its base page is another section's by
             // design; SectionRouting returns nil for it). Reloads
             // never reroute.
@@ -513,7 +503,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                    path: url.path, fragment: url.fragment, current: appTab.destination),
                target != appTab.destination {
                 decisionHandler(.cancel)
-                cancelMyListTabSelection()
+                cancelSavedTabSelection()
                 AppRouter.shared.openInTab(
                     AppTab.fromDestination(target),
                     relativeURL: Self.relativeString(for: url))
@@ -548,9 +538,15 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     /// as URL changes. When the visible tab's web view lands on a
     /// different section's path, route the open through the tab
     /// switch after the fact: select the section's tab, deliver the
-    /// URL there, and put this web view back on its own section
-    /// (history back when possible — which also unwinds the
-    /// pushState entry — otherwise its start page).
+    /// URL there, and put this web view back on its own section by
+    /// unwinding the history entry.
+    ///
+    /// The restore NEVER loads (build 27): a pushState entry is
+    /// same-document, so history traversal re-renders this tab's
+    /// own section from the live document — no fetch, no reload,
+    /// page state intact. (Build 26 loaded the start page outright
+    /// when there was no back item; that full reload on an ordinary
+    /// return is exactly what Noah banned.)
     ///
     /// Path-level only: a fragment-only change (the Quick Action
     /// hash trick, in-page hash views like #search / #continue)
@@ -571,7 +567,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         if webView.canGoBack {
             webView.goBack()
         } else {
-            load(startURL)
+            webView.evaluateJavaScript("if (window.history.length > 1) { window.history.back(); }")
         }
     }
 
@@ -587,38 +583,39 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         return rel
     }
 
-    // MARK: My List tab selection (build 22)
+    // MARK: Library 'saved' sub-view selection
 
-    /// The My List sidebar destination shows the Library page's
-    /// 'saved' tab. The site does not initialise that tab from a URL
-    /// hash (its hash router honours #downloads / #following at boot
-    /// only), so this web view taps the page's own tab button once it
-    /// renders — the site's own delegated click handler does the
-    /// rest, exactly as for a user's tap (the site itself uses the
-    /// same programmatic-click pattern for its #pr tab). If the list
-    /// is empty the site renders no My List tab at all, and the page
+    /// A route into the Library page's My List sub-view
+    /// (library#saved) shows the page's 'saved' tab. The site does
+    /// not initialise that tab from a URL hash (its hash router
+    /// honours #downloads / #following at boot only), so this web
+    /// view taps the page's own tab button once it renders — the
+    /// site's own delegated click handler does the rest, exactly as
+    /// for a user's tap (the site itself uses the same
+    /// programmatic-click pattern for its #pr tab). If the list is
+    /// empty the site renders no My List tab at all, and the page
     /// simply stays on A–Z, which is the site's own fallback.
-    /// Modelled on the CB-131 search-focus poller: bounded retries
-    /// while the page finishes rendering its tab bar.
-    private func beginMyListTabSelection() {
-        guard appTab == .myList else { return }
-        myListGeneration += 1
-        myListDeadline = Date().addingTimeInterval(6)
-        attemptMyListTabSelection()
+    /// Bounded retries while the page finishes rendering its tab
+    /// bar.
+    private func beginSavedTabSelection() {
+        guard appTab == .library else { return }
+        savedTabGeneration += 1
+        savedTabDeadline = Date().addingTimeInterval(6)
+        attemptSavedTabSelection()
     }
 
-    private func cancelMyListTabSelection() {
-        myListGeneration += 1
-        myListDeadline = nil
+    private func cancelSavedTabSelection() {
+        savedTabGeneration += 1
+        savedTabDeadline = nil
     }
 
-    private func attemptMyListTabSelection() {
-        guard let deadline = myListDeadline else { return }
+    private func attemptSavedTabSelection() {
+        guard let deadline = savedTabDeadline else { return }
         if Date() > deadline {
-            myListDeadline = nil
+            savedTabDeadline = nil
             return
         }
-        let generation = myListGeneration
+        let generation = savedTabGeneration
         let script = """
         (function () {
           var b = document.querySelector('.seg [data-tab="saved"]');
@@ -629,15 +626,15 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         })()
         """
         webView.evaluateJavaScript(script) { [weak self] result, _ in
-            guard let self, self.myListGeneration == generation, self.myListDeadline != nil else { return }
+            guard let self, self.savedTabGeneration == generation, self.savedTabDeadline != nil else { return }
             let state = result as? String
             if state == "clicked" || state == "already" {
-                self.myListDeadline = nil
+                self.savedTabDeadline = nil
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self, self.myListGeneration == generation else { return }
-                self.attemptMyListTabSelection()
+                guard let self, self.savedTabGeneration == generation else { return }
+                self.attemptSavedTabSelection()
             }
         }
     }
@@ -703,8 +700,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 UIApplication.shared.isIdleTimerDisabled = false
             }
         }
-        attemptSearchKeyboardFocus()
-        if appTab == .myList { beginMyListTabSelection() }
+        if appTab == .library { attemptSavedTabSelection() }
         launchNavigationFinished = true
         maybeDismissLaunchOverlay()
     }
@@ -731,9 +727,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private func openAppURL(_ raw: String) {
         guard let target = siteURL(raw) else { return }
         showingOfflinePage = false
-        // CB-131: warm launch onto the page already showing, changing only the Quick Action hash
-        // (/home -> /home#search). Setting the hash fires the site's hashchange handler, which opens
-        // Search, Continue Reading or Downloads, without reloading the page.
+        // Warm route onto the page already showing, changing only the hash
+        // (e.g. /library -> /library#downloads). Setting the hash fires the
+        // site's hashchange handler, which shows the named sub-view without
+        // reloading the page.
         if let current = webView.url,
            current.host?.lowercased() == ComicsSite.appHost,
            !showingOfflinePage,
@@ -746,121 +743,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
            let data = try? JSONSerialization.data(withJSONObject: [fragment]),
            let literal = String(data: data, encoding: .utf8) {
             lastRequested = target
-            webView.evaluateJavaScript("location.hash = " + literal + "[0];") { [weak self] _, _ in
-                self?.attemptSearchKeyboardFocus()
-            }
+            webView.evaluateJavaScript("location.hash = " + literal + "[0];")
             return
         }
         load(target)
-    }
-
-    // MARK: CB-131 Search Quick Action keyboard
-
-    /// Apps built with the iOS 16.4 SDK or later show the keyboard for a programmatic focus() made
-    /// inside WKWebView.evaluateJavaScript (WebKit treats that evaluation as user-initiated).
-    /// The page's own focus() while it loads is not, so the native side focuses #kh-q itself.
-    /// No private API or runtime swizzling is used.
-    private func beginSearchKeyboardFocus() {
-        searchKeyboardGeneration += 1
-        searchKeyboardDeadline = Date().addingTimeInterval(8)
-        searchKeyboardAttempts = 0
-        searchHashNudged = false
-        attemptSearchKeyboardFocus()
-    }
-
-    /// If the search field is not on the page, ask the site to open Search via
-    /// its hashchange handler, then run the usual keyboard focus poller.
-    private func ensureSearchUIOpen() {
-        let script = """
-        (function () {
-          if (document.getElementById('kh-q')) return 'open';
-          if (location.hash !== '#search') { location.hash = 'search'; return 'nudged'; }
-          return 'pending';
-        })()
-        """
-        webView.evaluateJavaScript(script) { [weak self] result, _ in
-            guard let self else { return }
-            if (result as? String) != "open" || self.searchKeyboardDeadline == nil {
-                self.beginSearchKeyboardFocus()
-            }
-        }
-    }
-
-    private func cancelSearchKeyboardFocus() {
-        searchKeyboardGeneration += 1
-        searchKeyboardDeadline = nil
-    }
-
-    private func attemptSearchKeyboardFocus() {
-        guard let deadline = searchKeyboardDeadline else { return }
-        let generation = searchKeyboardGeneration
-        if Date() > deadline {
-            searchKeyboardDeadline = nil
-            return
-        }
-        let script = """
-        (function () {
-          var q = document.getElementById('kh-q');
-          if (!q) return 'missing';
-          if (document.activeElement === q) return 'already';
-          try { q.focus({ preventScroll: true }); } catch (e) { q.focus(); }
-          return document.activeElement === q ? 'focused' : 'waiting';
-        })()
-        """
-        webView.evaluateJavaScript(script) { [weak self] result, _ in
-            guard let self, self.searchKeyboardGeneration == generation, self.searchKeyboardDeadline != nil else { return }
-            let state = result as? String
-            if state == "focused" {
-                self.searchKeyboardDeadline = nil
-                if !self.webView.isFirstResponder { _ = self.webView.becomeFirstResponder() }
-                return
-            }
-            if state == "already" {
-                // The page focused it itself, which does not raise the keyboard. Blur and focus again
-                // from this native evaluation so WebKit treats the focus as user-initiated.
-                if !self.webView.isFirstResponder { _ = self.webView.becomeFirstResponder() }
-                self.refocusSearchFieldFromNative(generation: generation)
-                return
-            }
-            if state == "missing" {
-                self.searchKeyboardAttempts += 1
-                // The field never appeared: the load-time signal that should have
-                // opened Search was lost on the way (the site's boot consumes the
-                // #search fragment in several paths). Ask the site to open Search
-                // through its own hashchange handler, once, and keep polling.
-                if self.searchKeyboardAttempts >= 18 && !self.searchHashNudged {
-                    self.searchHashNudged = true
-                    self.webView.evaluateJavaScript("if (location.hash !== '#search') { location.hash = 'search'; }")
-                }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                guard let self, self.searchKeyboardGeneration == generation else { return }
-                self.attemptSearchKeyboardFocus()
-            }
-        }
-    }
-
-    private func refocusSearchFieldFromNative(generation: Int) {
-        let script = """
-        (function () {
-          var q = document.getElementById('kh-q');
-          if (!q) return 'missing';
-          if (document.activeElement === q) { try { q.blur(); } catch (e) {} }
-          try { q.focus({ preventScroll: true }); } catch (e) { q.focus(); }
-          return document.activeElement === q ? 'focused' : 'waiting';
-        })()
-        """
-        webView.evaluateJavaScript(script) { [weak self] result, _ in
-            guard let self, self.searchKeyboardGeneration == generation else { return }
-            if (result as? String) == "focused" {
-                self.searchKeyboardDeadline = nil
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                    guard let self, self.searchKeyboardGeneration == generation else { return }
-                    self.attemptSearchKeyboardFocus()
-                }
-            }
-        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

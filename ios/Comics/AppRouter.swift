@@ -1,24 +1,20 @@
 import SwiftUI
 
-/// The four sections of the native tab shell, in the site's own order:
-/// Home, Search, Explore, Library. Each tab hosts its own web view
-/// (this phase keeps the web content; the chrome and routing are native).
-/// Downloads is not a tab: it is a section of Library, reached through the
-/// Downloads Quick Action (see tab(for:)).
+/// The shell's destinations. The tab bar holds exactly three tabs —
+/// Home, Explore, Library (build 27, Noah: "The toolbar will have
+/// Back and Search. The Tab Bar will have Home. Explore. Library.").
+/// Search is not a tab: it is a toolbar item that presents the
+/// native search scene, whose web view is a result layer hosted by
+/// the scene, not by a tab. The .search case remains as that web
+/// view's internal role (its routing exemption, its chrome and
+/// opener registrations), never as a selectable tab. Downloads,
+/// Following and My List are not destinations at all: they are the
+/// Library page's own sub-tabs, reached inside the Library tab.
 enum AppTab: Hashable {
     case home
     case search
     case explore
     case library
-    /// Sidebar-only destinations (build 22): Library sub-views with
-    /// their own web views, declared in the system sidebar's Library
-    /// section (TabSection) and kept out of the bottom tab bar by the
-    /// standard sidebar-only visibility. In bottom-bar form they stay
-    /// reachable exactly as before — as the Library page's own
-    /// sub-tabs.
-    case downloads
-    case following
-    case myList
 }
 
 extension AppTab {
@@ -31,9 +27,6 @@ extension AppTab {
         case .search: return .search
         case .explore: return .explore
         case .library: return .library
-        case .downloads: return .downloads
-        case .following: return .following
-        case .myList: return .myList
         }
     }
 
@@ -43,9 +36,6 @@ extension AppTab {
         case .search: return .search
         case .explore: return .explore
         case .library: return .library
-        case .downloads: return .downloads
-        case .following: return .following
-        case .myList: return .myList
         }
     }
 }
@@ -184,15 +174,15 @@ final class AppRouter: ObservableObject {
     /// Which tab a router route belongs to. Spotlight comic taps go to Home,
     /// where the reader has always opened. The Downloads Quick Action belongs
     /// to the Library tab: its route (library#downloads) is delivered there
-    /// and opens the Library page at its Downloads section.
+    /// and opens the Library page at its Downloads section. The Search
+    /// Quick Action maps to Home only for launch-tab purposes — dispatch
+    /// intercepts it and presents the search scene instead of delivering
+    /// it to a tab (there is no Search tab anymore).
     static func tab(for route: AppNavigationRouter.PendingRoute) -> AppTab {
         switch route {
         case .relativeURL(let relativePath):
             if relativePath == AppNavigationRouter.ShortcutType.downloads.relativePath {
                 return .library
-            }
-            if relativePath == AppNavigationRouter.ShortcutType.search.relativePath {
-                return .search
             }
             return .home
         case .comicPath:
@@ -200,12 +190,32 @@ final class AppRouter: ObservableObject {
         }
     }
 
+    /// Select a tab — the ONLY way programmatic selection changes.
+    /// Selecting the already-selected tab is a complete no-op, and
+    /// selection itself never loads or reloads anything: each tab's
+    /// web view controller is created once and retained for the
+    /// app's lifetime (see obtainWebController), so switching tabs
+    /// and coming back restores the page exactly as it was left —
+    /// scroll position, loaded images, page state (build 27, Noah:
+    /// "When I tap home don't reload anything").
+    func selectTab(_ tab: AppTab) {
+        guard selectedTab != tab else { return }
+        selectedTab = tab
+    }
+
     /// Select the route's tab and deliver the route to its web view,
     /// queueing it if that tab has not been created yet. Push taps go to
     /// the Home tab, where the pages they point at have always opened.
+    /// The Search Quick Action is the one exception: it presents the
+    /// native search scene and is delivered nowhere.
     func dispatch(_ route: AppTabRoute) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { self.dispatch(route) }
+            return
+        }
+        if case .navigation(.relativeURL(let rel)) = route,
+           rel == AppNavigationRouter.ShortcutType.search.relativePath {
+            presentSearch()
             return
         }
         let tab: AppTab
@@ -215,7 +225,7 @@ final class AppRouter: ObservableObject {
         case .push:
             tab = .home
         }
-        selectedTab = tab
+        selectTab(tab)
         if let handler = handlers[tab] {
             handler(route)
         } else {
@@ -236,7 +246,7 @@ final class AppRouter: ObservableObject {
             DispatchQueue.main.async { self.openInTab(tab, relativeURL: relativeURL) }
             return
         }
-        selectedTab = tab
+        selectTab(tab)
         let route = AppTabRoute.navigation(.relativeURL(relativeURL))
         if let handler = handlers[tab] {
             handler(route)
@@ -254,6 +264,24 @@ final class AppRouter: ObservableObject {
         return route
     }
 
+    // MARK: Retained web view controllers (build 27)
+
+    private var webControllers: [AppTab: ComicsWebViewController] = [:]
+
+    /// Each destination's web view controller, created exactly once
+    /// and retained for the app's lifetime. The shell's representable
+    /// asks here instead of constructing, so a tab's WKWebView can
+    /// never be recreated — and therefore never reloaded — by view
+    /// identity churn in the shell: leaving a tab and coming back
+    /// shows the same web view, exactly as it was left.
+    func obtainWebController(for tab: AppTab) -> ComicsWebViewController {
+        if let existing = webControllers[tab] { return existing }
+        let controller = ComicsWebViewController()
+        controller.appTab = tab
+        webControllers[tab] = controller
+        return controller
+    }
+
     /// Register a tab's web view controller as the handler for its routes.
     /// Any routes queued while the tab did not exist yet are delivered now.
     func register(tab: AppTab, handler: @escaping (AppTabRoute) -> Void) {
@@ -265,7 +293,7 @@ final class AppRouter: ObservableObject {
         }
     }
 
-    // MARK: Custom chrome (landscape rail Back / Scroll to Top)
+    // MARK: Toolbar actions (Back / Scroll to Top)
 
     /// Register a tab's Back and Scroll-to-Top actions with the shell chrome,
     /// along with the web view's current canGoBack.
@@ -278,6 +306,7 @@ final class AppRouter: ObservableObject {
     func updateCanGoBack(_ value: Bool, for tab: AppTab) {
         canGoBackByTab[tab] = value
         if tab == selectedTab { refreshActiveCanGoBack() }
+        if tab == .search, searchCanGoBack != value { searchCanGoBack = value }
     }
 
     /// A tab's web view reports whether it is scrolled well down whenever
@@ -298,56 +327,45 @@ final class AppRouter: ObservableObject {
         chromeActions[selectedTab]?.scrollToTop()
     }
 
-    // MARK: Search sheet lifecycle
-
-    private var searchReopener: (() -> Void)?
-
-    /// The Search tab's controller registers how to (re)open its search UI.
-    func registerSearchReopener(_ reopen: @escaping () -> Void) {
-        searchReopener = reopen
-    }
-
-    /// The Search tab's page reports that its search sheet was dismissed.
-    /// Search is a transient overlay, not a place: selection returns to the
-    /// Home tab, so the rail/bar highlight follows the content the user is
-    /// actually looking at and the Search button is tappable again (its tab
-    /// re-appears, which reopens the sheet). Reported by Noah on build 14:
-    /// after dismissing Search, the Search icon stayed highlighted and
-    /// tapping it did nothing, stranding him out of Search.
-    func searchSheetDismissed(from tab: AppTab) {
-        guard tab == .search, selectedTab == .search else { return }
-        // Native Search: a dismissal inside the Search tab's web layer
-        // pops back to the native search root instead of leaving the tab.
-        if searchWebVisible {
-            showNativeSearchRoot()
-            return
-        }
-        selectedTab = .home
-    }
-
-    /// Tapping the Search button while the Search tab is already selected:
-    /// selection doesn't change, so explicitly reopen the sheet (backstop
-    /// for a dismissal the page didn't report).
-    func reopenSearchOnActiveTab() {
-        guard selectedTab == .search else { return }
-        searchReopener?()
-    }
-
-    // MARK: Native Search (Search tab root)
+    // MARK: Native Search scene (build 27)
     //
-    // The Search tab's root is a native SwiftUI search screen; its web
-    // view becomes a layer shown when a result opens. searchWebVisible
-    // drives the layer and the Back affordance: while the layer is up,
-    // Back is live even when the web view itself cannot go back (Back
-    // then pops back to the native search root).
+    // Search is a toolbar item, not a tab: the tabs' toolbar Search
+    // button (and the Search Quick Action, intercepted in dispatch)
+    // presents the native search scene as a full-screen cover. The
+    // scene pairs the native search form with the search web view as
+    // a result layer: searchWebVisible says which of the two is
+    // showing. The scene's own toolbar carries Back (live while the
+    // result layer is up) and Close, so the scene is always
+    // escapable — the build 26 trap (keyboard up, no bar reachable,
+    // tap-outside dead) cannot recur: the form dismisses its
+    // keyboard on any blank tap, and Close sits in the toolbar
+    // above the keyboard's reach problem entirely.
+
+    /// Whether the native search scene is presented.
+    @Published var searchPresented = false
+
+    /// Whether the scene is showing its web result layer (true) or
+    /// the native search form (false).
     @Published private(set) var searchWebVisible = false
+
+    /// Whether the search web view can go back — drives the scene
+    /// toolbar's Back item alongside searchWebVisible.
+    @Published private(set) var searchCanGoBack = false
+
     private var searchNativeOpener: (([String: Any], @escaping (Bool) -> Void) -> Void)?
     private var searchOfflineOpener: ((String) -> Bool)?
     private var searchRootShower: (() -> Void)?
 
+    func presentSearch() {
+        if !searchPresented { searchPresented = true }
+    }
+
+    func dismissSearch() {
+        if searchPresented { searchPresented = false }
+    }
+
     func setSearchWebVisible(_ visible: Bool) {
         if searchWebVisible != visible { searchWebVisible = visible }
-        refreshActiveCanGoBack()
     }
 
     func registerSearchNativeOpener(_ opener: @escaping ([String: Any], @escaping (Bool) -> Void) -> Void) {
@@ -362,6 +380,8 @@ final class AppRouter: ObservableObject {
         searchRootShower = shower
     }
 
+    /// Pop the search scene back to its native form (the result
+    /// layer's Back chain ends here).
     func showNativeSearchRoot() {
         if let shower = searchRootShower {
             shower()
@@ -370,8 +390,26 @@ final class AppRouter: ObservableObject {
         }
     }
 
-    /// Open a result from the native search screen through the web
-    /// hook (__khNativeOpen) in the Search tab's web view.
+    /// The search scene toolbar's Back: the search web view's own
+    /// registered back chain (web history first, then the native
+    /// form).
+    func goBackOnSearch() {
+        chromeActions[.search]?.goBack()
+    }
+
+    /// A page inside a web view reports that the site's own search
+    /// sheet was dismissed. Inside the search scene's result layer
+    /// that pops back to the native form; anywhere else it changes
+    /// nothing — Search is a toolbar item now, always tappable, so
+    /// no selection repair is needed (the build 14 stranding this
+    /// once fixed cannot recur).
+    func searchSheetDismissed(from tab: AppTab) {
+        guard tab == .search, searchWebVisible else { return }
+        showNativeSearchRoot()
+    }
+
+    /// Open a result from the native search form through the web
+    /// hook (__khNativeOpen) in the search scene's web view.
     func openFromNativeSearch(_ spec: [String: Any], completion: @escaping (Bool) -> Void) {
         guard let opener = searchNativeOpener else {
             completion(false)
@@ -387,7 +425,6 @@ final class AppRouter: ObservableObject {
     }
 
     private func refreshActiveCanGoBack() {
-        activeCanGoBack = (canGoBackByTab[selectedTab] ?? false)
-            || (selectedTab == .search && searchWebVisible)
+        activeCanGoBack = canGoBackByTab[selectedTab] ?? false
     }
 }
