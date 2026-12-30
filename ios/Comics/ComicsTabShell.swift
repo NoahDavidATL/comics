@@ -39,21 +39,25 @@ struct ComicsTabShell: View {
             TabView(selection: $router.selectedTab) {
                 ComicsWebView(tab: .home)
                     .ignoresSafeArea(edges: .top)
+                    .toolbar(.hidden, for: .tabBar)
                     .tabItem { Label("Home", systemImage: "house.fill") }
                     .tag(AppTab.home)
 
                 ComicsWebView(tab: .search)
                     .ignoresSafeArea(edges: .top)
+                    .toolbar(.hidden, for: .tabBar)
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
                     .tag(AppTab.search)
 
                 ComicsWebView(tab: .explore)
                     .ignoresSafeArea(edges: .top)
+                    .toolbar(.hidden, for: .tabBar)
                     .tabItem { Label("Explore", systemImage: "safari.fill") }
                     .tag(AppTab.explore)
 
                 ComicsWebView(tab: .library)
                     .ignoresSafeArea(edges: .top)
+                    .toolbar(.hidden, for: .tabBar)
                     .tabItem { Label("Library", systemImage: "books.vertical.fill") }
                     .tag(AppTab.library)
             }
