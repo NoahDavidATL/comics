@@ -263,7 +263,7 @@ func khCreatedByNames(_ t: String) -> [String] {
     var out: [String] = []
     for group in t.components(separatedBy: ";") {
         let cleaned = group.replacingOccurrences(
-            of: #"\\s*\\([^)]*\\)"#, with: "", options: .regularExpression)
+            of: #"\s*\([^)]*\)\s*$"#, with: "", options: .regularExpression)
         let parts = cleaned.components(separatedBy: CharacterSet(charactersIn: ",&"))
         for part in parts {
             for piece in part.components(separatedBy: " and ") {
