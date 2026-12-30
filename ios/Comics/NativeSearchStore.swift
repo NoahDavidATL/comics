@@ -13,13 +13,6 @@ import WebKit
 
 let khSiteOrigin = "https://comics--noah.kody.run"
 
-/// fullPath(p): absolute paths pass through; relative ones root at the
-/// comics folder.
-func khFullPath(_ p: String) -> String {
-    if p.isEmpty { return p }
-    return p.hasPrefix("/") ? p : khComicsRoot + p
-}
-
 // Loose JSON accessors (the web code is dynamically typed; payloads mix
 // numbers, strings and missing keys freely).
 func khJStr(_ v: Any?) -> String? {

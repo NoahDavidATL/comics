@@ -56,6 +56,13 @@ struct KHOrderGroup {
     var b: String? = nil    // the group's blurb (segment hooks)
 }
 
+/// fullPath(p): absolute paths pass through; relative ones root at the
+/// comics folder.
+func khFullPath(_ p: String) -> String {
+    if p.isEmpty { return p }
+    return p.hasPrefix("/") ? p : khComicsRoot + p
+}
+
 /// dirOf(p): everything before the last '/'.
 func khDirOf(_ p: String) -> String {
     guard let idx = p.lastIndex(of: "/") else { return p }
