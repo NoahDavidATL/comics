@@ -66,6 +66,13 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     /// landscape rail's Back button.
     private var canGoBackObservation: NSKeyValueObservation?
 
+    /// Keeps AppRouter's picture of this web view's scroll depth current
+    /// for the shell's Scroll-to-Top pill. The pages scroll in the web
+    /// view's own scroll view (window scrolling), so the native side can
+    /// see the depth directly — no page-side scroll reporting needed.
+    private var scrollObservation: NSKeyValueObservation?
+    private var lastScrolledDown = false
+
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
@@ -156,6 +163,17 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         canGoBackObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] observed, _ in
             guard let self else { return }
             AppRouter.shared.updateCanGoBack(observed.canGoBack, for: self.appTab)
+        }
+        scrollObservation = webView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+            guard let self else { return }
+            // Report only threshold crossings (~600pt down), not every
+            // scroll tick: the shell just needs to know whether its
+            // Scroll-to-Top pill belongs on screen.
+            let down = scrollView.contentOffset.y > 600
+            if down != self.lastScrolledDown {
+                self.lastScrolledDown = down
+                AppRouter.shared.updateScrolledDown(down, for: self.appTab)
+            }
         }
         AppRouter.shared.registerChrome(tab: appTab, canGoBack: webView.canGoBack, goBack: { [weak self] in
             self?.webView.goBack()
@@ -421,27 +439,19 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
 
     // MARK: Native chrome form (item 12)
 
-    /// The last chrome form this controller reported to its page.
+    /// The last chrome form this controller stamped on its page.
     private var reportedChromeForm: AppRouter.ChromeForm?
 
-    /// Measure the SYSTEM tab bar's real frame and report its form. A tall,
-    /// narrow bar at the right edge is the floating sidebar; a wide, short
-    /// bar at the bottom is the bottom bar. Guessing from size class was
-    /// wrong on the Duo-open portrait window (regular width, bottom bar),
-    /// which left the search sheet inset for a rail that wasn't there.
-    /// Reports go to AppRouter (the shell perches its Back button from it)
-    /// and into this tab's page (kh-chrome-sidebar / kh-chrome-bottom on
-    /// <html>, which the site's sheet-inset logic keys on).
+    /// The chrome is custom again (build 19), so there is no system tab
+    /// bar to measure: the shell computes the form of the rail it actually
+    /// drew and publishes it through AppRouter. This controller just keeps
+    /// its page stamped with that form (kh-chrome-sidebar /
+    /// kh-chrome-bottom on <html>, which the site's sheet-inset logic keys
+    /// on). Layout passes are when posture/rotation changes land, so the
+    /// stamp is refreshed here as well as on didFinish.
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        guard let tabBar = tabBarController?.tabBar, !tabBar.isHidden else { return }
-        let frame = tabBar.frame
-        guard frame.width > 0, frame.height > 0 else { return }
-        let form: AppRouter.ChromeForm = frame.height > frame.width * 1.5 ? .sidebar : .bottomBar
-        // The frame itself is republished on every layout pass (cheap; the
-        // router only notifies on change) so the shell's Back perch tracks
-        // rotations and posture changes, not just form flips.
-        AppRouter.shared.updateChromeForm(form, frame: frame)
+        let form = AppRouter.shared.chromeForm
         if form != reportedChromeForm {
             reportedChromeForm = form
             applyChromeFormToPage()
@@ -460,6 +470,9 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         showingOfflinePage = false
+        // A fresh page starts with no kh-chrome-* class; stamp the shell's
+        // current form even if no layout pass has intervened since load.
+        reportedChromeForm = AppRouter.shared.chromeForm
         applyChromeFormToPage()
         BackgroundDownloadManager.shared.refreshCookies()
         if let url = webView.url, url.host?.lowercased() == ComicsSite.appHost {

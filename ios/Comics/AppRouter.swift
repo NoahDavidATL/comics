@@ -31,7 +31,10 @@ final class AppRouter: ObservableObject {
     static let shared = AppRouter()
 
     @Published var selectedTab: AppTab {
-        didSet { activeCanGoBack = canGoBackByTab[selectedTab] ?? false }
+        didSet {
+            activeCanGoBack = canGoBackByTab[selectedTab] ?? false
+            activeScrolledDown = scrolledDownByTab[selectedTab] ?? false
+        }
     }
 
     /// The tab selected at launch, after applying any cold-launch route.
@@ -43,13 +46,20 @@ final class AppRouter: ObservableObject {
     /// value current via updateCanGoBack.
     @Published private(set) var activeCanGoBack = false
 
-    /// Which form the SYSTEM tab bar actually took — a tall floating sidebar
-    /// at the right edge, or the classic bottom bar. Measured from the real
-    /// tab bar frame by the tab controllers (see WebViewScreen), never
-    /// guessed from size class or orientation: on Noah's Duo-open portrait
-    /// window (regular width) the system still uses the bottom bar, and both
-    /// the shell's Back perch and the pages' sheet insets keyed wrong when
-    /// they guessed "regular width ⇒ sidebar" (Dec 29, 2026, item 12).
+    /// Whether the selected tab's web view is scrolled well down its page.
+    /// The shell's Scroll-to-Top pill shows itself from this; each tab's
+    /// controller keeps its own value current via updateScrolledDown.
+    @Published private(set) var activeScrolledDown = false
+
+    /// Which form the app's CUSTOM chrome took (build 19: the custom rail
+    /// that mimics the native bar) — a vertical capsule at the right edge,
+    /// or a horizontal capsule along the bottom. The shell computes and
+    /// publishes the form it actually drew; each tab's controller stamps it
+    /// on its page (kh-chrome-sidebar / kh-chrome-bottom), which the site's
+    /// sheet insets key on. The form must describe the custom rail's real
+    /// footprint — when it described a guessed or system form instead, the
+    /// search sheet inset for a rail that wasn't there (Dec 29, 2026,
+    /// item 12).
     enum ChromeForm {
         case sidebar
         case bottomBar
@@ -57,12 +67,8 @@ final class AppRouter: ObservableObject {
 
     @Published private(set) var chromeForm: ChromeForm = .bottomBar
 
-    /// The system tab bar's frame in window coordinates, as measured by the
-    /// tab controllers. The shell perches the standalone Back button from
-    /// the REAL bar — above the sidebar in sidebar form, docked flush with
-    /// the bar's top-right in bottom-bar form — instead of guessing offsets
-    /// (a guessed perch left the button half-clipped at the screen edge on
-    /// the Duo closed, Dec 29, 2026).
+    /// The custom nav pill's frame in window coordinates, as computed by
+    /// the shell's own layout (see ComicsTabShell.publishChrome).
     @Published private(set) var chromeBarFrame: CGRect = .zero
 
     func updateChromeForm(_ form: ChromeForm, frame: CGRect) {
@@ -74,6 +80,7 @@ final class AppRouter: ObservableObject {
     private var queuedRoutes: [AppTab: [AppTabRoute]] = [:]
     private var initialRoute: AppNavigationRouter.PendingRoute?
     private var canGoBackByTab: [AppTab: Bool] = [:]
+    private var scrolledDownByTab: [AppTab: Bool] = [:]
     private var chromeActions: [AppTab: (goBack: () -> Void, scrollToTop: () -> Void)] = [:]
 
     private init() {
@@ -169,6 +176,14 @@ final class AppRouter: ObservableObject {
     func updateCanGoBack(_ value: Bool, for tab: AppTab) {
         canGoBackByTab[tab] = value
         if tab == selectedTab { activeCanGoBack = value }
+    }
+
+    /// A tab's web view reports whether it is scrolled well down whenever
+    /// that crosses the shell's threshold (the controller throttles it to
+    /// threshold crossings, so this is not called per scroll tick).
+    func updateScrolledDown(_ value: Bool, for tab: AppTab) {
+        scrolledDownByTab[tab] = value
+        if tab == selectedTab { activeScrolledDown = value }
     }
 
     /// The rail's Back button: go back in the selected tab's web view.
