@@ -41,6 +41,23 @@ final class AppRouter: ObservableObject {
     /// Only this tab's web view shows the native launch loading overlay.
     let launchTab: AppTab
 
+    /// Whether the launch tab's native launch overlay is still up (cold
+    /// launch only). The shell draws NO custom chrome while this is true:
+    /// the overlay lives inside the launch tab's web view, underneath the
+    /// shell's chrome layer, so in build 19 the nav pill floated over the
+    /// loading screen (Noah, Dec 29 2026: "Expect no navigation to appear
+    /// during loading screen"). Starts true — every process start is a
+    /// cold launch into ComicsTabShell with the overlay up — and the
+    /// launch tab's controller clears it from dismissLaunchOverlay(), the
+    /// single funnel every dismissal path goes through (ready signal,
+    /// 30-second fallback, load failure), at the moment the overlay begins
+    /// its 0.45s fade, so the chrome fades in with the content reveal.
+    @Published private(set) var launchOverlayVisible = true
+
+    func setLaunchOverlayVisible(_ visible: Bool) {
+        if launchOverlayVisible != visible { launchOverlayVisible = visible }
+    }
+
     /// Whether the selected tab's web view can go back. The standalone Back
     /// button shows itself from this; each tab's controller keeps its own
     /// value current via updateCanGoBack.

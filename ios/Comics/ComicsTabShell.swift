@@ -20,6 +20,9 @@ import UIKit
 ///   vertical capsule on the trailing edge, vertically centered slightly
 ///   below center. Bottom form: a horizontal capsule along the bottom,
 ///   which hides while the keyboard is up, like the system bar.
+/// - Nothing of the chrome renders while the launch overlay is up
+///   (gated on AppRouter.launchOverlayVisible); it fades in with the
+///   overlay's dismissal, in both forms.
 /// - Back and Scroll-to-Top are NOT in the pill: each is its own small
 ///   glass pill floating just ABOVE the nav pill in the same cluster
 ///   (Back above the pill, Scroll-to-Top above Back), shown only when it
@@ -76,12 +79,25 @@ struct ComicsTabShell: View {
                 .toolbar(.hidden, for: .tabBar)
                 .ignoresSafeArea(edges: .top)
 
-                if sidebarForm {
-                    sidebarCluster(in: geo)
-                } else if !keyboardVisible {
-                    bottomCluster(in: geo)
+                // No chrome at all while the launch overlay is up: the
+                // overlay lives inside the launch tab's web view, below
+                // this layer, so an ungated cluster floats over the
+                // loading screen (build 19 bug, Noah Dec 29 2026). The
+                // gate is AppRouter.launchOverlayVisible, cleared by the
+                // launch controller as its overlay starts fading; the
+                // 0.45s easeOut below matches that fade, so the chrome
+                // fades in together with the content reveal.
+                if !router.launchOverlayVisible {
+                    if sidebarForm {
+                        sidebarCluster(in: geo)
+                            .transition(.opacity)
+                    } else if !keyboardVisible {
+                        bottomCluster(in: geo)
+                            .transition(.opacity)
+                    }
                 }
             }
+            .animation(.easeOut(duration: 0.45), value: router.launchOverlayVisible)
             .onAppear { publishChrome(sidebarForm: sidebarForm, in: geo) }
             .onChange(of: sidebarForm) { _, form in publishChrome(sidebarForm: form, in: geo) }
             .onChange(of: geo.size) { _, _ in publishChrome(sidebarForm: sidebarForm, in: geo) }

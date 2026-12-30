@@ -312,6 +312,11 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
 
         view.addSubview(overlay)
         launchOverlay = overlay
+        // Keep the shell's chrome hidden while this overlay is up (it is
+        // cleared in dismissLaunchOverlay). The router already starts in
+        // this state at cold launch; set it here too so the overlay and
+        // the gate can never disagree.
+        AppRouter.shared.setLaunchOverlayVisible(true)
 
         // Last-resort fallback so the overlay can never get permanently stuck
         // if the page stalls outright. It is deliberately generous: Noah asked
@@ -348,6 +353,12 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private func dismissLaunchOverlay() {
         guard !launchOverlayDismissed, let overlay = launchOverlay else { return }
         launchOverlayDismissed = true
+        // Every dismissal path funnels through here (the ready-signal path
+        // via maybeDismissLaunchOverlay, the 30s fallback, and load
+        // failure), so this is the one place the shell's chrome gate
+        // opens: the chrome fades in over the same 0.45s as the overlay's
+        // fade-out, reading as a single transition.
+        AppRouter.shared.setLaunchOverlayVisible(false)
         UIView.animate(withDuration: 0.45, delay: 0, options: [.curveEaseOut]) {
             overlay.alpha = 0
         } completion: { _ in
