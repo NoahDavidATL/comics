@@ -621,6 +621,9 @@ final class AppRouter: ObservableObject {
         registerNativeSeriesPresenter { [weak self] dir in
             self?.presentSeriesModal(dir) ?? false
         }
+        registerNativeIssuePresenter { path in
+            KHOnlineReader.present(path: path)
+        }
     }
 
     /// Present the native series page for a directory. Returns

@@ -21,6 +21,13 @@ final class OfflineComicReaderViewController: UIViewController {
     private var chromeVisible = true
     private var previousIdleTimerDisabled = false
 
+    /// Phase 3: the unified reader reports page turns and closing
+    /// so the online presenter can save progress to the server.
+    /// Nil for pure offline opens — behavior there is unchanged.
+    var onProgressChange: ((_ pageIndex: Int, _ pageCount: Int) -> Void)?
+    var onReaderClose: (() -> Void)?
+    private var closeReported = false
+
     private var pageDefaultsKey: String {
         "offlineReaderPage:" + OfflineComicStore.key(for: entry.path)
     }
@@ -84,6 +91,10 @@ final class OfflineComicReaderViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         UIApplication.shared.isIdleTimerDisabled = previousIdleTimerDisabled
+        if isBeingDismissed && !closeReported {
+            closeReported = true
+            onReaderClose?()
+        }
     }
 
     deinit {
@@ -228,6 +239,7 @@ final class OfflineComicReaderViewController: UIViewController {
         prevButton.alpha = prevButton.isEnabled ? 1.0 : 0.35
         nextButton.alpha = nextButton.isEnabled ? 1.0 : 0.35
         UserDefaults.standard.set(idx, forKey: pageDefaultsKey)
+        onProgressChange?(idx, total)
     }
 
     @objc private func pageDidChange() {

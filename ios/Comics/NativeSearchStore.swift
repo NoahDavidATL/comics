@@ -556,6 +556,86 @@ final class NativeSearchStore: ObservableObject {
         UserDefaults.standard.set(savedDirs, forKey: "kh.nativeSaved")
     }
 
+    // MARK: Online reader data (Phase 3)
+
+    struct KHBookMeta {
+        var id: String
+        var name: String
+        var rev: String
+        var size: Int64
+    }
+
+    /// GET /api/meta?path= — the book's id/rev/size, the same
+    /// metadata the web reader opens with.
+    func fetchBookMeta(path: String) async -> KHBookMeta? {
+        var comps = URLComponents(string: khSiteOrigin + "/api/meta")
+        comps?.queryItems = [URLQueryItem(name: "path", value: path)]
+        guard let url = comps?.url?.absoluteString,
+              let data = await fetchData(url),
+              let obj = parseJSON(data) as? [String: Any] else { return nil }
+        guard let id = khJStr(obj["id"]), let rev = khJStr(obj["rev"]) else { return nil }
+        let size = (obj["size"] as? NSNumber)?.int64Value ?? 0
+        return KHBookMeta(id: id, name: khJStr(obj["name"]) ?? "", rev: rev, size: size)
+    }
+
+    /// One byte range of a book's file from /api/pdf (inclusive
+    /// end, the download manager's chunk route). Accepts 200 or
+    /// 206 — the route streams the requested range either way.
+    func fetchPDFChunk(path: String, rev: String, start: Int64, end: Int64) async -> Data? {
+        var comps = URLComponents(string: khSiteOrigin + "/api/pdf")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "rev", value: rev),
+            URLQueryItem(name: "start", value: String(start)),
+            URLQueryItem(name: "end", value: String(end)),
+        ]
+        guard let urlString = comps?.url?.absoluteString,
+              let req = makeRequest(urlString) else { return nil }
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 || code == 206 else { return nil }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    /// GET /api/progress?path= — this reader's saved spot, if any.
+    func fetchProgress(path: String) async -> (page: Int, pages: Int, finished: Bool)? {
+        var comps = URLComponents(string: khSiteOrigin + "/api/progress")
+        comps?.queryItems = [URLQueryItem(name: "path", value: path)]
+        guard let url = comps?.url?.absoluteString,
+              let data = await fetchData(url),
+              let obj = parseJSON(data) as? [String: Any],
+              let prog = obj["progress"] as? [String: Any] else { return nil }
+        return (page: khJInt(prog["page"]) ?? 0,
+                pages: khJInt(prog["pages"]) ?? 0,
+                finished: (prog["finished"] as? NSNumber)?.boolValue ?? false)
+    }
+
+    /// The progress session stamp (the web reader's sid/seq): one
+    /// sid per app run, a seq that only ever increases, so the
+    /// server drops stale saves from older sessions.
+    private var progressSid: String =
+        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
+    private var progressSeq = 0
+
+    /// POST /api/progress in the web reader's shape, and mirror
+    /// the save into the local reads document so badges and
+    /// Continue rows agree without a refetch.
+    func saveProgress(id: String, path: String, title: String,
+                      pageIndex: Int, pageCount: Int) async {
+        progressSeq += 1
+        let save = khProgressSave(id: id, path: path, title: title,
+                                  pageIndex: pageIndex, pageCount: pageCount,
+                                  sid: progressSid, seq: progressSeq)
+        readsBooks[path] = KHReadState(page: save.page, pages: save.pages, done: save.finished)
+        readsDone = Set(readsBooks.filter { $0.value.done }.map { $0.key })
+        bump()
+        _ = await postJSON(khSiteOrigin + "/api/progress", save.body)
+    }
+
     // MARK: Payload application
 
     /// useCore(): the all-caps name fix, then dispName on every name;
