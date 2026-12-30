@@ -886,13 +886,13 @@ struct NativeCharView: View {
     }
     private func ctaForPaths(_ paths: [String]) -> (path: String, label: String)? {
         if let p = paths.first(where: { started($0) }) {
-            return (p, khReadLabel(p, started: true, done: false))
+            return (p, khReadLabel(started: true, path: p))
         }
         if let p = paths.first(where: { !store.readsDone.contains($0) }) {
-            return (p, khReadLabel(p, started: false, done: false))
+            return (p, khReadLabel(started: false, path: p))
         }
         if let p = paths.first {
-            return (p, khReadLabel(p, started: false, done: true))
+            return (p, "Read Again")
         }
         return nil
     }
@@ -924,7 +924,7 @@ struct NativeCharView: View {
         if let rec = roRecord {
             khOpenIssueFromOrder(p, groupName: rec.name, paths: rec.paths, router: router)
         } else {
-            khOpenIssue(p, router: router)
+            khOpenIssue(p, router: router) {}
         }
     }
 
@@ -1101,7 +1101,7 @@ struct NativeCharView: View {
                             })
                         } label: {
                             VStack(spacing: 4) {
-                                KHRemoteImage(urlString: apps[0].cover.map {
+                                KHRemoteImage(urlString: apps[0].cover.flatMap {
                                     store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
                                 })
                                 .frame(width: 86, height: 129)
@@ -1198,7 +1198,7 @@ struct NativeCharView: View {
     }
 
     private var azBody: some View {
-        let shown = m.filter { khFmtVisible(khFmtOf($0), fmt: fmt) }
+        let shown = m.filter { khFmtVisible($0, fmt: fmt) }
             .sorted { khNatCmp($0.n, $1.n) }
         return VStack(alignment: .leading, spacing: 10) {
             Text(store.r9Teams[name] != nil ? "\(name) Series" : "Series A–Z")
@@ -1258,7 +1258,7 @@ struct NativeCharView: View {
             if gi >= 0, let b = store.orders[gi].b, !b.isEmpty {
                 Text(b).font(.subheadline).foregroundStyle(.white.opacity(0.8))
             }
-            ForEach(segs) { seg in
+            ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
                 KHCharOrderSegmentView(seg: seg, groupName: name) { p in openBook(p) }
             }
         }
@@ -1342,7 +1342,7 @@ struct NativeCharView: View {
             Text(khXoProg(ch.read, ch.items.count).text)
                 .font(.caption).foregroundStyle(.white.opacity(0.65))
             if open {
-                ForEach(arcGroups, id: \.arc) { g in
+                ForEach(Array(arcGroups.enumerated()), id: \.offset) { _, g in
                     if !g.arc.isEmpty && g.rows.contains(where: { visiblePaths.contains($0.path) }) {
                         Text(g.arc).font(.subheadline.bold())
                             .foregroundStyle(.white.opacity(0.85))
@@ -1460,7 +1460,7 @@ struct NativeCharView: View {
                             Image(systemName: "checkmark").font(.system(size: 8).bold()).foregroundStyle(.white)
                         }
                     }
-                    KHRemoteImage(urlString: t.cover.map { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
+                    KHRemoteImage(urlString: t.cover.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
                         .frame(width: 44, height: 66)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                     VStack(alignment: .leading, spacing: 3) {
@@ -1879,7 +1879,7 @@ struct NativeLocView: View {
                     } label: {
                         HStack(spacing: 10) {
                             ForEach(locEvs.prefix(3), id: \.id) { item in
-                                KHRemoteImage(urlString: item.cover.map { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
+                                KHRemoteImage(urlString: item.cover.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
                                     .frame(width: 62, height: 93)
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                             }
@@ -1897,7 +1897,7 @@ struct NativeLocView: View {
                     Text("Issues").tag("issues")
                 }
                 .pickerStyle(.segmented)
-                ForEach(m.filter { khFmtVisible(khFmtOf($0), fmt: fmt) }, id: \.d) { lite in
+                ForEach(m.filter { khFmtVisible($0, fmt: fmt) }, id: \.d) { lite in
                     Button {
                         if !router.presentNativeSeries(lite.d) {
                             router.openFromNativeExplore(["kind": "series", "dir": lite.d]) { _ in }
@@ -1939,7 +1939,7 @@ struct NativeLocView: View {
                 }
             }
         }
-        .navigationDestination(item: $topicBinding) { t in
+        .navigationDestination(item: topicBinding) { t in
             NativeTopicView(name: t.name, rx: t.rx)
         }
     }

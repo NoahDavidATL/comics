@@ -779,3 +779,109 @@ private func khDecodeCXSets() -> [(artist: String, sets: [KHCXSet])] {
         return (artist: artist, sets: sets)
     }
 }
+
+// MARK: - Shared regex + book-name helpers (moved from
+// SearchMatcher so the test-target model files can use them)
+
+// MARK: - Regex helpers (JS RegExp, case-insensitive unless noted)
+
+final class KHRegexes {
+    static let shared = KHRegexes()
+    private var cache: [String: NSRegularExpression] = [:]
+
+    func re(_ pattern: String, caseInsensitive: Bool = true) -> NSRegularExpression? {
+        let key = (caseInsensitive ? "i:" : "s:") + pattern
+        if let hit = cache[key] { return hit }
+        let r = try? NSRegularExpression(pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : [])
+        if let r { cache[key] = r }
+        return r
+    }
+
+    func test(_ pattern: String, _ s: String, caseInsensitive: Bool = true) -> Bool {
+        guard let r = re(pattern, caseInsensitive: caseInsensitive) else { return false }
+        return r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    /// First match's capture groups (index 0 = whole match), or nil.
+    func groups(_ pattern: String, _ s: String, caseInsensitive: Bool = true) -> [String?]? {
+        guard let r = re(pattern, caseInsensitive: caseInsensitive),
+              let m = r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
+        return (0..<m.numberOfRanges).map { i -> String? in
+            let rg = m.range(at: i)
+            guard rg.location != NSNotFound, let swiftRange = Range(rg, in: s) else { return nil }
+            return String(s[swiftRange])
+        }
+    }
+
+    /// Global replace with a per-match transform (JS replace with a
+    /// function callback). Groups are passed like JS arguments.
+    func replace(_ s: String, _ pattern: String, caseInsensitive: Bool = true,
+                 _ transform: (String, [String?]) -> String) -> String {
+        guard let r = re(pattern, caseInsensitive: caseInsensitive) else { return s }
+        let matches = r.matches(in: s, range: NSRange(s.startIndex..., in: s))
+        if matches.isEmpty { return s }
+        var out = ""
+        var cursor = s.startIndex
+        for m in matches {
+            guard let whole = Range(m.range, in: s) else { continue }
+            out += s[cursor..<whole.lowerBound]
+            let groups: [String?] = (0..<m.numberOfRanges).map { i -> String? in
+                let rg = m.range(at: i)
+                guard rg.location != NSNotFound, let swiftRange = Range(rg, in: s) else { return nil }
+                return String(s[swiftRange])
+            }
+            out += transform(String(s[whole]), groups)
+            cursor = whole.upperBound
+        }
+        out += s[cursor...]
+        return out
+    }
+
+    /// Split on a regex separator (JS String.split with a RegExp).
+    func split(_ s: String, _ pattern: String) -> [String] {
+        guard let r = re(pattern) else { return [s] }
+        let matches = r.matches(in: s, range: NSRange(s.startIndex..., in: s))
+        if matches.isEmpty { return [s] }
+        var out: [String] = []
+        var cursor = s.startIndex
+        for m in matches {
+            guard let rg = Range(m.range, in: s) else { continue }
+            out.append(String(s[cursor..<rg.lowerBound]))
+            cursor = rg.upperBound
+        }
+        out.append(String(s[cursor...]))
+        return out
+    }
+}
+
+private let khDroids: Set<String> = ["C-3PO", "K-2SO", "R2-D2", "BB-8", "IG-88", "4-LOM", "BT-1", "L3-37",
+                                      "R5-D4", "IG-11", "BD-1", "BB-9E", "R4-P17", "C1-10P", "AP-5", "R2-KT",
+                                      "0-0-0", "BT-16", "IG-100", "R7-A7", "3PO"]
+
+/// dispName(n): display-name normalization (ordinals, droid names, dotted
+/// acronyms, DC casing).
+func khDispName(_ input: String) -> String {
+    let rx = KHRegexes.shared
+    var n = input
+    n = rx.replace(n, #"\b(\d+)(st|nd|rd|th)\b"#) { _, g in (g[1] ?? "") + (g[2] ?? "").lowercased() }
+    n = rx.replace(n, #"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*"#) { m, _ in
+        let u = m.uppercased()
+        return (khDroids.contains(u) && rx.test(#"\d"#, u)) ? u : m
+    }
+    n = rx.replace(n, #"9\s*-\s*11 20th Anniversary Tribute\s*[:\-]\s*The Four Fives"#) { _, _ in
+        "9/11 20th Anniversary Tribute: The Four Fives"
+    }
+    n = rx.replace(n, #"(^|[\s(\["'\/-])((?:[A-Za-z]\.){2,}(?:[A-Za-z](?![A-Za-z]))?)"#, caseInsensitive: false) { _, g in
+        (g[1] ?? "") + (g[2] ?? "").uppercased()
+    }
+    n = rx.replace(n, #"\bdc\b"#) { _, _ in "DC" }
+    return n
+}
+
+/// bookName(p): the file's display title (dispName of the base name,
+/// .pdf stripped — only .pdf, as on the web).
+func khBookName(_ p: String) -> String {
+    let last = p.split(separator: "/").last.map(String.init) ?? p
+    let stripped = KHRegexes.shared.replace(last, #"\.pdf$"#) { _, _ in "" }
+    return khDispName(stripped)
+}
