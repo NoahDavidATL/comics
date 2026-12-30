@@ -98,6 +98,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         requestPushPermission: function () { return call('requestPushPermission'); },
         openOfflineComic: function (path) { return call('openOfflineComic', { path: path }); },
         webAppReady: function () { return call('webAppReady'); },
+        searchDismissed: function () { return call('searchDismissed'); },
         setKeepAwake: function (enabled) { return call('setKeepAwake', { enabled: !!enabled }); },
         haptic: function (style) { return call('haptic', { style: style || 'light' }); },
         share: function (opts) { return call('share', { opts: opts || {} }); },
