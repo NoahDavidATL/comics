@@ -48,23 +48,92 @@ struct NativeLibraryView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @State private var tab: KHLibraryTab = .az
+    /// Item D/E state: whether the reader has picked a section
+    /// themselves this visit (the stored order's first slot
+    /// lands the Library only until then), the working order
+    /// the pill row renders (the store's order, or a live drag
+    /// permutation), and the info sheet.
+    @State private var userTouchedTab = false
+    @State private var dragOrder: [KHLibraryTab]? = nil
+    @State private var showInfo = false
+
+    /// The server section key for each tab (prefs.libOrder).
+    static func key(of tab: KHLibraryTab) -> String {
+        switch tab {
+        case .az: return "az"
+        case .publishers: return "pub"
+        case .myList: return "saved"
+        case .following: return "following"
+        case .downloads: return "downloads"
+        }
+    }
+    static func tab(forKey key: String) -> KHLibraryTab? {
+        KHLibraryTab.allCases.first { key(of: $0) == key }
+    }
+
+    /// The order in force: a guest (reads settled, not signed
+    /// in) always gets the default order (Item E gate); a
+    /// signed-in reader gets their saved order. Until reads
+    /// settle, the locally mirrored order stands.
+    private var effectiveOrder: [KHLibraryTab] {
+        if store.readsSettled && !store.signedIn {
+            return KHLibraryTab.allCases
+        }
+        return khLibOrderSanitized(store.libOrder).compactMap { Self.tab(forKey: $0) }
+    }
 
     /// The web builds the tab strip conditionally: My List
-    /// appears only when the saved list is non-empty.
+    /// appears only when the saved list is non-empty. The
+    /// strip's order is the effective order (or the live drag
+    /// permutation while a drag is in flight).
     private var tabs: [KHLibraryTab] {
-        KHLibraryTab.allCases.filter { $0 != .myList || !store.savedList.isEmpty }
+        (dragOrder ?? effectiveOrder).filter { $0 != .myList || !store.savedList.isEmpty }
+    }
+
+    /// Guests cannot reorder: the order is account-saved
+    /// (Item E). Until reads settle we don't know, so the
+    /// gate follows signedIn once settled; before that the
+    /// drag is allowed only when a saved order exists locally
+    /// AND reads haven't proven a guest — the commit itself
+    /// 403s for a guest and rolls back, but the info modal is
+    /// the specified guest surface, so a settled guest's hold
+    /// opens it instead (handled in the pill row).
+    private var canReorder: Bool { store.signedIn }
+
+    private func applyLanding() {
+        guard !userTouchedTab else { return }
+        let visible = tabs.map { Self.key(of: $0) }
+        if let key = khLibLandingKey(order: effectiveOrder.map { Self.key(of: $0) },
+                                     visible: visible),
+           let t = Self.tab(forKey: key), t != tab {
+            tab = t
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Library Section", selection: $tab) {
-                ForEach(tabs, id: \.self) { t in
-                    Text(t.rawValue).tag(t)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            // Item D: the web's Library pill row (.seg) — a
+            // horizontally scrolling row of capsule pills,
+            // selected pill filled, nothing ever truncates
+            // (the full-width segmented control cut off
+            // "Downloads" on Noah's Duo). A 0.5s hold arms a
+            // drag-to-reorder for signed-in readers; a guest's
+            // hold opens the info sheet instead (Item E).
+            KHLibraryPillRow(
+                tabs: tabs,
+                selection: $tab,
+                canReorder: canReorder,
+                onPick: { userTouchedTab = true },
+                onGuestHold: { showInfo = true },
+                onReorder: { newTabs in
+                    dragOrder = newTabs
+                },
+                onCommit: { newTabs in
+                    dragOrder = nil
+                    userTouchedTab = true
+                    Task { await store.setLibOrder(newTabs.map { Self.key(of: $0) }) }
+                },
+                onCancelDrag: { dragOrder = nil })
 
             Group {
                 switch tab {
@@ -98,35 +167,301 @@ struct NativeLibraryView: View {
         .onChange(of: store.savedList) { _, next in
             if next.isEmpty && tab == .myList { tab = .az }
         }
+        .onChange(of: store.libOrder) { _, _ in applyLanding() }
+        .onChange(of: store.signedIn) { _, _ in applyLanding() }
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
+        // Item E: the info affordance (the app's fa-info
+        // glyph, as on the character page) at the top right
+        // of the Library, on the title row.
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showInfo = true } label: {
+                    KHFAIcon(def: KHFA.info, height: 20)
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("About the Library")
+            }
+        }
+        .sheet(isPresented: $showInfo) {
+            KHLibraryInfoView(signedIn: store.signedIn)
+        }
         // The Home Screen Downloads Quick Action lands here.
         .onChange(of: router.downloadsShortcutToken) { _, _ in
+            userTouchedTab = true
             tab = .downloads
         }
         .onAppear {
-            if router.downloadsShortcutToken > 0 { tab = .downloads }
+            if router.downloadsShortcutToken > 0 {
+                userTouchedTab = true
+                tab = .downloads
+            } else {
+                applyLanding()
+            }
         }
     }
 }
 
-/// The List / Cover view-mode toggle (Noah, Dec 30): a
-/// standard segmented control bound to the persisted mode —
-/// the same @AppStorage key in every series listing, so the
-/// choice sticks across launches and across sections. Default
-/// is Cover, the presentation Noah said he liked.
-private struct KHLibraryModePicker: View {
-    @Binding var modeRaw: String
+/// Item D's pill row: web .seg dimensions (38pt pills, 14pt
+/// horizontal padding, 6pt gaps, selected = white fill/black
+/// text, idle = transparent with a hairline border), in a
+/// horizontal ScrollView so no label ever truncates. The
+/// visual pill is 38pt; 3pt of clear padding above and below
+/// keeps the hit height at 44pt. Reorder: a 0.5s long-press
+/// arms a drag (the pill lifts — scale + shadow — and the row
+/// stops scrolling so the two gestures never fight); moving
+/// horizontally permutes the working order live by pill
+/// midpoints; release commits through the store's prefs
+/// write. A normal swipe scrolls, untouched.
+struct KHLibraryPillRow: View {
+    let tabs: [KHLibraryTab]
+    @Binding var selection: KHLibraryTab
+    let canReorder: Bool
+    let onPick: () -> Void
+    let onGuestHold: () -> Void
+    let onReorder: ([KHLibraryTab]) -> Void
+    let onCommit: ([KHLibraryTab]) -> Void
+    let onCancelDrag: () -> Void
+
+    @State private var dragging: KHLibraryTab? = nil
+    @State private var dragX: CGFloat = 0
+    @State private var frames: [KHLibraryTab: CGRect] = [:]
+    @State private var guestHoldFired = false
+
+    private struct FrameKey: PreferenceKey {
+        static var defaultValue: [KHLibraryTab: CGRect] = [:]
+        static func reduce(value: inout [KHLibraryTab: CGRect],
+                           nextValue: () -> [KHLibraryTab: CGRect]) {
+            value.merge(nextValue()) { _, new in new }
+        }
+    }
 
     var body: some View {
-        Picker("View Mode", selection: $modeRaw) {
-            Text("List").tag(KHLibraryViewMode.list.rawValue)
-            Text("Cover").tag(KHLibraryViewMode.cover.rawValue)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(tabs, id: \.self) { t in
+                    pill(t)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 3)
         }
-        .pickerStyle(.segmented)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .scrollDisabled(dragging != nil)
+        .coordinateSpace(name: "libPills")
+        .onPreferenceChange(FrameKey.self) { frames = $0 }
+        .frame(height: 44)
+    }
+
+    private func pill(_ t: KHLibraryTab) -> some View {
+        let isDrag = dragging == t
+        return Text(t.rawValue)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(selection == t ? Color.black : Color.white)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 38)
+            .background(selection == t ? Color.white : Color.clear, in: Capsule())
+            .overlay {
+                if selection != t {
+                    Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                }
+            }
+            .scaleEffect(isDrag ? 1.07 : 1)
+            .shadow(color: .black.opacity(isDrag ? 0.55 : 0), radius: 8, x: 0, y: 3)
+            .zIndex(isDrag ? 2 : 1)
+            .background(
+                GeometryReader { g in
+                    Color.clear.preference(key: FrameKey.self,
+                                           value: [t: g.frame(in: .named("libPills"))])
+                })
+            .onTapGesture {
+                if dragging == nil {
+                    onPick()
+                    selection = t
+                }
+            }
+            .gesture(dragGesture(for: t))
+            .accessibilityAddTraits(selection == t ? [.isSelected] : [])
+    }
+
+    /// Long-press (0.5s) sequenced into a horizontal drag.
+    /// SwiftUI delivers the long-press first; only then do
+    /// drag movements reach us, which is what keeps a plain
+    /// swipe scrolling the row instead of reordering it.
+    private func dragGesture(for t: KHLibraryTab) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.5)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("libPills")))
+            .onEnded { _ in
+                guestHoldFired = false
+                if dragging == t {
+                    dragging = nil
+                    onCommit(tabs)
+                }
+            }
+            .onChanged { value in
+                guard canReorder else {
+                    if case .first(true) = value, !guestHoldFired {
+                        // A guest's hold: surface the info
+                        // sheet (Item E) rather than arming.
+                        guestHoldFired = true
+                        onGuestHold()
+                    }
+                    return
+                }
+                switch value {
+                case .first(true):
+                    if dragging == nil {
+                        dragging = t
+                        dragX = frames[t]?.midX ?? 0
+                    }
+                case .second(true, let drag):
+                    guard dragging == t, let drag else { return }
+                    dragX = drag.location.x
+                    reorder(toMidX: dragX, moving: t)
+                default:
+                    break
+                }
+            }
+    }
+
+    /// Live permutation: when the dragged pill's center
+    /// crosses a sibling's midpoint, swap them in the
+    /// working order (the parent re-renders from it).
+    private func reorder(toMidX x: CGFloat, moving t: KHLibraryTab) {
+        guard let from = tabs.firstIndex(of: t) else { return }
+        var target = from
+        for (i, sib) in tabs.enumerated() where sib != t {
+            guard let f = frames[sib] else { continue }
+            if x > f.midX && i > from { target = max(target, i) }
+            if x < f.midX && i < from { target = min(target, i) }
+        }
+        if target != from {
+            var next = tabs
+            next.remove(at: from)
+            next.insert(t, at: target)
+            onReorder(next)
+        }
+    }
+}
+
+/// Item E's info sheet: the Library's gestures in plain
+/// language, web-parity tone, plus the guest line.
+struct KHLibraryInfoView: View {
+    let signedIn: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Press and hold a tab pill, then drag to reorder the tabs. The Library opens on whichever tab is first.")
+                Text("Tap the icon beside All / Books / Issues to switch between list and cover views.")
+                Text("Use the letter rail on the right edge of the A–Z cover view to jump straight to a letter.")
+                if !signedIn {
+                    Text("Reordering is saved to your account, so it needs sign-in.")
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                Spacer()
+            }
+            .font(.body)
+            .foregroundStyle(.white)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+            .navigationTitle("Using the Library")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// The List / Cover view-mode toggle. Build 44 shipped a
+/// segmented List/Cover Picker; Item C (Noah's pick, Dec 30)
+/// replaces it with ONE icon button showing the view you'll
+/// switch TO: Cover view shows fa-list-ul (tap for List),
+/// List view shows fa-grip (tap for Cover). Same persisted
+/// @AppStorage key in every series listing, so the choice
+/// sticks across launches and across sections; Cover stays
+/// the default. The glyph is ~18pt inside a 44pt target.
+/// Placement (Noah's correction, Dec 30 12:52): never its
+/// own row — it sits at the RIGHT end of the surface's top
+/// filter/control row (in A–Z, the same row as the
+/// All/Books/Issues bar, which takes ~55% of the width).
+struct KHLibraryModeToggle: View {
+    @Binding var modeRaw: String
+
+    private var mode: KHLibraryViewMode {
+        KHLibraryViewMode(rawValue: modeRaw) ?? .cover
+    }
+
+    var body: some View {
+        Button {
+            modeRaw = (mode == .cover ? KHLibraryViewMode.list
+                       : KHLibraryViewMode.cover).rawValue
+        } label: {
+            // A BARE icon (Noah, Dec 30 12:55): no pill, no
+            // background fill, no border — just the glyph in
+            // the standard foreground color on the screen's
+            // black background. The glyph is ~18pt (aligned
+            // with the All/Books/Issues bar beside it); the
+            // label's clear 56x48 frame is the invisible tap
+            // area (>= 44pt) and does not change the row's
+            // layout (the bar's own row height is 50 with its
+            // padding).
+            KHFAIcon(def: mode == .cover ? KHFA.listUl : KHFA.grip, height: 18)
+                .frame(width: 56, height: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .accessibilityLabel(mode == .cover ? "Switch to List View" : "Switch to Cover View")
+    }
+}
+
+/// Item B: the web's compact option bar (.fmtf / .kindf in
+/// home.css) — an inline pill container (3pt padding, 4pt
+/// gaps, white 8% background) hugging its labels, NOT a
+/// full-width segmented control. Buttons are 36pt tall
+/// (web min-height) and at least 64pt wide (web min-width)
+/// at 13pt semibold; the row adds 4pt of clear padding above
+/// and below so the hit area reaches 44pt. Selected: white
+/// 18% fill, white text; unselected: #d1d1d6 on clear.
+struct KHCompactOptionBar<Option: Hashable>: View {
+    let options: [(value: Option, label: String)]
+    @Binding var selection: Option
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(options, id: \.value) { opt in
+                Button {
+                    selection = opt.value
+                } label: {
+                    Text(opt.label)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(minWidth: 64, minHeight: 36)
+                        .padding(.horizontal, 8)
+                        .background(selection == opt.value
+                                    ? Color.white.opacity(0.18) : Color.clear,
+                                    in: Capsule())
+                        .foregroundStyle(selection == opt.value
+                                         ? Color.white
+                                         : Color(red: 209 / 255, green: 209 / 255, blue: 214 / 255))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == opt.value ? [.isSelected] : [])
+            }
+        }
+        .padding(3)
+        .background(Color.white.opacity(0.08), in: Capsule())
+        .padding(.vertical, 4)
     }
 }
 
@@ -148,7 +483,7 @@ extension KHLibraryModeHost {
 /// One cover tile in Cover mode: the series cover with its
 /// name and count under it, tapping through to the same
 /// series page as List mode.
-private struct KHLibraryCoverTile: View {
+struct KHLibraryCoverTile: View {
     let lite: KHSeriesLite
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
@@ -182,38 +517,109 @@ private struct KHLibraryCoverTile: View {
 }
 
 /// A cover grid over A–Z sections: same section data as the
-/// indexed list, covers side by side, several per row.
-private struct KHLibraryCoverGrid: View {
+/// indexed list, covers side by side, several per row. Item E
+/// (Dec 30): the COVER view gets the letter rail the list
+/// view's UITableView index always had — a right-edge A–Z
+/// rail (iOS section-index style); tapping or scrubbing a
+/// letter jumps straight to that letter's section header.
+/// Letters with no section render dimmed and inert.
+struct KHLibraryCoverGrid: View {
     let sections: [KHAZSection]
+
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
+    @State private var railLetter: String? = nil
+
+    /// Rail order: any non-A–Z section key first (e.g. "#"),
+    /// then A–Z. Every A–Z letter shows, present or not.
+    private var railLetters: [String] {
+        let present = sections.map(\.letter)
+        let extras = present.filter { !("A"..."Z").contains($0) }
+        return extras + (65...90).map { String(UnicodeScalar($0)) }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ZStack(alignment: .trailing) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(sections, id: \.letter) { section in
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(section.letter)
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 16)
+                                LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+                                    ForEach(section.rows, id: \.d) { lite in
+                                        KHLibraryCoverTile(lite: lite)
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                            }
+                            .id("azsec-" + section.letter)
+                        }
+                    }
+                    .padding(.vertical, 12)
+                    .padding(.trailing, 18)
+                }
+                // The letter rail: a narrow right-edge column.
+                // One drag gesture handles tap and scrub; the
+                // letter under the finger maps by position.
+                GeometryReader { geo in
+                    let letters = railLetters
+                    VStack(spacing: 0) {
+                        ForEach(letters, id: \.self) { letter in
+                            Text(letter)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(sections.contains { $0.letter == letter }
+                                                 ? Color.white : Color.white.opacity(0.25))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .frame(width: 16, height: geo.size.height)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { v in
+                                guard !letters.isEmpty else { return }
+                                let idx = min(max(0, Int(v.location.y / max(1, geo.size.height) * CGFloat(letters.count))), letters.count - 1)
+                                let letter = letters[idx]
+                                if letter != railLetter {
+                                    railLetter = letter
+                                    if sections.contains(where: { $0.letter == letter }) {
+                                        proxy.scrollTo("azsec-" + letter, anchor: .top)
+                                    }
+                                }
+                            }
+                            .onEnded { _ in railLetter = nil }
+                    )
+                }
+                .frame(width: 16)
+                .padding(.vertical, 8)
+            }
+        }
+    }
+}
+
+/// The flat cover grid WITHOUT its own ScrollView, for
+/// hosts that already scroll (the character page's Series
+/// list, Item F.6).
+struct KHLibraryFlatCoverGridInline: View {
+    let series: [KHSeriesLite]
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                ForEach(sections, id: \.letter) { section in
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(section.letter)
-                            .font(.title3.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-                            ForEach(section.rows, id: \.d) { lite in
-                                KHLibraryCoverTile(lite: lite)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                    }
-                }
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+            ForEach(series, id: \.d) { lite in
+                KHLibraryCoverTile(lite: lite)
             }
-            .padding(.vertical, 12)
         }
     }
 }
 
 /// A cover grid over one flat series list (Publishers, My
 /// List): same items, same order as the list presentation.
-private struct KHLibraryFlatCoverGrid: View {
+struct KHLibraryFlatCoverGrid: View {
     let series: [KHSeriesLite]
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
@@ -292,15 +698,22 @@ private struct LibraryAZView: View, KHLibraryModeHost {
                 .map { khLiteOf($0, store: store) }
                 .filter { khFmtVisible($0, fmt: fmt) })
             VStack(spacing: 0) {
-                Picker("Format", selection: $fmt) {
-                    Text("All").tag("all")
-                    Text("Books").tag("books")
-                    Text("Issues").tag("issues")
+                // Items B + C (Noah's correction, Dec 30
+                // 12:52): ONE combined row — the web's .fmtf
+                // bar (All / Books / Issues) at its natural
+                // ~55% width on the left, the layout toggle
+                // icon at the right end of the SAME row. No
+                // separate toggle row.
+                HStack(alignment: .center, spacing: 8) {
+                    KHCompactOptionBar(options: [(value: "all", label: "All"),
+                                                 (value: "books", label: "Books"),
+                                                 (value: "issues", label: "Issues")],
+                                       selection: $fmt)
+                    Spacer()
+                    KHLibraryModeToggle(modeRaw: $modeRaw)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 16)
                 .padding(.bottom, 8)
-                KHLibraryModePicker(modeRaw: $modeRaw)
                 if mode == .cover {
                     KHLibraryCoverGrid(sections: sections)
                 } else {
@@ -427,13 +840,16 @@ private struct LibraryPublishersView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Format", selection: $format) {
-                ForEach(KHLibraryFormat.allCases, id: \.self) { f in
-                    Text(f.rawValue).tag(f)
-                }
+            // Item B: the web's .kindf bar (All / Comics /
+            // Magazines), compact and content-width.
+            HStack {
+                KHCompactOptionBar(options: KHLibraryFormat.allCases.map {
+                                       (value: $0, label: $0.rawValue)
+                                   },
+                                   selection: $format)
+                Spacer()
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
             .padding(.bottom, 8)
             let rows = khPublisherRows(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) },
                                        format: format)
@@ -501,8 +917,14 @@ struct PublisherSeriesView: View, KHLibraryModeHost {
 
     var body: some View {
         VStack(spacing: 0) {
-            KHLibraryModePicker(modeRaw: $modeRaw)
-                .padding(.top, 8)
+            // Item C placement: the toggle at the right end
+            // of the surface's first control row.
+            HStack {
+                Spacer()
+                KHLibraryModeToggle(modeRaw: $modeRaw)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
             if mode == .cover {
                 KHLibraryFlatCoverGrid(series: group.series)
             } else {
@@ -593,7 +1015,11 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
                     }
                     if !store.savedDirs.isEmpty {
                         VStack(spacing: 0) {
-                            KHLibraryModePicker(modeRaw: $modeRaw)
+                            HStack {
+                                Spacer()
+                                KHLibraryModeToggle(modeRaw: $modeRaw)
+                            }
+                            .padding(.horizontal, 16)
                             if mode == .cover {
                                 KHLibraryFlatCoverGrid(series: store.savedDirs.compactMap { dir in
                                     store.byDir[dir].map { khLiteOf($0, store: store) }
@@ -853,6 +1279,7 @@ private struct LibraryDownloadsView: View {
     @State private var deleteTarget: DLItem? = nil
     @State private var deleteGroup: DLGroup? = nil
     @State private var optionsItem: DLItem? = nil
+    @State private var showSmart = false
     // The web's Smart Downloads settings (offline.js DEFAULT_SMART
     // + setSmartPrefs clamping): enabled, keepNext 1...3,
     // autoRemove, limitGb 0.5...10 in 0.5 steps.
@@ -888,14 +1315,33 @@ private struct LibraryDownloadsView: View {
             } else {
                 List {
                     Section {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Smart Downloads")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                            Text(smartCardText)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.65))
+                        // Item G: the summary block is the
+                        // entry point, as on web — tapping it
+                        // opens the Smart Downloads options
+                        // sheet (openSmartDownloads). It used
+                        // to be inert text with the controls
+                        // stranded in a section at the very
+                        // bottom of the list.
+                        Button {
+                            showSmart = true
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Smart Downloads")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                    Text(smartCardText)
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.65))
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.35))
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         HStack {
                             Text("On This Device")
                                 .foregroundStyle(.white)
@@ -923,48 +1369,11 @@ private struct LibraryDownloadsView: View {
                             }
                         }
                     }
-                    Section {
-                        Toggle("Smart Downloads", isOn: $smartOn)
-                        if smartOn {
-                            Picker("Keep Next Unread Issues", selection: $smartKeepNext) {
-                                ForEach(1...3, id: \.self) { n in
-                                    Text("\(n)").tag(n)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            Toggle("Auto-Remove Finished Issues", isOn: $smartAutoRemove)
-                            HStack {
-                                Text("Limit")
-                                Spacer()
-                                Button {
-                                    smartLimitGb = KHSmartPrefs.clamped(
-                                        enabled: true, keepNext: 2, autoRemove: true,
-                                        limitGb: smartLimitGb - 0.5).limitGb
-                                } label: {
-                                    Image(systemName: "minus.circle")
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Decrease Limit")
-                                Text(String(format: smartLimitGb == smartLimitGb.rounded() ? "%.0f GB" : "%.1f GB", smartLimitGb))
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(minWidth: 52)
-                                Button {
-                                    smartLimitGb = KHSmartPrefs.clamped(
-                                        enabled: true, keepNext: 2, autoRemove: true,
-                                        limitGb: smartLimitGb + 0.5).limitGb
-                                } label: {
-                                    Image(systemName: "plus.circle")
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Increase Limit")
-                            }
-                        }
-                    } header: {
-                        Text("Smart Downloads")
-                    } footer: {
-                        Text(smartOn ? smartPrefs.approxNote
-                                     : "Automatically Saves Next Unread Issues")
-                    }
+                    // The Smart Downloads controls live in
+                    // the options sheet off the summary block
+                    // now (Item G) — the web's one surface for
+                    // them; this bottom section is gone so the
+                    // two can never diverge.
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -976,6 +1385,10 @@ private struct LibraryDownloadsView: View {
                     Button(editing ? "Done" : "Edit") { editing.toggle() }
                 }
             }
+        }
+        .sheet(isPresented: $showSmart) {
+            KHSmartDownloadsSheet(smartOn: $smartOn, keepNext: $smartKeepNext,
+                                  autoRemove: $smartAutoRemove, limitGb: $smartLimitGb)
         }
         .confirmationDialog(
             deleteTarget.map { "Delete \($0.title) from this device?" } ?? "",
@@ -1078,7 +1491,17 @@ private struct LibraryDownloadsView: View {
 
     private func coverURL(_ item: DLItem) -> String? {
         if let e = item.entry { return store.downloadCoverURL(for: e) }
-        return item.coverUrl.isEmpty ? nil : item.coverUrl
+        // Item G: a queued/downloading item has no entry yet,
+        // and its stored coverUrl is the web layer's
+        // root-relative URL when the web queued it — returned
+        // raw, the image loader could never fetch it (no
+        // host), so in-progress rows were permanently blank.
+        // Resolve it exactly like an entry's (build-44 rule),
+        // with the covers-map art as the fallback.
+        return khDownloadCoverURL(entryCoverUrl: item.coverUrl,
+                                  origin: khSiteOrigin,
+                                  fallback: store.coverCardURL(path: item.path)
+                                            ?? store.coverURL(path: item.path))
     }
 
     private func readText(_ item: DLItem) -> String {
@@ -1222,6 +1645,146 @@ private struct LibraryDownloadsView: View {
 }
 
 // MARK: - Downloads series detail (§14, ndDetailHtml)
+
+/// Item G: the Smart Downloads options sheet — the web's
+/// openSmartDownloads panel (home.js), same option set,
+/// labels and order: the master switch with its caption,
+/// Keep Next Unread Issues (1–3) with its caption,
+/// Auto-Remove Finished Issues with its caption, then the
+/// Storage Limit stepper box and the approximate-issues
+/// note, and a primary Done. Every control writes the same
+/// @AppStorage keys the enforcement model (KHSmartPrefs via
+/// SmartDownloadsModel) reads, so what the sheet shows is
+/// what gets enforced, and the summary block re-renders from
+/// the same values the moment the sheet closes.
+struct KHSmartDownloadsSheet: View {
+    @Binding var smartOn: Bool
+    @Binding var keepNext: Int
+    @Binding var autoRemove: Bool
+    @Binding var limitGb: Double
+    @Environment(\.dismiss) private var dismiss
+
+    private var prefs: KHSmartPrefs {
+        KHSmartPrefs.clamped(enabled: smartOn, keepNext: keepNext,
+                             autoRemove: autoRemove, limitGb: limitGb)
+    }
+    private var limitText: String {
+        (limitGb == limitGb.rounded()
+         ? String(format: "%.0f", limitGb) : String(format: "%.1f", limitGb))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Runs automatically while the app is open and online.")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                    optionRow(title: "Smart Downloads",
+                              caption: "Quietly save upcoming unread issues from series you are reading.") {
+                        Toggle("", isOn: $smartOn)
+                            .labelsHidden()
+                    }
+                    if smartOn {
+                        optionRow(title: "Keep Next Unread Issues",
+                                  caption: "How many issues ahead to keep saved per active series.") {
+                            Picker("Keep Next Unread Issues", selection: $keepNext) {
+                                ForEach(1...3, id: \.self) { n in
+                                    Text("\(n)").tag(n)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 132)
+                        }
+                        optionRow(title: "Auto-Remove Finished Issues",
+                                  caption: "Delete smart-downloaded issues once you mark them finished.") {
+                            Toggle("", isOn: $autoRemove)
+                                .labelsHidden()
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Storage Limit")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            HStack(spacing: 12) {
+                                KHFAIcon(def: KHFA.arrowDown, height: 16)
+                                    .foregroundStyle(.white.opacity(0.85))
+                                Text("Smart Downloads")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Button {
+                                    limitGb = KHSmartPrefs.clamped(
+                                        enabled: true, keepNext: 2, autoRemove: true,
+                                        limitGb: limitGb - 0.5).limitGb
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                        .font(.title3)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Decrease Limit")
+                                HStack(alignment: .firstTextBaseline, spacing: 1) {
+                                    Text(limitText)
+                                        .font(.headline)
+                                    Text("GB")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.65))
+                                }
+                                .frame(minWidth: 52)
+                                Button {
+                                    limitGb = KHSmartPrefs.clamped(
+                                        enabled: true, keepNext: 2, autoRemove: true,
+                                        limitGb: limitGb + 0.5).limitGb
+                                } label: {
+                                    Image(systemName: "plus.circle")
+                                        .font(.title3)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Increase Limit")
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 10))
+                            Text(prefs.approxNote)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
+                    }
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("Done")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                }
+                .padding(20)
+            }
+            .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+            .navigationTitle("Smart Downloads")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func optionRow<Control: View>(title: String, caption: String,
+                                          @ViewBuilder control: () -> Control) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            Spacer()
+            control()
+        }
+    }
+}
 
 private struct DownloadSeriesDetailView: View {
     let seriesDir: String

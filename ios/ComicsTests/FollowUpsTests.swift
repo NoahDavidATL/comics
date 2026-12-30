@@ -305,6 +305,7 @@ final class FAIconPathTests: XCTestCase {
             (KHFA.ellipsisVertical, 128, 512),
             (KHFA.thumbsDown, 512, 512), (KHFA.thumbsUp, 512, 512),
             (KHFA.fire, 448, 512),
+            (KHFA.listUl, 512, 512), (KHFA.grip, 512, 512),
             (KHFA.bellStroke, 24, 24), (KHFA.plusStroke, 24, 24),
             (KHFA.saveImage, 24, 24), (KHFA.xStroke, 24, 24),
         ]

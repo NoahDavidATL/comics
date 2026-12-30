@@ -120,3 +120,52 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(khByteText(1_073_741_824), "1.0 GB")
     }
 }
+
+/// Item D (Dec 30): the Library section order — sanitize,
+/// landing selection, default fallback. The persistence
+/// round-trip is sanitize(setLibOrder input) == what
+/// loadReads applies from the server's libOrder (both sides
+/// run the same rule; the server's cleanLibOrder mirrors it).
+final class LibOrderTests: XCTestCase {
+
+    func testSanitizeKeepsFullPermutation() {
+        XCTAssertEqual(khLibOrderSanitized(["downloads", "az"]),
+                       ["downloads", "az", "pub", "saved", "following"])
+    }
+
+    func testSanitizeDropsUnknownAndDupes() {
+        XCTAssertEqual(khLibOrderSanitized(["az", "bogus", "az", "pub", "saved", "following", "downloads"]),
+                       khLibOrderDefault)
+    }
+
+    func testSanitizeEmptyIsDefault() {
+        XCTAssertEqual(khLibOrderSanitized([]), khLibOrderDefault)
+        XCTAssertEqual(khLibOrderDefault, ["az", "pub", "saved", "following", "downloads"])
+    }
+
+    func testRoundTrip() {
+        let stored = khLibOrderSanitized(["following", "downloads", "az", "pub", "saved"])
+        XCTAssertEqual(khLibOrderSanitized(stored), stored)
+    }
+
+    func testLandingIsFirstVisibleSlot() {
+        XCTAssertEqual(khLibLandingKey(order: ["downloads", "az", "pub", "saved", "following"],
+                                       visible: ["az", "pub", "saved", "following", "downloads"]),
+                       "downloads")
+    }
+
+    func testLandingSkipsHiddenMyList() {
+        // My List first in the order but hidden (empty saved
+        // list): landing falls to the next visible slot.
+        XCTAssertEqual(khLibLandingKey(order: ["saved", "following", "az", "pub", "downloads"],
+                                       visible: ["az", "pub", "following", "downloads"]),
+                       "following")
+    }
+
+    func testLandingFallsBackToFirstVisible() {
+        // An empty stored order sanitizes to the default, so
+        // the default's first visible slot wins.
+        XCTAssertEqual(khLibLandingKey(order: [], visible: ["pub", "az"]), "az")
+        XCTAssertNil(khLibLandingKey(order: khLibOrderDefault, visible: []))
+    }
+}

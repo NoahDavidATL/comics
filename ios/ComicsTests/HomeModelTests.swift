@@ -675,3 +675,59 @@ final class EnforceHomeTests: XCTestCase {
         XCTAssertEqual(out.map { $0.id }, [0, 1])
     }
 }
+
+    // MARK: Home Edition parsing (Item A, Dec 30)
+
+    func testHomeEditionParsesFullShape() {
+        let json: [String: Any] = [
+            "edition": "2026-12-30-am",
+            "generatedAt": "2026-12-30T09:05:00Z",
+            "hero": ["pid": "p1", "art": "https://x/art.jpg", "logo": "https://x/logo.png"],
+            "hero2": ["pid": "p2"],
+            "rows": [
+                ["title": "Three Picks For You", "kind": "picks",
+                 "cards": [["t": "Alpha", "pid": "p3", "wide": true]]],
+                ["title": "Some Row", "kind": "row",
+                 "cards": [["t": "Beta", "mt": "12 issues", "series": "Beta (2020)",
+                            "img": "/api/cover?k=abc&v=1"]]],
+            ],
+            "pitches": [
+                "p1": ["id": "p1", "name": "Hero Series", "dir": "Hero Series (2020)", "head": "H"],
+                "p3": ["id": "p3", "name": "Pick Series", "dir": "Pick Series (2021)"],
+            ],
+            "picksAlt": [
+                [["t": "Alt", "pid": "p3", "wide": true]],
+            ],
+        ]
+        let ed = khParseHomeEdition(json)
+        XCTAssertNotNil(ed)
+        XCTAssertEqual(ed?.label, "Morning Edition")
+        XCTAssertEqual(ed?.hero?.id, "p1")
+        XCTAssertEqual(ed?.heroArt, "https://x/art.jpg")
+        XCTAssertEqual(ed?.hero2?.id, "p2")
+        XCTAssertEqual(ed?.rows.count, 2)
+        XCTAssertEqual(ed?.rows.first?.kind, "picks")
+        XCTAssertEqual(ed?.rows.last?.cards.first?.series, "Beta (2020)")
+        XCTAssertEqual(ed?.picksAlt.count, 1)
+        XCTAssertEqual(ed?.pitches.count, 2)
+    }
+
+    func testHomeEditionEveningLabel() {
+        let ed = khParseHomeEdition(["edition": "2026-12-30-pm", "rows": [], "pitches": [:]])
+        XCTAssertEqual(ed?.label, "Evening Edition")
+    }
+
+    func testHomeEditionRejectsMalformed() {
+        XCTAssertNil(khParseHomeEdition(["rows": []]))
+        XCTAssertNil(khParseHomeEdition(["edition": "bogus", "rows": [], "pitches": [:]]))
+        XCTAssertNil(khParseHomeEdition(["edition": "2026-12-30-am"]))
+    }
+
+    func testPitchFromJSONMapsFields() {
+        let p = khPitchFromJSON(["id": "x", "name": "N", "dir": "D (2020)", "n": 7,
+                                 "years": ["1963", "1970"], "evparts": ["a", "b"]])
+        XCTAssertEqual(p.id, "x")
+        XCTAssertEqual(p.n, 7)
+        XCTAssertEqual(p.years, "1963–1970")
+        XCTAssertEqual(p.evparts, ["a", "b"])
+    }

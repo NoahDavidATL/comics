@@ -59,11 +59,14 @@ struct NativeExploreView: View {
             // typing switches to the Explore global search
             // (§13), exactly like the web's single explore
             // search box. Placeholder per Noah's wording.
+            // Item B: styled as the web's search field
+            // (.sbox input in home.css): 46pt tall, 12pt
+            // radius, solid #2c2c2e, 14pt horizontal padding,
+            // the magnifier at the RIGHT.
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.white.opacity(0.5))
                 TextField("Filter Events, Characters, etc\u{2026}", text: $gsQuery)
                     .foregroundStyle(.white)
+                    .font(.system(size: 16))
                     .autocorrectionDisabled()
                 if gsActive {
                     Button {
@@ -74,10 +77,14 @@ struct NativeExploreView: View {
                     }
                     .accessibilityLabel("Clear Search")
                 }
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Color(red: 142 / 255, green: 142 / 255, blue: 147 / 255))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 46)
+            .background(Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255),
+                        in: RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal, 12)
             .padding(.top, 8)
 
@@ -514,16 +521,19 @@ private struct ExploreEventsView: View {
                         showEvfSheet = true
                     }
                     if evfActive {
+                        // The web's .fclr: borderless, system
+                        // blue, no capsule.
                         Button {
                             evfSort = .newest; evfChars = []; evfDec = ""
                         } label: {
                             Text("Clear")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.system(size: 14, weight: .semibold))
+                                .padding(.horizontal, 6)
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
                     }
                     Spacer()
                 }
@@ -713,39 +723,56 @@ private struct ExploreEventsView: View {
         return what.joined(separator: " in ")
     }
 
+    /// Item B: the web's .fp filter pill (home.css): 34pt
+    /// tall, 12pt horizontal padding, 14pt semibold, 1pt
+    /// white-16% border on white-6% when idle, solid white
+    /// with black text when active. The capsule stays
+    /// web-sized; each button's hit area reaches 44pt via
+    /// the clear vertical padding around the capsule.
     private func evfPill(title: String, icon: String?, active: Bool,
                          clear: (() -> Void)? = nil,
                          action: @escaping () -> Void) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 5) {
                     if let icon {
                         Image(systemName: icon == "checkmark" ? "checkmark" : icon)
-                            .font(.caption.weight(.bold))
+                            .font(.system(size: 12, weight: .bold))
                     }
                     Text(title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
                     if clear == nil {
                         Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.bold))
+                            .font(.system(size: 11, weight: .bold))
+                            .opacity(0.8)
                     }
                 }
-                .frame(minHeight: 44)
+                .padding(.leading, 12)
+                .padding(.trailing, clear == nil ? 12 : 4)
+                .frame(height: 34)
+                .contentShape(Rectangle())
+                .padding(.vertical, 5)
                 .contentShape(Rectangle())
             }
             if let clear {
                 Button(action: clear) {
                     Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .frame(width: 30, height: 44)
+                        .font(.system(size: 12, weight: .bold))
+                        .frame(width: 26, height: 34)
+                        .contentShape(Rectangle())
+                        .padding(.vertical, 5)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Clear \(title)")
             }
         }
-        .padding(.horizontal, 12)
-        .background(active ? Color.white : Color.white.opacity(0.14), in: Capsule())
+        .background(active ? Color.white : Color.white.opacity(0.06), in: Capsule())
+        .overlay {
+            if !active {
+                Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1)
+            }
+        }
         .foregroundStyle(active ? Color.black : Color.white)
         .buttonStyle(.plain)
     }
@@ -847,9 +874,25 @@ private struct KHEventFilterSheet: View {
                     Text("Year · by start year")
                 }
                 Section {
-                    TextField("Search characters", text: $q)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    // Item B: the web's .sinp search field
+                    // (38pt, 11pt radius, white 9% fill, 11pt
+                    // padding, magnifier at the left in the
+                    // sheet's gray).
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15))
+                            .foregroundStyle(Color(red: 142 / 255, green: 142 / 255, blue: 147 / 255))
+                        TextField("Search characters", text: $q)
+                            .foregroundStyle(.white)
+                            .font(.system(size: 16))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(minHeight: 38)
+                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                    .listRowBackground(Color.clear)
                     if shownChars.isEmpty {
                         Text("No characters match \u{201C}\(q.trimmingCharacters(in: .whitespaces))\u{201D}")
                             .font(.subheadline)
@@ -864,11 +907,16 @@ private struct KHEventFilterSheet: View {
                                     more.toggle()
                                 } label: {
                                     Text(more ? "Less" : "More…")
-                                        .font(.subheadline.weight(.semibold))
+                                        .font(.system(size: 13.5, weight: .semibold))
                                         .padding(.horizontal, 12)
-                                        .frame(minHeight: 36)
-                                        .background(Color.white.opacity(0.14), in: Capsule())
+                                        .frame(height: 32)
+                                        .background(Color.white.opacity(0.07), in: Capsule())
+                                        .overlay {
+                                            Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1)
+                                        }
                                         .foregroundStyle(.white)
+                                        .padding(.vertical, 6)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -912,19 +960,29 @@ private struct KHEventFilterSheet: View {
         .presentationDetents([.large])
     }
 
+    /// Item B: the web's .ch chip (home.css): 32pt tall,
+    /// 12pt horizontal padding, 13.5pt semibold, 1pt white-14%
+    /// border on white-7% idle, solid white with black text
+    /// when on. The hit area reaches 44pt via clear vertical
+    /// padding around the capsule.
     private func decChip(_ d: String, label: String) -> some View {
         let on = dec == d
         return Button {
             dec = d
         } label: {
-            HStack(spacing: 4) {
-                if on { Image(systemName: "checkmark").font(.caption.weight(.bold)) }
-                Text(label).font(.subheadline.weight(.semibold))
+            HStack(spacing: 5) {
+                if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)) }
+                Text(label).font(.system(size: 13.5, weight: .semibold))
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 36)
-            .background(on ? Color.white : Color.white.opacity(0.14), in: Capsule())
+            .frame(height: 32)
+            .background(on ? Color.white : Color.white.opacity(0.07), in: Capsule())
+            .overlay {
+                if !on { Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1) }
+            }
             .foregroundStyle(on ? Color.black : Color.white)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -934,15 +992,20 @@ private struct KHEventFilterSheet: View {
         return Button {
             if on { chars.removeAll { $0 == name } } else { chars.append(name) }
         } label: {
-            HStack(spacing: 4) {
-                if on { Image(systemName: "checkmark").font(.caption.weight(.bold)) }
-                Text(name).font(.subheadline.weight(.semibold))
-                Text("\(count)").font(.caption).opacity(0.7)
+            HStack(spacing: 5) {
+                if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)) }
+                Text(name).font(.system(size: 13.5, weight: .semibold))
+                Text("\(count)").font(.system(size: 13.5, weight: .medium)).opacity(0.55)
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 36)
-            .background(on ? Color.white : Color.white.opacity(0.14), in: Capsule())
+            .frame(height: 32)
+            .background(on ? Color.white : Color.white.opacity(0.07), in: Capsule())
+            .overlay {
+                if !on { Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1) }
+            }
             .foregroundStyle(on ? Color.black : Color.white)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -952,54 +1015,136 @@ private struct KHEventFilterSheet: View {
 
 private struct ExploreCharactersView: View {
     @ObservedObject private var store = NativeSearchStore.shared
-    /// The tiles, computed ONCE per data generation (item 34:
-    /// rebuilding the ratings engine + 29 matchAll passes over
-    /// the whole library on every body pass is what made the
-    /// Characters tab lag). Order is the web's exact rule via
-    /// khCharTileOrder (item 6).
+    /// The tiles, computed off the main actor, chunked, and
+    /// keyed on the inputs the computation actually reads.
+    ///
+    /// Bug 1 (Dec 30, build 86 on device): this tab showed
+    /// nothing, indefinitely. Two compounding defects:
+    /// (1) kdChars comes ONLY from the pitches dataset, and
+    /// when that fetch failed (the D1-overload window) the
+    /// old store pipeline skipped secondaries entirely, so
+    /// kdChars stayed empty for the life of the process —
+    /// and this view had no empty/error state at all, just
+    /// an empty grid forever. (2) The compute was keyed on
+    /// store.generation, which bumps on EVERY dataset load,
+    /// so the synchronous main-actor compute (ratings engine
+    /// + a matchAll per character over the whole library)
+    /// restarted on every bump during startup. The fix:
+    /// inputs-keyed detached compute with yields and
+    /// cancellation checks, a loading state, and a real
+    /// error + Retry state when the character data genuinely
+    /// failed (the store now also retries pitches with
+    /// backoff and once more after the load, so the tab
+    /// recovers on its own when the backend clears).
     @State private var entries: [(name: String, rx: String, matches: [KHSeriesLite])] = []
+    @State private var computing = false
+
+    /// The inputs the tile computation actually reads. The
+    /// task restarts only when one of these changes — not on
+    /// every generation bump.
+    private var inputsKey: String {
+        "\(store.kdChars.count)|\(store.kdEvents.count)|\(store.series.count)|\(store.iss?.count ?? -1)|\(store.ratingsRaw.count)"
+    }
 
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
-                ForEach(entries, id: \.name) { entry in
-                    NavigationLink {
-                        NativeCharView(name: entry.name, rx: entry.rx)
-                    } label: {
-                        KHExploreTile(
-                            title: entry.name,
-                            detail: "\(entry.matches.count) series",
-                            imageURL: store.charArtURL(name: entry.name),
-                            fanURLs: entry.matches.prefix(3).map { s in
-                                store.cardCoverURL(k: s.k, v: s.v) ?? ""
-                            },
-                            dimmed: false)
+        Group {
+            if !entries.isEmpty {
+                ScrollView {
+                    LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 16) {
+                        ForEach(entries, id: \.name) { entry in
+                            NavigationLink {
+                                NativeCharView(name: entry.name, rx: entry.rx)
+                            } label: {
+                                KHExploreTile(
+                                    title: entry.name,
+                                    detail: "\(entry.matches.count) series",
+                                    imageURL: store.charArtURL(name: entry.name),
+                                    fanURLs: entry.matches.prefix(3).map { s in
+                                        store.cardCoverURL(k: s.k, v: s.v) ?? ""
+                                    },
+                                    dimmed: false)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .padding(16)
                 }
+            } else if store.kdChars.isEmpty && store.secondaryLoaded {
+                // The character data genuinely failed to load
+                // (pitches). Say so, and offer the retry —
+                // never an endless blank grid.
+                VStack(spacing: 14) {
+                    Text("Characters couldn't load.")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text("The character data comes with the pitches download, which the server didn't deliver. Your other tabs are unaffected.")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .multilineTextAlignment(.center)
+                    Button("Retry") { store.retry() }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                }
+                .padding(32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(.white)
+                    Text("Loading characters…")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(16)
         }
-        .task(id: store.generation) {
-            let ls = store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
-            var nbr: [String: String] = [:]
-            for e in store.kdChars + store.kdEvents where nbr[e.rx] == nil { nbr[e.rx] = e.name }
-            let credits: [String: KHIssueCredits] = (store.iss ?? [:]).mapValues {
-                KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+        .task(id: inputsKey) {
+            guard !store.kdChars.isEmpty, !store.series.isEmpty else { return }
+            // Snapshot the inputs as values; the heavy work
+            // runs detached from the main actor.
+            let seriesRaw = store.series
+            let chars = store.kdChars
+            let events = store.kdEvents
+            let iss = store.iss
+            let ratings = store.ratingsRaw
+            let covers = store.covers
+            computing = true
+            let result = await Task.detached(priority: .userInitiated) {
+                () -> [(name: String, rx: String, matches: [KHSeriesLite])]? in
+                let ls = seriesRaw.filter { !$0.dup }.map { row in
+                    KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
+                                 lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni,
+                                 nb: row.nb, dup: row.dup, deep: row.deep,
+                                 hasCover: covers[row.k] != nil || (row.v != nil && row.v != "0"))
+                }
+                var nbr: [String: String] = [:]
+                for e in chars + events where nbr[e.rx] == nil { nbr[e.rx] = e.name }
+                let credits: [String: KHIssueCredits] = (iss ?? [:]).mapValues {
+                    KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+                }
+                let eng = KHRatingsEngine(
+                    ratings: ratings, series: ls,
+                    chars: chars.map { (name: $0.name, rx: $0.rx) },
+                    events: events.map { (name: $0.name, rx: $0.rx) },
+                    issues: credits)
+                var matched: [(name: String, rx: String, matches: [KHSeriesLite])] = []
+                matched.reserveCapacity(chars.count)
+                for (i, c) in chars.enumerated() {
+                    if Task.isCancelled { return nil }
+                    matched.append((name: c.name, rx: c.rx,
+                                    matches: KHNameMatch.matchAll(rx: c.rx, nameByRegex: nbr, series: ls)))
+                    if i % 16 == 15 { await Task.yield() }
+                }
+                if Task.isCancelled { return nil }
+                let order = khCharTileOrder(matched.map { (name: $0.name, count: $0.matches.count) },
+                                            factor: { eng.charFactor($0) })
+                let byName = Dictionary(matched.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+                return order.compactMap { byName[$0] }
+            }.value
+            computing = false
+            if let result, !Task.isCancelled {
+                entries = result
             }
-            let eng = KHRatingsEngine(
-                ratings: store.ratingsRaw, series: ls,
-                chars: store.kdChars.map { (name: $0.name, rx: $0.rx) },
-                events: store.kdEvents.map { (name: $0.name, rx: $0.rx) },
-                issues: credits)
-            let matched = store.kdChars.map { c in
-                (name: c.name, rx: c.rx,
-                 matches: KHNameMatch.matchAll(rx: c.rx, nameByRegex: nbr, series: ls))
-            }
-            let order = khCharTileOrder(matched.map { (name: $0.name, count: $0.matches.count) },
-                                        factor: { eng.charFactor($0) })
-            let byName = Dictionary(matched.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
-            entries = order.compactMap { byName[$0] }
         }
     }
 }
@@ -1075,6 +1220,13 @@ struct NativeCharView: View {
     @State private var scrollTarget: String? = nil
     @State private var orderPush: Int? = nil
     @AppStorage("kh.fmt") private var fmt = "all"
+    /// The shared List/Cover mode (Item F.6): the character
+    /// page's Series list gets the same toggle + persistence
+    /// as the Library's series lists.
+    @AppStorage(KHLibraryViewMode.defaultsKey) private var libModeRaw: String = KHLibraryViewMode.cover.rawValue
+    private var libMode: KHLibraryViewMode {
+        KHLibraryViewMode(rawValue: libModeRaw) ?? .cover
+    }
 
     private var engine: KHSearchEngine { KHSearchEngine(store: store) }
     private var lites: [KHSeriesLite] {
@@ -1477,6 +1629,10 @@ struct NativeCharView: View {
     @ViewBuilder private var appearances: some View {
         let tl = charTlData
         if !tl.isEmpty || debut != nil || latest != nil {
+            // Item F layout (Noah's spec): First Appearance
+            // flush LEFT (label and comic name left-aligned),
+            // Latest Appearance flush RIGHT (right-aligned),
+            // the Cover Flow in the middle.
             HStack(alignment: .top, spacing: 6) {
                 faTile
                 if !tl.isEmpty {
@@ -1485,77 +1641,70 @@ struct NativeCharView: View {
                                                  latest: latest)
                     if !apps.isEmpty {
                         charCfStrip(apps: apps)
+                            .frame(maxWidth: .infinity)
                     }
                 }
-                Spacer(minLength: 0)
                 latestTile
             }
         }
     }
 
-    /// The middle of the appearances row: a compact cover
-    /// fan of the character's events (the web's cf-mid).
-    /// Tapping opens the full Cover Flow (item 29); picking
-    /// a cover there jumps to that event in Events mode,
-    /// like the web's onSelect.
+    /// The middle of the appearances row: the web's cf-mid —
+    /// a compact, SWIPEABLE cover fan of the character's
+    /// events (current event flat in the center, previous /
+    /// next angled at the sides). Selecting the center cover
+    /// switches to Events mode scrolled to that event, the
+    /// web's onSelect exactly. (The old strip was a static
+    /// 3-cover fan that opened the full-screen flow, and it
+    /// vanished entirely whenever the events dataset hadn't
+    /// landed — the empty black gap in Noah's screenshot.)
     private func charCfStrip(apps: [KHCharTlItem]) -> some View {
-        Button {
-            cf = KHCharCfRequest(items: apps.map {
-                KHCoverFlowItem(path: $0.cover ?? "", title: $0.title,
-                                eventId: $0.id)
-            }, start: apps.count > 1 ? Int.random(in: 0..<apps.count) : 0)
-        } label: {
-            VStack(spacing: 4) {
-                HStack(spacing: -18) {
-                    ForEach(Array(apps.prefix(3).enumerated()), id: \.offset) { i, a in
-                        KHRemoteImage(urlString: a.cover.flatMap {
-                            store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
-                        })
-                        .frame(width: 54, height: 81)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                        .rotationEffect(.degrees(Double(i - 1) * 7))
-                        .zIndex(i == 1 ? 2 : 1)
-                        .shadow(color: .black.opacity(0.45), radius: 4, x: 0, y: 2)
-                    }
-                }
-                .frame(height: 108)
-                Text("Events").font(.caption.bold())
-                    .foregroundStyle(.white.opacity(0.7))
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+        KHInlineCoverFan(
+            items: apps.map { a in
+                KHInlineCoverFan.Item(
+                    id: a.id, title: a.title,
+                    coverURL: a.cover.flatMap {
+                        store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                    })
+            },
+            startIndex: apps.count > 1 ? Int.random(in: 0..<apps.count) : 0
+        ) { item in
+            mode = "events"
+            scrollTarget = item.id
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Events Cover Flow")
     }
 
     @ViewBuilder private var faTile: some View {
         if let d = debut {
-            VStack(alignment: .center, spacing: 4) {
+            // Flush LEFT against the left rail (Item F):
+            // label and comic name both left-aligned.
+            VStack(alignment: .leading, spacing: 4) {
                 Text("First Appearance").font(.caption2.bold())
                     .foregroundStyle(.white.opacity(0.55))
-                    .multilineTextAlignment(.center)
-                    .frame(width: 76)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: 76, alignment: .leading)
                 if let p = debutResolved {
                     Button { openBook(p) } label: {
-                        VStack(spacing: 4) {
+                        VStack(alignment: .leading, spacing: 4) {
                             KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
                                 .frame(width: 72, height: 108)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                             Text(khDebutLabel(title: d.title, year: d.year))
                                 .font(.caption2).foregroundStyle(.white.opacity(0.6))
-                                .frame(width: 72).lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .frame(width: 72, alignment: .leading).lineLimit(2)
                         }
                     }
                     .buttonStyle(.plain)
                 } else if let art = store.debutArtURL(name: name) {
-                    VStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 4) {
                         KHRemoteImage(urlString: art)
                             .frame(width: 72, height: 108)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                         Text(khDebutLabel(title: d.title, year: d.year))
                             .font(.caption2).foregroundStyle(.white.opacity(0.6))
-                            .frame(width: 72).lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(width: 72, alignment: .leading).lineLimit(2)
                     }
                 } else {
                     Text(khDebutLabel(title: d.title, year: d.year))
@@ -1568,19 +1717,22 @@ struct NativeCharView: View {
 
     @ViewBuilder private var latestTile: some View {
         if let p = latest {
-            VStack(alignment: .center, spacing: 4) {
+            // Flush RIGHT against the right rail (Item F):
+            // label and comic name both right-aligned.
+            VStack(alignment: .trailing, spacing: 4) {
                 Text("Latest Appearance").font(.caption2.bold())
                     .foregroundStyle(.white.opacity(0.55))
-                    .multilineTextAlignment(.center)
-                    .frame(width: 76)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 76, alignment: .trailing)
                 Button { openBook(p) } label: {
-                    VStack(spacing: 4) {
+                    VStack(alignment: .trailing, spacing: 4) {
                         KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
                             .frame(width: 72, height: 108)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                         Text(khBookName(p))
                             .font(.caption2).foregroundStyle(.white.opacity(0.6))
-                            .frame(width: 72).lineLimit(2)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 72, alignment: .trailing).lineLimit(2)
                     }
                 }
                 .buttonStyle(.plain)
@@ -1618,14 +1770,26 @@ struct NativeCharView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text(store.r9Teams[name] != nil ? "\(name) Series" : "Series A–Z")
                 .font(.title3.bold()).foregroundStyle(.white)
-            Picker("Format", selection: $fmt) {
-                Text("All").tag("all")
-                Text("Books").tag("books")
-                Text("Issues").tag("issues")
+            // Item F.6 (= Item C's treatment): the compact
+            // All/Books/Issues bar at its natural width with
+            // the bare list-ul/grip toggle at the right end
+            // of the SAME row — no full-width segmented
+            // control. The toggle switches this list between
+            // rows and a cover grid.
+            HStack(alignment: .center, spacing: 8) {
+                KHCompactOptionBar(options: [(value: "all", label: "All"),
+                                             (value: "books", label: "Books"),
+                                             (value: "issues", label: "Issues")],
+                                   selection: $fmt)
+                Spacer()
+                KHLibraryModeToggle(modeRaw: $libModeRaw)
             }
-            .pickerStyle(.segmented)
-            ForEach(shown, id: \.d) { lite in
-                seriesRow(lite)
+            if libMode == .cover {
+                KHLibraryFlatCoverGridInline(series: shown)
+            } else {
+                ForEach(shown, id: \.d) { lite in
+                    seriesRow(lite)
+                }
             }
         }
     }

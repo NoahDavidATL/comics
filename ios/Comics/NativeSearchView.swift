@@ -98,13 +98,33 @@ final class KHImageLoader {
             completion(nil)
             return
         }
-        NativeSearchStore.shared.imageSession.dataTask(with: req) { [weak self] data, _, _ in
-            var img: UIImage? = nil
-            if let data, let ui = UIImage(data: data) {
-                img = ui
+        attempt(req, key: key, triesLeft: 2, completion: completion)
+    }
+
+    /// One cover fetch, with bounded retries on failure
+    /// (Item F/G, Dec 30): /api/cover rides the same backend
+    /// that intermittently 500s under D1 overload, and the old
+    /// single attempt left a tile blank for the life of the
+    /// view even when the backend recovered seconds later.
+    /// Failures are never cached, so a later appearance also
+    /// retries from scratch.
+    private func attempt(_ req: URLRequest, key: NSString, triesLeft: Int,
+                         completion: @escaping (UIImage?) -> Void) {
+        NativeSearchStore.shared.imageSession.dataTask(with: req) { [weak self] data, resp, _ in
+            let ok = (resp as? HTTPURLResponse).map { $0.statusCode == 200 } ?? false
+            if ok, let data, let ui = UIImage(data: data) {
                 self?.cache.setObject(ui, forKey: key)
+                DispatchQueue.main.async { completion(ui) }
+                return
             }
-            DispatchQueue.main.async { completion(img) }
+            if triesLeft > 0 {
+                let delay = triesLeft == 2 ? 1.5 : 4.0
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) {
+                    self?.attempt(req, key: key, triesLeft: triesLeft - 1, completion: completion)
+                }
+            } else {
+                DispatchQueue.main.async { completion(nil) }
+            }
         }.resume()
     }
 }

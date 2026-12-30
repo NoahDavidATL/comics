@@ -110,6 +110,13 @@ final class NativeSearchStore: ObservableObject {
     /// afterwards and flip `secondaryLoaded`; they belong to
     /// Search/Explore/Library/Creator, not Home.
     @Published private(set) var homeReady = false
+    /// Item A (Dec 30): the precomputed Home Edition — hero +
+    /// shared rows as ONE small JSON (/api/home-edition),
+    /// generated twice daily server-side. When present, Home
+    /// renders from it immediately (cache replay included)
+    /// with no discover/pitches dependency; personal rows
+    /// still merge in from the personal datasets.
+    @Published private(set) var homeEdition: KHHomeEdition? = nil
     /// True while loadAll replays the disk cache (fetch calls
     /// are served from KHDataCache, no network).
     private var servingCache = false
@@ -168,6 +175,21 @@ final class NativeSearchStore: ObservableObject {
     /// Upcoming-release follows, from the /api/reads prefs payload
     /// (the same document the web's Following tab reads).
     @Published private(set) var follows: [KHPrefFollow] = []
+    /// The Library section order (Item D): prefs.libOrder via
+    /// /api/reads + POST /api/prefs, mirrored in UserDefaults
+    /// "kh.libOrder" so a launch shows the account's order
+    /// before the reads fetch lands. Sanitized on the way in —
+    /// always a full permutation of the five section keys.
+    @Published private(set) var libOrder: [String] =
+        khLibOrderSanitized(UserDefaults.standard.stringArray(forKey: "kh.libOrder") ?? [])
+    /// Whether this session is signed in, as proven by a
+    /// successful /api/reads (per-reader routes 403 for
+    /// guests). `readsSettled` flips when the first reads
+    /// attempt finishes either way; until then the cached
+    /// order stands. Guests get the default order and no
+    /// account-saved customization (Item E gate).
+    @Published private(set) var signedIn = false
+    @Published private(set) var readsSettled = false
     /// The watched entities (home.js S.wf): creators/chars by
     /// name, locations by id, series by dir — the prefs family
     /// the follow bells write and the Following tab lists.
@@ -285,6 +307,19 @@ final class NativeSearchStore: ObservableObject {
             didServeCache = coreLoaded
         }
         await runLoadPipeline(fromCache: false)
+        // Last-chance pitches recovery (Bug 2): if the dataset
+        // still has not landed after the network pass and its
+        // backoff retries, try once more after a longer wait —
+        // the overload windows measured on 2026-12-30 lasted
+        // tens of seconds, longer than the in-pass backoff.
+        if pitchesFull.isEmpty {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard let self, self.pitchesFull.isEmpty else { return }
+                if self.assetVersion == nil { await self.resolveAssetVersion() }
+                await self.loadPitches()
+            }
+        }
     }
 
     /// One pass over every dataset: version, core (discover +
@@ -292,6 +327,11 @@ final class NativeSearchStore: ObservableObject {
     /// Runs twice per launch at most — once against the disk
     /// cache, once against the network (item 40).
     private func runLoadPipeline(fromCache: Bool) async {
+        // Item A: the Home Edition first — one small fetch
+        // (or the disk-cache replay of it) puts the hero and
+        // the shared rows on screen before anything else in
+        // the pipeline lands.
+        await loadHomeEdition()
         // Item 40(c): the asset-version scrape runs CONCURRENTLY
         // with the core fetch instead of serially before it, and
         // during the cache replay it resolves from the cached
@@ -302,8 +342,8 @@ final class NativeSearchStore: ObservableObject {
         async let versionTask: Void = resolveAssetVersion()
         async let discoverData = fetchData(khSiteOrigin + "/api/discover")
         async let coversData = fetchData(khSiteOrigin + "/api/covers")
-        let dData = await discoverData
-        let cData = await coversData
+        var dData = await discoverData
+        var cData = await coversData
         var ok = false
         if let dData, let obj = parseJSON(dData) as? [String: Any] {
             applyDiscover(obj)
@@ -311,6 +351,24 @@ final class NativeSearchStore: ObservableObject {
         }
         if let cData, let obj = parseJSON(cData) as? [String: Any] {
             applyCovers(obj)
+        }
+        if !ok && !fromCache {
+            // Bug 2 root-cause fix (Dec 30): the backend
+            // intermittently 500s /api/discover (D1 overload —
+            // measured 500s and a 38.9s success on 2026-12-30).
+            // One bounded retry before this pass gives up on
+            // the core; the old code never retried discover at
+            // all, so one bad window failed the whole launch.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            dData = await fetchData(khSiteOrigin + "/api/discover")
+            cData = await fetchData(khSiteOrigin + "/api/covers")
+            if let dData, let obj = parseJSON(dData) as? [String: Any] {
+                applyDiscover(obj)
+                ok = true
+            }
+            if let cData, let obj = parseJSON(cData) as? [String: Any] {
+                applyCovers(obj)
+            }
         }
         await MainActor.run {
             // A failed pass must not clobber a good earlier
@@ -323,7 +381,13 @@ final class NativeSearchStore: ObservableObject {
             if ok { self.loadFailed = false }
             self.generation += 1
         }
-        if !ok { return }
+        // Bug 2 root-cause fix (Dec 30): do NOT gate the
+        // secondaries on discover. The old code returned here
+        // when /api/discover failed, so loadPitches never ran
+        // in that pass and Home's hero (pitches-gated) could
+        // never appear for the life of the process. Pitches,
+        // reads, last, drops and ratings are independent
+        // datasets; they load whether or not discover did.
         _ = await versionTask
         // Home-critical secondaries first (item 40b): pitches
         // (hero/showcase), reads + last (Continue Reading,
@@ -339,11 +403,18 @@ final class NativeSearchStore: ObservableObject {
         // Home's hero, Three Picks and pitch rows all come from
         // the pitches dataset; one transient failure there left
         // build 38's Home with series rows but no showcase
-        // (Noah's screenshot). Retry the version resolution and
-        // the pitches load once before settling.
+        // (Noah's screenshot). The build-86 hardening retried
+        // ONCE, immediately — inside the same backend-overload
+        // window that caused the failure (measured: pitches
+        // 500, then 200 only ~10s later, 2026-12-30). Retry
+        // with backoff instead: re-resolve the version, wait,
+        // and try again, up to three more attempts.
         if pitchesFull.isEmpty && !servingCache {
-            if assetVersion == nil { await resolveAssetVersion() }
-            await loadPitches()
+            for delay in [2.0, 5.0, 10.0] where pitchesFull.isEmpty {
+                if assetVersion == nil { await resolveAssetVersion() }
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                await loadPitches()
+            }
         }
         await MainActor.run { self.homeReady = true }
         // The rest belongs to Search/Explore/Library/Creator
@@ -360,6 +431,50 @@ final class NativeSearchStore: ObservableObject {
             group.addTask { await self.loadCXSets() }
         }
         await MainActor.run { self.secondaryLoaded = true }
+        if !fromCache {
+            await recoverDatasets()
+        }
+    }
+
+    /// Item F root-cause fix (Dec 30): every dataset loader is
+    /// single-shot, so one transient failure (the backend's
+    /// intermittent D1-overload 500s) permanently emptied that
+    /// dataset for the life of the process — r9 facts (powers /
+    /// Created By / intros), the covers map (every path-based
+    /// cover), orders (Reading Order mode), events, years and
+    /// issues each failed independently and silently, which is
+    /// how one bad launch window produced Noah's build-86
+    /// character page (no info icon, no Created By, blank
+    /// covers, no mode switcher) while other screens looked
+    /// fine. After the main pass, any dataset that is still
+    /// empty gets retried on a backoff (4s, then 12s); pitches
+    /// has its own stronger loop above and is not repeated
+    /// here. The covers map is retried on the same schedule —
+    /// it only rode the discover retry before, and discover
+    /// succeeding did nothing for a failed covers fetch.
+    private func recoverDatasets() async {
+        for delay in [4.0, 12.0] {
+            var pending: [() async -> Void] = []
+            if covers.isEmpty { pending.append { await self.loadCoversMap() } }
+            if r9CharFacts.isEmpty { pending.append { await self.loadR9() } }
+            if orders.isEmpty { pending.append { await self.loadOrders() } }
+            if events.isEmpty { pending.append { await self.loadEvents() } }
+            if yrs == nil { pending.append { await self.loadYears() } }
+            if iss == nil { pending.append { await self.loadIssuesJSON() } }
+            if iixRaw.isEmpty { pending.append { await self.loadIssuesDirs() } }
+            if notesCh.isEmpty && notesCr.isEmpty { pending.append { await self.loadNotes() } }
+            if pending.isEmpty { return }
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            for job in pending { await job() }
+        }
+    }
+
+    /// /api/covers on its own, for the recovery rounds (the
+    /// core pass fetches it inline beside discover).
+    private func loadCoversMap() async {
+        guard let data = await fetchData(khSiteOrigin + "/api/covers"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        applyCovers(obj)
     }
 
     /// The /home HTML scrape that yields the /v/<version>/
@@ -372,6 +487,21 @@ final class NativeSearchStore: ObservableObject {
            let ver = m[1] {
             assetVersion = ver
             UserDefaults.standard.set(ver, forKey: "kh.assetVersion")
+        }
+    }
+
+    /// /api/home-edition: the precomputed Morning/Evening
+    /// Edition (Item A). Small (tens of KB), cache-replayed
+    /// like every other startup dataset via fetchData's
+    /// KHDataCache key ("api-home-edition"). A failed fetch
+    /// keeps whatever edition is already in memory.
+    private func loadHomeEdition() async {
+        guard let data = await fetchData(khSiteOrigin + "/api/home-edition"),
+              let obj = parseJSON(data) as? [String: Any],
+              let ed = khParseHomeEdition(obj) else { return }
+        if homeEdition?.edition != ed.edition || homeEdition == nil {
+            homeEdition = ed
+            bump()
         }
     }
 
@@ -511,37 +641,7 @@ final class NativeSearchStore: ObservableObject {
             let p = khJDict(raw)
             return KHPitchRef(id: khJStr(p["id"]) ?? "", dir: khJStr(p["dir"]))
         }
-        pitchesFull = khJArr(obj["pitches"]).map { raw in
-            let p = khJDict(raw)
-            let years: String
-            if let ys = khJStr(p["years"]) {
-                years = ys
-            } else {
-                let parts = khJArr(p["years"]).compactMap { khJStr($0) }
-                years = parts.count == 2 ? parts[0] + "–" + parts[1] : parts.joined(separator: ", ")
-            }
-            return KHPitch(id: khJStr(p["id"]) ?? "",
-                           pub: khJStr(p["pub"]) ?? "",
-                           ev: khJBool(p["ev"]),
-                           name: khJStr(p["name"]) ?? "",
-                           kicker: khJStr(p["kicker"]) ?? "",
-                           head: khJStr(p["head"]) ?? "",
-                           hook: khJStr(p["hook"]) ?? "",
-                           cr: khJStr(p["cr"]) ?? "",
-                           cta: khJStr(p["cta"]) ?? "",
-                           path: khJStr(p["path"]) ?? "",
-                           dir: khJStr(p["dir"]) ?? "",
-                           n: khJInt(p["n"]) ?? 0,
-                           years: years,
-                           k: khJStr(p["k"]) ?? "",
-                           tag: khJStr(p["tag"]),
-                           evid: khJStr(p["evid"]),
-                           evparts: khJArr(p["evparts"]).compactMap { khJStr($0) },
-                           oneShot: khJBool(p["oneShot"]),
-                           sheetOnly: khJBool(p["sheetOnly"]),
-                           new: khJStr(p["new"]),
-                           src: khJArr(p["src"]).compactMap { khJStr($0) })
-        }
+        pitchesFull = khJArr(obj["pitches"]).map(khPitchFromJSON)
         kdEvents = khJArr(obj["events"]).compactMap { raw -> KHNamedRx? in
             let pair = khJArr(raw)
             guard let name = khJStr(pair.count > 0 ? pair[0] : nil),
@@ -786,7 +886,27 @@ final class NativeSearchStore: ObservableObject {
 
     private func loadReads() async {
         guard let data = await fetchData(khSiteOrigin + "/api/reads"),
-              let obj = parseJSON(data) as? [String: Any] else { return }
+              let obj = parseJSON(data) as? [String: Any] else {
+            // Guests 403 here (per-reader route); a network
+            // failure lands here too. Either way the attempt
+            // has settled: no account, no account-saved state.
+            if !readsSettled {
+                signedIn = false
+                readsSettled = true
+                bump()
+            }
+            return
+        }
+        signedIn = true
+        readsSettled = true
+        // The Library section order rides the same document
+        // (Item D): apply + mirror locally whenever the
+        // server sends one.
+        let serverOrder = khJArr(obj["libOrder"]).compactMap { khJStr($0) }
+        if !serverOrder.isEmpty {
+            libOrder = khLibOrderSanitized(serverOrder)
+            UserDefaults.standard.set(libOrder, forKey: "kh.libOrder")
+        }
         var done: Set<String> = []
         var books: [String: KHReadState] = [:]
         for (path, v) in khJDict(obj["books"]) {
@@ -836,6 +956,24 @@ final class NativeSearchStore: ObservableObject {
         let ok = await postJSON(khSiteOrigin + "/api/prefs", body)
         if !ok {
             follows = before
+            bump()
+        }
+    }
+
+    /// Replace the Library section order (POST /api/prefs
+    /// {libOrder}) — the Item D write, mirroring setFollows'
+    /// optimistic-with-rollback shape. The local mirror is
+    /// updated first so the strip never waits on the network.
+    func setLibOrder(_ next: [String]) async {
+        let clean = khLibOrderSanitized(next)
+        let before = libOrder
+        libOrder = clean
+        UserDefaults.standard.set(clean, forKey: "kh.libOrder")
+        bump()
+        let ok = await postJSON(khSiteOrigin + "/api/prefs", ["libOrder": clean])
+        if !ok {
+            libOrder = before
+            UserDefaults.standard.set(before, forKey: "kh.libOrder")
             bump()
         }
     }

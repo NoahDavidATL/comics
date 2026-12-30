@@ -32,6 +32,80 @@ struct KHCoverFlowItem: Identifiable, Equatable {
     var chapterId: String? = nil
 }
 
+/// The compact INLINE Cover Flow — the web's cf-mid in the
+/// character page's appearances row (Item F, Dec 30): the
+/// current event's cover flat in the center, the previous
+/// and next events' covers angled at the sides. Swiping
+/// moves between events; tapping the center cover selects
+/// it (the caller switches to Events mode and scrolls to
+/// that event, as the web's onSelect does); tapping a side
+/// cover moves it to the center.
+struct KHInlineCoverFan: View {
+    struct Item: Identifiable {
+        let id: String
+        let title: String
+        let coverURL: String?
+    }
+    let items: [Item]
+    let onSelect: (Item) -> Void
+    @State private var index: Int
+
+    init(items: [Item], startIndex: Int, onSelect: @escaping (Item) -> Void) {
+        self.items = items
+        self.onSelect = onSelect
+        _index = State(initialValue: min(max(0, startIndex), max(0, items.count - 1)))
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                if index + 1 < items.count {
+                    cover(items[index + 1], angle: 14, xOff: 30, z: 1)
+                }
+                if index - 1 >= 0 {
+                    cover(items[index - 1], angle: -14, xOff: -30, z: 1)
+                }
+                if items.indices.contains(index) {
+                    cover(items[index], angle: 0, xOff: 0, z: 2)
+                }
+            }
+            .frame(height: 96)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 12)
+                    .onEnded { v in
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            if v.translation.width < -30, index + 1 < items.count {
+                                index += 1
+                            } else if v.translation.width > 30, index > 0 {
+                                index -= 1
+                            }
+                        }
+                    })
+            Text("Events").font(.caption.bold())
+                .foregroundStyle(.white.opacity(0.7))
+        }
+        .accessibilityLabel("Events Cover Flow")
+    }
+
+    private func cover(_ item: Item, angle: Double, xOff: CGFloat, z: Double) -> some View {
+        KHRemoteImage(urlString: item.coverURL)
+            .frame(width: 54, height: 81)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .rotationEffect(.degrees(angle))
+            .offset(x: xOff)
+            .zIndex(z)
+            .shadow(color: .black.opacity(0.45), radius: 4, x: 0, y: 2)
+            .onTapGesture {
+                if angle == 0 {
+                    onSelect(item)
+                } else if let i = items.firstIndex(where: { $0.id == item.id }) {
+                    withAnimation(.easeOut(duration: 0.18)) { index = i }
+                }
+            }
+    }
+}
+
 struct KHCoverFlowView: View {
     let items: [KHCoverFlowItem]
     let onSelect: (KHCoverFlowItem) -> Void

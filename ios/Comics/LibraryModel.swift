@@ -106,6 +106,40 @@ enum KHLibraryViewMode: String, CaseIterable {
     }
 }
 
+// MARK: Library section order (Item D, Dec 30 2026)
+//
+// The Library tab strip's pill order, saved per account in
+// prefs.libOrder (POST /api/prefs, returned by /api/reads) so
+// it survives reinstall and matches across devices and the
+// web. Keys are the server's section keys; the strip's tabs
+// map 1:1. Guests always get the default order and cannot
+// reorder (the customization is account-saved).
+
+/// The default section order: A–Z, Publishers, My List,
+/// Following, Downloads.
+let khLibOrderDefault = ["az", "pub", "saved", "following", "downloads"]
+
+/// Keep only known keys (first occurrence wins), then append
+/// any missing key in default order — the result is always a
+/// full permutation of the five sections, exactly like the
+/// server's cleanLibOrder.
+func khLibOrderSanitized(_ raw: [String]) -> [String] {
+    var out: [String] = []
+    for k in raw where khLibOrderDefault.contains(k) && !out.contains(k) {
+        out.append(k)
+    }
+    for k in khLibOrderDefault where !out.contains(k) { out.append(k) }
+    return out
+}
+
+/// The section the Library lands on: the first slot of the
+/// stored order that is currently visible (My List hides when
+/// the saved list is empty). Nil only when nothing is visible.
+func khLibLandingKey(order: [String], visible: [String]) -> String? {
+    for k in khLibOrderSanitized(order) where visible.contains(k) { return k }
+    return visible.first
+}
+
 // MARK: Downloaded-cover resolution
 //
 // A download's stored coverUrl comes from whoever queued it.

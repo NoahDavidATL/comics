@@ -87,17 +87,25 @@ struct NativeHomeView: View {
     @ObservedObject private var router = AppRouter.shared
     @State private var snapshot: KHHomeSnapshot? = nil
     @State private var snapshotGeneration = -1
+    /// Item A: which Three Picks deal the edition's reroll
+    /// button is showing (0 = the edition's own picks).
+    @State private var picksDeal = 0
 
     var body: some View {
         Group {
-            // Item 21 (Noah, Dec 30): the loading screen stays
-            // up until Home — showcase hero included — is fully
-            // loaded; the snapshot alone (core data) is not
-            // enough. Item 40: the gate is homeReady — the
-            // Home-critical datasets only (pitches included),
-            // served from the disk cache on repeat launches —
-            // not the whole catalog.
-            if let snapshot, store.homeReady {
+            // Item A (Noah, Dec 30): when the precomputed Home
+            // Edition is available — from the disk cache on a
+            // repeat launch, or one small fetch on a cold one —
+            // Home renders from it immediately: hero included,
+            // no discover/pitches gate at all. Personal rows
+            // merge in from the snapshot as it builds.
+            if let ed = store.homeEdition {
+                editionContent(ed, snapshot: snapshot)
+            } else if let snapshot, store.homeReady {
+                // Item 21/40 gate for the locally-assembled
+                // Home (no edition published yet): homeReady —
+                // the Home-critical datasets only, pitches
+                // included.
                 content(snapshot)
             } else if store.loadFailed {
                 errorView
@@ -257,6 +265,89 @@ struct NativeHomeView: View {
                 }
             }
             .padding(.bottom, 32)
+        }
+    }
+
+    // MARK: Edition content (Item A)
+
+    /// Home rendered from the precomputed edition: the hero
+    /// and every shared row come from the edition file;
+    /// personal rows (Continue Reading, Downloaded, My List,
+    /// Followed) merge in from the snapshot when it exists —
+    /// they are per-user and never part of the shared edition.
+    private func editionContent(_ ed: KHHomeEdition, snapshot snap: KHHomeSnapshot?) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 26) {
+                Text(ed.label)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.trailing, 44)
+                    .padding(.top, 8)
+
+                if let hero = ed.hero {
+                    EditionHeroView(pitch: hero, art: ed.heroArt, logo: ed.heroLogo)
+                        .padding(.horizontal, 12)
+                }
+
+                if let snap {
+                    if !snap.continueItems.isEmpty {
+                        continueRow(snap)
+                    }
+                    if !snap.downloads.isEmpty {
+                        downloadsRow(snap)
+                    }
+                    if let saved = snap.savedRow {
+                        seriesRow(saved, snapshot: snap)
+                    }
+                }
+
+                ForEach(Array(ed.rows.enumerated()), id: \.offset) { idx, row in
+                    editionRow(row, edition: ed)
+                    if idx == 2, let h2 = ed.hero2 {
+                        EditionHeroView(pitch: h2, art: ed.hero2Art, logo: ed.hero2Logo)
+                            .padding(.horizontal, 12)
+                    }
+                }
+
+                if let snap, let followed = snap.followedRow {
+                    seriesRow(followed, snapshot: snap)
+                }
+            }
+            .padding(.bottom, 32)
+        }
+    }
+
+    private func editionRow(_ row: KHEditionRow, edition ed: KHHomeEdition) -> some View {
+        let isPicks = row.kind == "picks" && !ed.picksAlt.isEmpty
+        let cards = (isPicks && picksDeal > 0) ? ed.picksAlt[picksDeal - 1] : row.cards
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(row.title)
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                Spacer()
+                if isPicks {
+                    Button {
+                        picksDeal = (picksDeal + 1) % (ed.picksAlt.count + 1)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Reroll These Picks")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.trailing, 44)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
+                        EditionCardView(card: card, edition: ed)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
         }
     }
 
@@ -1630,5 +1721,238 @@ struct WidePitchCardView: View {
             .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Edition views (Item A)
+
+/// Edition image URLs are absolute when the generator
+/// captured them from the live page; cover URLs captured
+/// root-relative are resolved against the site origin.
+func khEditionAbsURL(_ s: String?) -> String? {
+    guard let s, !s.isEmpty else { return nil }
+    if s.hasPrefix("/") { return khSiteOrigin + s }
+    return s
+}
+
+/// The edition's showcase hero: the web hero's layout
+/// (logo → tag line → title → head → hook → buttons →
+/// credit), fed entirely by the edition — no pitches
+/// dataset, no discover. The primary button opens the
+/// series page (where the native Start Reading lives);
+/// in the locally-assembled Home the hero CTA targets the
+/// exact issue instead — the one behavioral difference of
+/// edition mode, forced by the edition carrying no book
+/// lists.
+struct EditionHeroView: View {
+    let pitch: KHPitch
+    let art: String?
+    let logo: String?
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    private var artURL: String? {
+        if let u = khEditionAbsURL(art) { return u }
+        if khHeroCustomIds.contains(pitch.id) {
+            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=art"
+        }
+        return nil
+    }
+    private var logoURL: String? {
+        if let u = khEditionAbsURL(logo) { return u }
+        if khHeroCustomIds.contains(pitch.id) {
+            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo"
+        }
+        return nil
+    }
+    private var isSaved: Bool { store.savedDirs.contains(pitch.dir) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottomLeading) {
+                KHRemoteImage(urlString: artURL)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 470)
+                    .clipped()
+                LinearGradient(colors: [.clear, .black.opacity(0.88)],
+                               startPoint: .center, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let logoURL {
+                        KHRemoteImage(urlString: logoURL)
+                            .frame(height: 64)
+                            .frame(maxWidth: 280, alignment: .leading)
+                    }
+                    HStack(spacing: 8) {
+                        Text(khShowcasePill(pitch, seriesName: nil, seriesCount: 0,
+                                            seriesFile: nil, eventNames: []))
+                            .textCase(.uppercase)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.2), in: Capsule())
+                        Text(pitch.pub)
+                            .textCase(.uppercase)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                    Text(pitch.name)
+                        .font(.largeTitle.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    if !pitch.head.isEmpty {
+                        Text(pitch.head)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                    }
+                    if !pitch.hook.isEmpty {
+                        Text(pitch.hook)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(3)
+                    }
+                    if !pitch.cr.isEmpty {
+                        Text(pitch.cr)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(2)
+                    }
+                    HStack(spacing: 10) {
+                        Button {
+                            if !router.presentNativeSeries(pitch.dir) {
+                                router.openFromNativeHome(["kind": "series", "dir": pitch.dir]) { _ in }
+                            }
+                        } label: {
+                            Text(pitch.cta.isEmpty ? "Start Reading" : pitch.cta)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(height: 40)
+                                .padding(.horizontal, 14)
+                                .background(Color.white, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.black)
+                        Button {
+                            store.toggleSaved(dir: pitch.dir)
+                        } label: {
+                            KHFAIcon(def: isSaved ? KHFA.check : KHFA.plus, height: 15)
+                                .frame(width: 40, height: 40)
+                                .background(Color.white.opacity(0.18), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                        .accessibilityLabel(isSaved ? "On My List" : "Add to My List")
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// One edition card. Wide pitch cards (pid set) render the
+/// web's pitchCard composition from the edition's embedded
+/// pitch object; standard cards render cover + title +
+/// meta from the render-ready fields. Taps route exactly
+/// like the locally-assembled cards.
+struct EditionCardView: View {
+    let card: KHEditionCard
+    let edition: KHHomeEdition
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    private func open() {
+        if let dir = card.series ?? (card.pid != nil ? edition.pitches[card.pid ?? ""]?.dir : nil) {
+            if !router.presentNativeSeries(dir) {
+                router.openFromNativeHome(["kind": "series", "dir": dir]) { _ in }
+            }
+            return
+        }
+        if let path = card.path {
+            if !router.presentNativeIssue(path) {
+                router.openFromNativeHome(["kind": "issue", "path": path]) { _ in }
+            }
+            return
+        }
+        if let evid = card.evid {
+            if !router.presentNativeEvent(evid) {
+                router.openFromNativeHome(["kind": "event", "id": evid]) { _ in }
+            }
+            return
+        }
+        if let name = card.charName {
+            var spec: [String: Any] = ["kind": "char", "name": name]
+            if let rx = store.kdChars.first(where: { $0.name == name })?.rx {
+                spec["rx"] = rx
+            }
+            router.openFromNativeHome(spec) { _ in }
+            return
+        }
+        if let name = card.creator {
+            if !router.presentNativeCreator(name) {
+                router.openFromNativeHome(["kind": "creator", "name": name]) { _ in }
+            }
+            return
+        }
+        if let loc = card.loc {
+            router.openFromNativeHome(["kind": "loc", "id": loc]) { _ in }
+            return
+        }
+    }
+
+    var body: some View {
+        if let pid = card.pid, let pitch = edition.pitches[pid] {
+            Button(action: open) {
+                HStack(alignment: .top, spacing: 10) {
+                    KHRemoteImage(urlString: khEditionAbsURL(card.img))
+                        .frame(width: 92, height: 138)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(pitch.head.isEmpty ? card.t : pitch.head)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(3)
+                        Text(pitch.name + " · " + pitch.pub)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                            .padding(.top, 2)
+                        if !pitch.hook.isEmpty {
+                            Text(pitch.hook)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.75))
+                                .lineLimit(4)
+                                .padding(.top, 4)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(width: 280, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 6) {
+                    KHRemoteImage(urlString: khEditionAbsURL(card.img))
+                        .frame(width: 108, height: 162)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    Text(card.t)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .frame(width: 108, alignment: .leading)
+                    if let mt = card.mt, !mt.isEmpty {
+                        Text(mt)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                            .frame(width: 108, alignment: .leading)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+        }
     }
 }

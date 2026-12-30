@@ -3298,3 +3298,143 @@ func khHeroCounts(_ s: KHSeriesLite) -> String {
 func khPartsLabel(_ n: Int) -> String? {
     n > 1 ? "\(n) parts" : nil
 }
+
+// MARK: - Home Edition (Item A, Dec 30 2026)
+//
+// Noah's direction: the Home page's shared content is known
+// in advance and changes twice a day (Morning Edition from
+// 04:00 ET, Evening Edition from 17:00 ET — home.js EDITION_AM
+// / EDITION_PM). A generator (web repo tools/gen-home-edition)
+// renders the web Home once per edition and publishes the
+// result as ONE small JSON (home-edition.json, served at
+// /api/home-edition): hero + every shared row with
+// render-ready cards. Clients render it directly — no
+// /api/discover, no pitches dataset, no local assembly — so
+// the hero is in the first paint from cache or from a single
+// small fetch. Personal rows (Continue Reading, Downloaded,
+// My List, Followed) are NOT in the edition; they merge in
+// client-side from the personal datasets as today.
+
+/// One edition card: a render-ready tile. Exactly one target
+/// field is set (series dir, book path, event id, character,
+/// creator, location, drop id), or `pid` for a wide pitch card
+/// whose full pitch object rides in the edition's pitch map.
+struct KHEditionCard: Equatable {
+    var t: String
+    var mt: String?
+    var img: String?
+    var series: String?
+    var path: String?
+    var evid: String?
+    var charName: String?
+    var creator: String?
+    var loc: String?
+    var pid: String?
+    var wide: Bool = false
+}
+
+struct KHEditionRow: Equatable {
+    var title: String
+    var kind: String   // "row" | "picks" | "trio" | "tribute" | "drops" | "more"
+    var cards: [KHEditionCard]
+}
+
+struct KHHomeEdition: Equatable {
+    var edition: String          // "2026-12-30-am" (ET day + slot)
+    var generatedAt: String?
+    var heroPid: String?
+    var heroArt: String?
+    var heroLogo: String?
+    var hero2Pid: String?
+    var hero2Art: String?
+    var hero2Logo: String?
+    var rows: [KHEditionRow]
+    var pitches: [String: KHPitch]
+    /// Alternate Three Picks deals for the reroll button:
+    /// each deal is a replacement card list for the picks row.
+    var picksAlt: [[KHEditionCard]]
+
+    var label: String {
+        edition.hasSuffix("-pm") ? "Evening Edition" : "Morning Edition"
+    }
+    var hero: KHPitch? { heroPid.flatMap { pitches[$0] } }
+    var hero2: KHPitch? { hero2Pid.flatMap { pitches[$0] } }
+}
+
+/// KHPitch from a raw JSON object — the one mapping, shared by
+/// the pitches dataset load and the edition parser.
+func khPitchFromJSON(_ raw: Any) -> KHPitch {
+    let p = khJDict(raw)
+    let years: String
+    if let ys = khJStr(p["years"]) {
+        years = ys
+    } else {
+        let parts = khJArr(p["years"]).compactMap { khJStr($0) }
+        years = parts.count == 2 ? parts[0] + "–" + parts[1] : parts.joined(separator: ", ")
+    }
+    return KHPitch(id: khJStr(p["id"]) ?? "",
+                   pub: khJStr(p["pub"]) ?? "",
+                   ev: khJBool(p["ev"]),
+                   name: khJStr(p["name"]) ?? "",
+                   kicker: khJStr(p["kicker"]) ?? "",
+                   head: khJStr(p["head"]) ?? "",
+                   hook: khJStr(p["hook"]) ?? "",
+                   cr: khJStr(p["cr"]) ?? "",
+                   cta: khJStr(p["cta"]) ?? "",
+                   path: khJStr(p["path"]) ?? "",
+                   dir: khJStr(p["dir"]) ?? "",
+                   n: khJInt(p["n"]) ?? 0,
+                   years: years,
+                   k: khJStr(p["k"]) ?? "",
+                   tag: khJStr(p["tag"]),
+                   evid: khJStr(p["evid"]),
+                   evparts: khJArr(p["evparts"]).compactMap { khJStr($0) },
+                   oneShot: khJBool(p["oneShot"]),
+                   sheetOnly: khJBool(p["sheetOnly"]),
+                   new: khJStr(p["new"]),
+                   src: khJArr(p["src"]).compactMap { khJStr($0) })
+}
+
+func khEditionCardFromJSON(_ raw: Any) -> KHEditionCard {
+    let c = khJDict(raw)
+    return KHEditionCard(t: khJStr(c["t"]) ?? "",
+                         mt: khJStr(c["mt"]),
+                         img: khJStr(c["img"]),
+                         series: khJStr(c["series"]),
+                         path: khJStr(c["path"]),
+                         evid: khJStr(c["evid"]),
+                         charName: khJStr(c["char"]),
+                         creator: khJStr(c["creator"]),
+                         loc: khJStr(c["loc"]),
+                         pid: khJStr(c["pid"]),
+                         wide: khJBool(c["wide"]))
+}
+
+/// Parse a home-edition.json payload. Returns nil on any
+/// structural problem — callers fall back to local assembly.
+func khParseHomeEdition(_ obj: [String: Any]) -> KHHomeEdition? {
+    guard let edition = khJStr(obj["edition"]), !edition.isEmpty else { return nil }
+    var pitches: [String: KHPitch] = [:]
+    for (id, raw) in khJDict(obj["pitches"]) {
+        pitches[id] = khPitchFromJSON(raw)
+    }
+    let rows = khJArr(obj["rows"]).map { raw -> KHEditionRow in
+        let r = khJDict(raw)
+        return KHEditionRow(title: khJStr(r["title"]) ?? "",
+                            kind: khJStr(r["kind"]) ?? "row",
+                            cards: khJArr(r["cards"]).map(khEditionCardFromJSON))
+    }
+    let hero = khJDict(obj["hero"])
+    let hero2 = khJDict(obj["hero2"])
+    return KHHomeEdition(edition: edition,
+                         generatedAt: khJStr(obj["generatedAt"]),
+                         heroPid: khJStr(hero["pid"]),
+                         heroArt: khJStr(hero["art"]),
+                         heroLogo: khJStr(hero["logo"]),
+                         hero2Pid: khJStr(hero2["pid"]),
+                         hero2Art: khJStr(hero2["art"]),
+                         hero2Logo: khJStr(hero2["logo"]),
+                         rows: rows,
+                         pitches: pitches,
+                         picksAlt: khJArr(obj["picksAlt"]).map { khJArr($0).map(khEditionCardFromJSON) })
+}
