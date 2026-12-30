@@ -48,17 +48,23 @@ final class CollectsTests: XCTestCase {
     }
 
     func testCollectsSingleBookInference() {
-        // No col text: a lone book named like its folder over a
-        // complete 1...N run infers "1–N".
-        let siblings = [book] + (1...6).map { issue($0) }
-        XCTAssertEqual(khBookLabel(book, siblings: siblings, iss: [:]),
+        // No col text: a lone book whose file stem equals the
+        // folder name (year stripped) over a complete 1...N run
+        // infers "1–N" — the web's exact rule (bookCollects:
+        // file stem === folder). A "Vol. 1" book does NOT
+        // qualify: its stem carries the volume suffix.
+        let lone = "\(dir)/Absolute Batman.pdf"
+        let siblings = [lone] + (1...6).map { issue($0) }
+        XCTAssertEqual(khBookLabel(lone, siblings: siblings, iss: [:]),
                        "Book · Collects Issues 1–6")
+        XCTAssertEqual(khBookLabel(book, siblings: [book] + (1...6).map { issue($0) },
+                                   iss: [:]), "Book")
         // A gap breaks the inference.
-        let gapped = [book] + [1, 2, 4].map { issue($0) }
-        XCTAssertEqual(khBookLabel(book, siblings: gapped, iss: [:]), "Book")
+        let gapped = [lone] + [1, 2, 4].map { issue($0) }
+        XCTAssertEqual(khBookLabel(lone, siblings: gapped, iss: [:]), "Book")
         // Two books: no inference.
         let two = siblings + ["\(dir)/Absolute Batman (2024) Vol. 2.pdf"]
-        XCTAssertEqual(khBookLabel(book, siblings: two, iss: [:]), "Book")
+        XCTAssertEqual(khBookLabel(lone, siblings: two, iss: [:]), "Book")
     }
 
     func testPlaceCollectedBooks() {
