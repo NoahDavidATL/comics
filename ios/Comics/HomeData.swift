@@ -39,6 +39,11 @@ struct KHSeriesRow {
     var deep: Bool         // showcase depth rule (4+ numbered, or any trade/one-shot)
 }
 
+struct KHNamedRx {
+    var name: String
+    var rx: String
+}
+
 /// dirOf(p): everything before the last '/'.
 func khDirOf(_ p: String) -> String {
     guard let idx = p.lastIndex(of: "/") else { return p }

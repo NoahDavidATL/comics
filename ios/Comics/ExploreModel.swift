@@ -244,3 +244,32 @@ func khEvHeadCoverIndex(_ ev: KHEvent, resolved: [String?]) -> Int? {
     }
     return any
 }
+
+/// One R9.C character fact record (r9-data.js): first
+/// appearance, its date, the "Created by" credit, powers, and
+/// the source URL — the data behind the Character page's facts
+/// and the creator page's Characters Created chips.
+struct KHCharFact: Equatable {
+    var fa: String = ""
+    var fd: String = ""
+    var cr: String = ""
+    var pw: [String] = []
+    var src: String? = nil
+}
+
+/// One notes.json cr entry (KN.cr): the creator bio note —
+/// hook line, spotlight pitch id, source, long bio.
+struct KHCreatorNote: Equatable {
+    var h: String = ""
+    var s: String? = nil
+    var src: String? = nil
+    var bio: String = ""
+}
+
+/// One notes.json ch entry (KN.ch): the character note —
+/// hook line, order/series hint, source.
+struct KHCharNote: Equatable {
+    var h: String = ""
+    var o: String = ""
+    var src: String? = nil
+}

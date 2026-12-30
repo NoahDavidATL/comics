@@ -1191,6 +1191,11 @@ struct NativeCreatorView: View {
     @ObservedObject private var router = AppRouter.shared
     @State private var flowItems: [KHCoverFlowItem]? = nil
     @State private var flowStart = 0
+    @State private var vaMode: String? = nil
+    @State private var vaShown = 60
+    @State private var covShown = 60
+    @State private var gallery: KHCXGalleryRequest? = nil
+    @State private var shareItems: [Any]? = nil
 
     private var creditedDirs: [String] {
         guard let iss = store.iss else { return [] }
@@ -1201,16 +1206,51 @@ struct NativeCreatorView: View {
     private var pitches: [KHPitch] {
         store.pitchesFull.filter { khCreditMatch($0.cr, name: name) }
     }
-    private var variants: [KHVariantIssue] {
-        store.variantArtists[name] ?? []
+    private var note: KHCreatorNote? {
+        store.notesCr[name]
+            ?? store.notesCr.first { $0.key.lowercased() == name.lowercased() }?.value
     }
-    private var byDirLite: [String: KHSeriesLite] {
-        var out: [String: KHSeriesLite] = [:]
-        for row in store.byDir.values { out[row.d] = khExploreLite(row, store: store) }
-        return out
+    /// galList(name): the books whose COVER credit names the
+    /// artist, full paths in natural order.
+    private var creditedCoverPaths: [String] {
+        guard let iss = store.iss else { return [] }
+        return iss.filter { khCreditMatch($0.value.cover, name: vaKey ?? name) }
+            .map { khFullPath($0.key) }
+            .sorted(by: khNatLess)
     }
+    private var vaKey: String? {
+        store.variantArtistData.keys.first { $0.lowercased() == name.lowercased() }
+    }
+    private var vaData: KHVariantArtistData? {
+        vaKey.flatMap { store.variantArtistData[$0] }
+    }
+    private var vaOwned: [KHVariantOwnedIssue] {
+        guard let vaData else { return [] }
+        return khVAOwnedIssues(vaData, seriesDirs: Set(store.byDir.keys),
+                               iixRaw: store.iixRaw)
+    }
+    private var vaSets: [KHVariantSetResolved] {
+        guard let vaData else { return [] }
+        return khVAResolvedSets(vaData, owned: vaOwned)
+    }
+    private var vaGallery: [KHVAGalleryEntry] {
+        guard let vaData else { return [] }
+        return khVAGalleryList(vaData, owned: vaOwned, galPaths: creditedCoverPaths)
+    }
+    private var effectiveVaMode: String {
+        vaMode ?? (vaData.map { khVADefaultMode($0) } ?? "all")
+    }
+    private var createdChars: [String] {
+        let engine = KHSearchEngine(store: store)
+        return khCreatedChars(creator: name, facts: store.r9CharFacts,
+                              charRx: store.kdChars,
+                              fixName: { engine.fixName($0) },
+                              matchCount: { engine.matchAll($0).count })
+    }
+
     var body: some View {
         List {
+            headerSection
             if !creditedDirs.isEmpty {
                 Section {
                     ForEach(creditedDirs, id: \.self) { dir in
@@ -1271,19 +1311,27 @@ struct NativeCreatorView: View {
                 }
             }
             KHCXSetsSection(name: name)
-            if !variants.isEmpty {
+            if let vaData, !vaOwned.isEmpty {
+                vaSection(data: vaData)
+            } else if !creditedCoverPaths.isEmpty {
+                coversSection
+            }
+            if !createdChars.isEmpty {
                 Section {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
-                        ForEach(Array(variants.enumerated()), id: \.offset) { _, v in
-                            variantCell(v)
+                    FlowChips(names: createdChars) { ch in
+                        if let entry = store.kdChars.first(where: { $0.name == ch }) {
+                            if !router.presentNativeShelf(name: ch, rx: entry.rx) {
+                                router.openFromNativeExplore(["kind": "char", "name": ch]) { _ in }
+                            }
                         }
                     }
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 } header: {
-                    Text("Variant Covers")
+                    Text("Characters Created \(createdChars.count)")
                 }
             }
-            if creditedDirs.isEmpty && pitches.isEmpty && variants.isEmpty {
+            if creditedDirs.isEmpty && pitches.isEmpty && vaOwned.isEmpty
+                && creditedCoverPaths.isEmpty && note == nil {
                 Text("Nothing in your library credits \(name) yet.")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.65))
@@ -1294,35 +1342,178 @@ struct NativeCreatorView: View {
         .background(khBG)
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: Binding(
-            get: { flowItems.map { KHCreatorFlow(items: $0, start: flowStart) } },
-            set: { flowItems = $0?.items }
-        )) { req in
-            KHCoverFlowView(items: req.items, startIndex: req.start) { item in
-                flowItems = nil
-                if !item.path.isEmpty { _ = router.presentNativeIssue(item.path) }
+        .fullScreenCover(item: $gallery) { req in
+            KHCXGalleryView(artist: vaKey ?? name, entries: req.entries, start: req.index)
+        }
+        .sheet(isPresented: Binding(get: { shareItems != nil },
+                                     set: { if !$0 { shareItems = nil } })) {
+            if let shareItems {
+                KHShareSheet(items: shareItems)
             }
         }
     }
 
-    private func variantCell(_ v: KHVariantIssue) -> some View {
-        let path = khLibraryPath(forVariantRel: v.relPath)
-        let owned = store.iss?[path] != nil
-        return Button {
-            if owned {
-                flowItems = variants.map { vv in
-                    let p = khLibraryPath(forVariantRel: vv.relPath)
-                    return KHCoverFlowItem(path: p, title: khBookName(p), imageURL: vv.img)
+    /// The page header: the follow bell (the watched-creators
+    /// prefs family) and the notes.json bio (hook + long bio +
+    /// source link), when the creator has one.
+    private var headerSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Button {
+                        store.toggleWatch(kind: "p", name: name)
+                    } label: {
+                        Label(store.wfHas(kind: "p", name: name) ? "Following" : "Follow",
+                              systemImage: store.wfHas(kind: "p", name: name)
+                                ? "bell.fill" : "bell")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    Spacer()
                 }
-                flowStart = flowItems?.firstIndex { $0.path == path } ?? 0
+                if let note {
+                    if !note.h.isEmpty {
+                        Text(note.h)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                    if !note.bio.isEmpty {
+                        Text(note.bio)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                    if let src = note.src, let url = URL(string: src) {
+                        Link("Source", destination: url)
+                            .font(.caption.weight(.semibold))
+                    }
+                }
             }
+            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+        }
+    }
+
+    /// renderVariantArtist: the artist's sets as headed strips
+    /// (Download Connected Image when the set carries a dl id),
+    /// then the filter pills and the paged covers grid (60,
+    /// then +120 per Show More).
+    private func vaSection(data: KHVariantArtistData) -> some View {
+        let pills = khVAPills(data, owned: vaOwned)
+        let filtered = khVAFilter(vaOwned, mode: effectiveVaMode)
+        return Section {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(Array(vaSets.enumerated()), id: \.offset) { _, set in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(set.name)
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            Text(khCXIssuesWord(set.items.count))
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.6))
+                            Spacer()
+                        }
+                        if let dl = set.dl {
+                            Button {
+                                downloadConnected(id: dl, name: set.name)
+                            } label: {
+                                Text("Download Connected Image")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                        }
+                        if set.layout == "square" {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)],
+                                      spacing: 10) {
+                                ForEach(Array(set.items.enumerated()), id: \.offset) { _, item in
+                                    vaStripCard(item)
+                                }
+                            }
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 2) {
+                                    ForEach(Array(set.items.enumerated()), id: \.offset) { _, item in
+                                        vaStripCard(item)
+                                            .frame(width: 92)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(pills.enumerated()), id: \.offset) { _, pill in
+                            Button {
+                                vaMode = pill.mode
+                                vaShown = 60
+                            } label: {
+                                Text("\(pill.label) \(pill.count)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(effectiveVaMode == pill.mode
+                                                ? Color.white : Color.white.opacity(0.14),
+                                                in: Capsule())
+                                    .foregroundStyle(effectiveVaMode == pill.mode
+                                                     ? .black : .white.opacity(0.85))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                Text("\(effectiveVaMode == "variants" ? "Variant Covers"
+                      : effectiveVaMode == "cover" ? "Cover Art" : "All Covers")"
+                     + " · \(khCXIssuesWord(filtered.count))")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
+                    ForEach(Array(filtered.prefix(vaShown).enumerated()), id: \.offset) { _, item in
+                        vaGridCard(item)
+                    }
+                }
+                if vaShown < filtered.count {
+                    Button {
+                        vaShown += 120
+                    } label: {
+                        Text("Show More (\(filtered.count - vaShown))")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 12, trailing: 16))
+        }
+    }
+
+    private func vaStripCard(_ item: KHVariantOwnedIssue) -> some View {
+        Button {
+            openVAGallery(path: khComicsRoot + item.relPath, img: item.img)
+        } label: {
+            KHRemoteImage(urlString: item.img.isEmpty ? nil : item.img)
+                .aspectRatio(2 / 3, contentMode: .fill)
+                .frame(maxWidth: .infinity)
+                .clipped()
+                .accessibilityLabel(khBookName(khComicsRoot + item.relPath) + " Cover")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func vaGridCard(_ item: KHVariantOwnedIssue) -> some View {
+        let full = khComicsRoot + item.relPath
+        return Button {
+            openVAGallery(path: full, img: item.img)
         } label: {
             VStack(spacing: 4) {
-                KHRemoteImage(urlString: v.img)
+                KHRemoteImage(urlString: item.img.isEmpty ? nil : item.img)
                     .frame(width: 100, height: 150)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
-                Text((v.relPath as NSString).lastPathComponent
-                    .replacingOccurrences(of: ".pdf", with: "", options: [.caseInsensitive]))
+                Text(khBookName(full))
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(2)
@@ -1330,11 +1521,148 @@ struct NativeCreatorView: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(!owned)
-        .opacity(owned ? 1 : 0.55)
+    }
+
+    private func openVAGallery(path: String, img: String) {
+        let idx = khVAGalleryIndex(vaGallery, path: path, img: img)
+        if idx >= 0 {
+            gallery = KHCXGalleryRequest(
+                entries: vaGallery.map {
+                    KHCXGalleryEntry(path: $0.path, img: $0.img, variant: $0.variant)
+                },
+                index: idx)
+        } else {
+            _ = router.presentNativeIssue(path)
+        }
+    }
+
+    /// The web's Download Connected Image for VA sets:
+    /// GET /api/connected?id=<dl>. Native saves through the
+    /// share sheet, as with the CX panoramas.
+    private func downloadConnected(id: String, name: String) {
+        let urlString = khSiteOrigin + "/api/connected?id="
+            + (id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? id)
+        Task {
+            guard let req = store.imageRequest(urlString),
+                  let (data, _) = try? await URLSession.shared.data(for: req),
+                  let img = UIImage(data: data) else { return }
+            await MainActor.run { shareItems = [img] }
+        }
+    }
+
+    /// addCovers for artists without VA data: the cover-credit
+    /// covers grid, paged 60 then +120, cards opening the
+    /// gallery over galList.
+    private var coversSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
+                    ForEach(Array(creditedCoverPaths.prefix(covShown).enumerated()),
+                            id: \.offset) { i, path in
+                        Button {
+                            gallery = KHCXGalleryRequest(
+                                entries: creditedCoverPaths.map {
+                                    KHCXGalleryEntry(path: $0, img: "", variant: false)
+                                },
+                                index: i)
+                        } label: {
+                            VStack(spacing: 4) {
+                                KHRemoteImage(urlString: store.coverCardURL(path: path)
+                                              ?? store.coverURL(path: path))
+                                    .frame(width: 100, height: 150)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                Text(khBookName(path))
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.7))
+                                    .lineLimit(2)
+                                    .frame(width: 100)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if covShown < creditedCoverPaths.count {
+                    Button {
+                        covShown += 120
+                    } label: {
+                        Text("Show More (\(creditedCoverPaths.count - covShown))")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 12, trailing: 16))
+        } header: {
+            Text("Covers \(creditedCoverPaths.count)")
+        }
     }
 }
 
+/// A wrapping row of tappable chips (createdCharsHtml's
+/// .xchips), laid out by a small flow Layout.
+struct FlowChips: View {
+    let names: [String]
+    let onTap: (String) -> Void
+
+    var body: some View {
+        KHFlowLayout(spacing: 8) {
+            ForEach(names, id: \.self) { n in
+                Button {
+                    onTap(n)
+                } label: {
+                    Text(n)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// Minimal left-to-right wrapping layout (rows of subviews,
+/// wrapping at the proposal width).
+struct KHFlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews,
+                      cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
+        for v in subviews {
+            let sz = v.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > maxW {
+                x = 0
+                y += rowH + spacing
+                rowH = 0
+            }
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+        return CGSize(width: maxW == .infinity ? x : maxW, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
+                       subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for v in subviews {
+            let sz = v.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + sz.width > bounds.maxX {
+                x = bounds.minX
+                y += rowH + spacing
+                rowH = 0
+            }
+            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+    }
+}
 
 /// Identifiable wrapper for presenting a cover flow from the
 /// creator page at a chosen start index.

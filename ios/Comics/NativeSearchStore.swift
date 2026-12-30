@@ -54,11 +54,6 @@ struct KHPitchRef {
     var dir: String?
 }
 
-struct KHNamedRx {
-    var name: String
-    var rx: String
-}
-
 /// One variant-cover entry from variant-artists.json: the library
 /// issue it belongs to (path relative to the comics root) and the
 /// variant's cover image URL.
@@ -145,6 +140,18 @@ final class NativeSearchStore: ObservableObject {
     /// Variant-cover artists (variant-artists.json): artist name ->
     /// their variant issues (library-relative path + cover image).
     private(set) var variantArtists: [String: [KHVariantIssue]] = [:]
+    /// The full variant-artists payload (sets, defaults, variant
+    /// flags, alt paths) behind the VA artist pages.
+    private(set) var variantArtistData: [String: KHVariantArtistData] = [:]
+    /// R9.C character facts (first appearance / created by /
+    /// powers / source) for the Character pages and the creator
+    /// pages' Characters Created chips.
+    private(set) var r9CharFacts: [String: KHCharFact] = [:]
+    /// notes.json (KN): creator bio notes and character notes —
+    /// the bio on creator pages, hooks on character pages, and
+    /// the creator canon the search matcher folds in.
+    private(set) var notesCr: [String: KHCreatorNote] = [:]
+    private(set) var notesCh: [String: KHCharNote] = [:]
     /// Marvel drops (/api/marvel-drops): the raw latest/soon week
     /// buckets behind Home's Latest Comics / Coming Soon rows.
     /// khSplitDrops (HomeModel) does the web's re-bucketing.
@@ -253,6 +260,7 @@ final class NativeSearchStore: ObservableObject {
             group.addTask { await self.loadLast() }
             group.addTask { await self.loadRatings() }
             group.addTask { await self.loadVariantArtists() }
+            group.addTask { await self.loadNotes() }
             group.addTask { await self.loadDrops() }
             group.addTask { await self.loadCXSets() }
         }
@@ -470,14 +478,22 @@ final class NativeSearchStore: ObservableObject {
         if let c = obj["C"] as? [String: Any] {
             var imgs: [String: String] = [:]
             var intros: [String: String] = [:]
+            var facts: [String: KHCharFact] = [:]
             for (k, v) in c {
                 let fact = khJDict(v)
                 if let url = fact["img"] as? String { imgs[k] = url }
                 if let intro = khJStr(fact["i"]), !intro.isEmpty { intros[k] = intro }
+                facts[k] = KHCharFact(
+                    fa: khJStr(fact["fa"]) ?? "",
+                    fd: khJStr(fact["fd"]) ?? "",
+                    cr: khJStr(fact["cr"]) ?? "",
+                    pw: khJArr(fact["pw"]).compactMap { khJStr($0) },
+                    src: khJStr(fact["src"]))
             }
             charImages = imgs
             charIntros = intros
             r9CharNames = Set(c.keys)
+            r9CharFacts = facts
         }
         r9Eisner = khJArr(obj["EIS"]).compactMap { raw -> KHEisnerEntry? in
             let e = khJArr(raw)
@@ -507,23 +523,51 @@ final class NativeSearchStore: ObservableObject {
         return khSiteOrigin + "/v/" + ver + "/loc-" + id + ".webp"
     }
 
-    /// variant-artists.json: { artists: { name: { issues:
-    /// [[relPath, flag, imgURL, [altPaths]], ...] } } } — the
-    /// per-artist variant cover data behind the artist pages.
+    /// variant-artists.json: { artists: { name: { default,
+    /// issues: [[relPath, flag, imgURL, [altPaths]], ...],
+    /// sets: [...] } } } — the variant-cover data behind the
+    /// artist pages, parsed whole (VariantArtistsModel) with
+    /// the flat issue list kept for the older call sites.
     private func loadVariantArtists() async {
         guard let data = await fetchVersioned("variant-artists.json"),
               let obj = parseJSON(data) as? [String: Any] else { return }
+        let parsed = khParseVariantArtists(obj)
+        variantArtistData = parsed
         var out: [String: [KHVariantIssue]] = [:]
-        for (name, raw) in khJDict(obj["artists"]) {
-            let issues = khJArr(khJDict(raw)["issues"]).compactMap { entry -> KHVariantIssue? in
-                let parts = khJArr(entry)
-                guard let rel = khJStr(parts.count > 0 ? parts[0] : nil),
-                      let img = khJStr(parts.count > 2 ? parts[2] : nil) else { return nil }
-                return KHVariantIssue(relPath: rel, img: img)
+        for (name, data) in parsed {
+            let issues = data.issues.map {
+                KHVariantIssue(relPath: $0.relPath, img: $0.img)
             }
             if !issues.isEmpty { out[name] = issues }
         }
         variantArtists = out
+        bump()
+    }
+
+    /// notes.json: { v, ev, ch, cr } — the KH_NOTES data as
+    /// served JSON (generated from explore-notes.js by
+    /// tools/gen-notes.mjs). Only cr/ch are consumed natively
+    /// today (event hooks ride in r10-events.json's h field).
+    private func loadNotes() async {
+        guard let data = await fetchVersioned("notes.json"),
+              let obj = parseJSON(data) as? [String: Any] else { return }
+        var cr: [String: KHCreatorNote] = [:]
+        for (name, raw) in khJDict(obj["cr"]) {
+            let n = khJDict(raw)
+            cr[name] = KHCreatorNote(h: khJStr(n["h"]) ?? "",
+                                     s: khJStr(n["s"]),
+                                     src: khJStr(n["src"]),
+                                     bio: khJStr(n["bio"]) ?? "")
+        }
+        var ch: [String: KHCharNote] = [:]
+        for (name, raw) in khJDict(obj["ch"]) {
+            let n = khJDict(raw)
+            ch[name] = KHCharNote(h: khJStr(n["h"]) ?? "",
+                                  o: khJStr(n["o"]) ?? "",
+                                  src: khJStr(n["src"]))
+        }
+        notesCr = cr
+        notesCh = ch
         bump()
     }
 
