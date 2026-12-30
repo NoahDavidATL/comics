@@ -223,11 +223,11 @@ final class FollowUpsTests: XCTestCase {
             "panels": [["x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5],
                        ["x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5]],
             "fallback": "split",
-            "gutter": 0.012,
+            "gutter": "white",
         ])
         XCTAssertEqual(steps?.panels.count, 2)
         XCTAssertEqual(steps?.fallback, "split")
-        XCTAssertEqual(steps?.gutter ?? 0, 0.012, accuracy: 0.0001)
+        XCTAssertEqual(steps?.gutter, "white")
         XCTAssertNil(khParsePageSteps(["panels": []]))
         XCTAssertNil(khParsePageSteps([:]))
     }
