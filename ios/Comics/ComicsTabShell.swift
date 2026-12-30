@@ -137,7 +137,7 @@ struct ComicsTabShell: View {
         .shadow(color: .black.opacity(0.4), radius: 14, x: -4)
         .padding(.top, geo.safeAreaInsets.top + 8)
         .padding(.bottom, geo.safeAreaInsets.bottom + 8)
-        .padding(.trailing, geo.safeAreaInsets.right + 10)
+        .padding(.trailing, geo.safeAreaInsets.trailing + 10)
     }
 
     private var railBackground: some View {
