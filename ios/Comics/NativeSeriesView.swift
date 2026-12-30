@@ -312,10 +312,12 @@ struct NativeSeriesView: View {
             }
             HStack(spacing: 10) {
                 // The web's rating buttons (RATE_BTNS), in the
-                // web's order: Dislike 👎, Like 👍, Love 👍👍.
-                ratingButton(value: -1, label: "Dislike", glyph: "\u{1F44E}")
-                ratingButton(value: 1, label: "Like", glyph: "\u{1F44D}")
-                ratingButton(value: 2, label: "Love", glyph: "\u{1F44D}\u{1F44D}")
+                // web's order: Dislike, Like, Love — Noah's pick
+                // (Dec 30, FA set 4): fa-thumbs-down, fa-thumbs-up,
+                // fa-fire, matched in web and native.
+                ratingButton(value: -1, label: "Dislike", icon: KHFA.thumbsDown)
+                ratingButton(value: 1, label: "Like", icon: KHFA.thumbsUp)
+                ratingButton(value: 2, label: "Love", icon: KHFA.fire)
                 Spacer()
                 // The header download ring (dlRingBtn): the
                 // current book, reflecting its offline state.
@@ -482,14 +484,15 @@ struct NativeSeriesView: View {
 
     /// Item 10 (Noah, Dec 30): the rating buttons are
     /// uniform 44pt circles with the glyph centered — the
-    /// web's emoji (RATE_BTNS: 👎 👍 👍👍), dimmed until
+    /// web's Font Awesome icons (RATE_BTNS: thumbs-down /
+    /// thumbs-up / fire, Noah's FA set 4 pick), dimmed until
     /// selected like the web's .kc-rb.
-    private func ratingButton(value: Int, label: String, glyph: String) -> some View {
+    private func ratingButton(value: Int, label: String, icon: KHFAIconDef) -> some View {
         Button {
             Task { await store.setRating(key: ratingKey, value: rating == value ? 0 : value) }
         } label: {
-            Text(glyph)
-                .font(.system(size: 19))
+            KHFAIcon(def: icon, height: 20)
+                .foregroundStyle(.white)
                 .opacity(rating == value ? 1 : 0.75)
                 .frame(width: 44, height: 44)
                 .background(rating == value ? Color.blue.opacity(0.35) : Color.white.opacity(0.12),

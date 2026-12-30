@@ -6,7 +6,8 @@ import Foundation
 // app is the Font Awesome icon the WEB app uses for that
 // control. The web's picks are inline SVGs in home.js (the
 // "fa-in" set: PLUSI / CHECKI / DLI / INFOI / BELLI / BOOKI /
-// TRASHI / XMARKI / ELLIPSI, plus the 24x24 stroke glyphs the
+// TRASHI / XMARKI / ELLIPSI / THUMBDOWNI / THUMBUI / FIREI,
+// plus the 24x24 stroke glyphs the
 // Coming Soon card bar and the gallery Save Image button use).
 // The path data below is transcribed verbatim from home.js;
 // KHFAIcon (FAIcons.swift) renders it natively. This file is
@@ -40,6 +41,13 @@ enum KHFA {
     static let xmark = KHFAIconDef(viewW: 384, viewH: 512, path: "M342.6 150.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L192 210.7 86.6 105.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L146.7 256 41.4 361.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L192 301.3 297.4 406.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L237.3 256 342.6 150.6z")
     /// fa-ellipsis-vertical (home.js ELLIPSI).
     static let ellipsisVertical = KHFAIconDef(viewW: 128, viewH: 512, path: "M64 360a56 56 0 1 0 0 112 56 56 0 1 0 0-112zm0-160a56 56 0 1 0 0 112 56 56 0 1 0 0-112zM120 96A56 56 0 1 0 8 96a56 56 0 1 0 112 0z")
+    /// fa-thumbs-down (home.js THUMBDOWNI) — the rating row's
+    /// Dislike glyph (Noah's pick, Dec 30: FA set 4).
+    static let thumbsDown = KHFAIconDef(viewW: 512, viewH: 512, path: "M313.4 479.1c26-5.2 42.9-30.5 37.7-56.5l-2.3-11.4c-5.3-26.7-15.1-52.1-28.8-75.2l144 0c26.5 0 48-21.5 48-48c0-18.5-10.5-34.6-25.9-42.6C497 236.6 504 223.1 504 208c0-23.4-16.8-42.9-38.9-47.1c4.4-7.3 6.9-15.8 6.9-24.9c0-21.3-13.9-39.4-33.1-45.6c.7-3.3 1.1-6.8 1.1-10.4c0-26.5-21.5-48-48-48l-97.5 0c-19 0-37.5 5.6-53.3 16.1L202.7 73.8C176 91.6 160 121.6 160 153.7l0 38.3 0 48 0 24.9c0 29.2 13.3 56.7 36 75l7.4 5.9c26.5 21.2 44.6 51 51.2 84.2l2.3 11.4c5.2 26 30.5 42.9 56.5 37.7zM32 384l64 0c17.7 0 32-14.3 32-32l0-224c0-17.7-14.3-32-32-32L32 96C14.3 96 0 110.3 0 128L0 352c0 17.7 14.3 32 32 32z")
+    /// fa-thumbs-up (home.js THUMBUI) — the rating row's Like.
+    static let thumbsUp = KHFAIconDef(viewW: 512, viewH: 512, path: "M313.4 32.9c26 5.2 42.9 30.5 37.7 56.5l-2.3 11.4c-5.3 26.7-15.1 52.1-28.8 75.2l144 0c26.5 0 48 21.5 48 48c0 18.5-10.5 34.6-25.9 42.6C497 275.4 504 288.9 504 304c0 23.4-16.8 42.9-38.9 47.1c4.4 7.3 6.9 15.8 6.9 24.9c0 21.3-13.9 39.4-33.1 45.6c.7 3.3 1.1 6.8 1.1 10.4c0 26.5-21.5 48-48 48l-97.5 0c-19 0-37.5-5.6-53.3-16.1l-38.5-25.7C176 420.4 160 390.4 160 358.3l0-38.3 0-48 0-24.9c0-29.2 13.3-56.7 36-75l7.4-5.9c26.5-21.2 44.6-51 51.2-84.2l2.3-11.4c5.2-26 30.5-42.9 56.5-37.7zM32 192l64 0c17.7 0 32 14.3 32 32l0 224c0 17.7-14.3 32-32 32l-64 0c-17.7 0-32-14.3-32-32L0 224c0-17.7 14.3-32 32-32z")
+    /// fa-fire (home.js FIREI) — the rating row's Love.
+    static let fire = KHFAIconDef(viewW: 448, viewH: 512, path: "M159.3 5.4c7.8-7.3 19.9-7.2 27.7 .1c27.6 25.9 53.5 53.8 77.7 84c11-14.4 23.5-30.1 37-42.9c7.9-7.4 20.1-7.4 28 .1c34.6 33 63.9 76.6 84.5 118c20.3 40.8 33.8 82.5 33.8 111.9C448 404.2 348.2 512 224 512C98.4 512 0 404.1 0 276.5c0-38.4 17.8-85.3 45.4-131.7C73.3 97.7 112.7 48.6 159.3 5.4zM225.7 416c25.3 0 47.7-7 68.8-21c42.1-29.4 53.4-88.2 28.1-134.4c-4.5-9-16-9.6-22.5-2l-25.2 29.3c-6.6 7.6-18.5 7.4-24.7-.5c-16.5-21-46-58.5-62.8-79.8c-6.3-8-18.3-8.1-24.7-.1c-33.8 42.5-50.8 69.3-50.8 99.4C112 375.4 162.6 416 225.7 416z")
     /// The Coming Soon card bar's bell (home.js BELL, stroke).
     static let bellStroke = KHFAIconDef(viewW: 24, viewH: 24, path: "M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21a2 2 0 0 0 4 0", stroke: true, strokeWidth: 1.8)
     /// The Coming Soon card bar's plus (home.js PLUS, stroke).
