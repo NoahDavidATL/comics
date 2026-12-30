@@ -73,6 +73,20 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
     private var scrollObservation: NSKeyValueObservation?
     private var lastScrolledDown = false
 
+    /// Watches the web view's URL for section switches that bypass the
+    /// navigation policy delegate (the site's router changing the path
+    /// via history.pushState), so those opens can still be routed
+    /// through the tab switch (build 22). lastObservedPath separates
+    /// real path changes from fragment-only ones, which are
+    /// same-section business and never reroute here.
+    private var urlObservation: NSKeyValueObservation?
+    private var lastObservedPath: String?
+
+    /// My List tab: the bounded poller that taps the Library page's
+    /// own 'saved' tab once it renders (see beginMyListTabSelection).
+    private var myListGeneration = 0
+    private var myListDeadline: Date?
+
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
@@ -182,6 +196,10 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 AppRouter.shared.updateScrolledDown(down, for: self.appTab)
             }
         }
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] observed, _ in
+            guard let self, let url = observed.url else { return }
+            self.handlePossibleCrossSectionURL(url)
+        }
         if appTab == .search {
             // Back chain for the Search tab's web layer: web history
             // first, then pop back to the native search root.
@@ -255,6 +273,22 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             return siteURL("explore") ?? ComicsSite.home
         case .library:
             return siteURL("library") ?? ComicsSite.home
+        case .downloads:
+            // The site's hash router initialises the Library tab from
+            // #downloads at boot (and the Downloads Quick Action uses
+            // the same route).
+            return siteURL("library#downloads") ?? ComicsSite.home
+        case .following:
+            // Same: #following is honoured by the Library boot code
+            // (and the site's follow notifications link here).
+            return siteURL("library#following") ?? ComicsSite.home
+        case .myList:
+            // My List is the Library page's 'saved' tab. Unlike the
+            // two above, the site does NOT initialise it from a hash,
+            // so this web view loads the Library page and then taps
+            // the page's own My List tab (beginMyListTabSelection) —
+            // the same thing a user's tap does.
+            return siteURL("library") ?? ComicsSite.home
         }
     }
 
@@ -266,6 +300,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         case .push(let raw):
             openPushURL(raw)
         }
+        if appTab == .myList { beginMyListTabSelection() }
     }
 
     /// The site URL a launch route should open directly.
@@ -459,6 +494,31 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
                 present(SFSafariViewController(url: url), animated: true)
                 return
             }
+            // Cross-section opens route through the tab switch
+            // (build 22): when a navigation would take THIS tab's web
+            // view into another section (SectionRouting decides —
+            // including a Library sub-view's sidebar destination),
+            // cancel the in-place load and deliver the URL to that
+            // section's own tab instead, so the system bar's
+            // selection always matches the content on screen. Only
+            // the visible tab reroutes, and the Search tab's result
+            // layer is exempt (its base page is another section's by
+            // design; SectionRouting returns nil for it). Reloads
+            // never reroute.
+            let reroutable: [WKNavigationType] = [.linkActivated, .other, .backForward]
+            if reroutable.contains(navigationAction.navigationType),
+               AppRouter.shared.selectedTab == appTab,
+               url.host?.lowercased() == ComicsSite.appHost,
+               let target = SectionRouting.resolveTarget(
+                   path: url.path, fragment: url.fragment, current: appTab.destination),
+               target != appTab.destination {
+                decisionHandler(.cancel)
+                cancelMyListTabSelection()
+                AppRouter.shared.openInTab(
+                    AppTab.fromDestination(target),
+                    relativeURL: Self.relativeString(for: url))
+                return
+            }
             if navigationAction.targetFrame != nil { lastRequested = url }
         } else if let scheme = url.scheme?.lowercased(), !["https", "http", "about", "blob", "data"].contains(scheme) {
             decisionHandler(.cancel)
@@ -481,29 +541,136 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         return nil
     }
 
-    // MARK: Native chrome form (item 12)
+    // MARK: Cross-section routing fallback (build 22)
+
+    /// Section switches that bypass decidePolicyFor — the site's
+    /// router changing the path via history.pushState — surface here
+    /// as URL changes. When the visible tab's web view lands on a
+    /// different section's path, route the open through the tab
+    /// switch after the fact: select the section's tab, deliver the
+    /// URL there, and put this web view back on its own section
+    /// (history back when possible — which also unwinds the
+    /// pushState entry — otherwise its start page).
+    ///
+    /// Path-level only: a fragment-only change (the Quick Action
+    /// hash trick, in-page hash views like #search / #continue)
+    /// never flips — lastObservedPath tracks that distinction.
+    private func handlePossibleCrossSectionURL(_ url: URL) {
+        let previousPath = lastObservedPath
+        lastObservedPath = url.path
+        guard previousPath != url.path,
+              appTab != .search,
+              AppRouter.shared.selectedTab == appTab,
+              url.host?.lowercased() == ComicsSite.appHost,
+              let target = SectionRouting.resolveTarget(
+                  path: url.path, fragment: url.fragment, current: appTab.destination),
+              target != appTab.destination else { return }
+        AppRouter.shared.openInTab(
+            AppTab.fromDestination(target),
+            relativeURL: Self.relativeString(for: url))
+        if webView.canGoBack {
+            webView.goBack()
+        } else {
+            load(startURL)
+        }
+    }
+
+    /// The site-relative route string for a same-host URL, in the
+    /// shape AppNavigationRouter routes use ("library#downloads").
+    /// The root path maps to "home" — the site's own route name for
+    /// its home page; a bare "" is not a loadable route.
+    private static func relativeString(for url: URL) -> String {
+        var rel = url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path
+        if rel.isEmpty { rel = "home" }
+        if let query = url.query, !query.isEmpty { rel += "?" + query }
+        if let fragment = url.fragment, !fragment.isEmpty { rel += "#" + fragment }
+        return rel
+    }
+
+    // MARK: My List tab selection (build 22)
+
+    /// The My List sidebar destination shows the Library page's
+    /// 'saved' tab. The site does not initialise that tab from a URL
+    /// hash (its hash router honours #downloads / #following at boot
+    /// only), so this web view taps the page's own tab button once it
+    /// renders — the site's own delegated click handler does the
+    /// rest, exactly as for a user's tap (the site itself uses the
+    /// same programmatic-click pattern for its #pr tab). If the list
+    /// is empty the site renders no My List tab at all, and the page
+    /// simply stays on A–Z, which is the site's own fallback.
+    /// Modelled on the CB-131 search-focus poller: bounded retries
+    /// while the page finishes rendering its tab bar.
+    private func beginMyListTabSelection() {
+        guard appTab == .myList else { return }
+        myListGeneration += 1
+        myListDeadline = Date().addingTimeInterval(6)
+        attemptMyListTabSelection()
+    }
+
+    private func cancelMyListTabSelection() {
+        myListGeneration += 1
+        myListDeadline = nil
+    }
+
+    private func attemptMyListTabSelection() {
+        guard let deadline = myListDeadline else { return }
+        if Date() > deadline {
+            myListDeadline = nil
+            return
+        }
+        let generation = myListGeneration
+        let script = """
+        (function () {
+          var b = document.querySelector('.seg [data-tab="saved"]');
+          if (!b) return 'missing';
+          if (b.getAttribute('aria-selected') === 'true') return 'already';
+          b.click();
+          return 'clicked';
+        })()
+        """
+        webView.evaluateJavaScript(script) { [weak self] result, _ in
+            guard let self, self.myListGeneration == generation, self.myListDeadline != nil else { return }
+            let state = result as? String
+            if state == "clicked" || state == "already" {
+                self.myListDeadline = nil
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, self.myListGeneration == generation else { return }
+                self.attemptMyListTabSelection()
+            }
+        }
+    }
+
+    // MARK: System chrome form (build 22)
 
     /// The last chrome form this controller stamped on its page.
     private var reportedChromeForm: AppRouter.ChromeForm?
 
-    /// The chrome is custom again (build 19), so there is no system tab
-    /// bar to measure: the shell computes the form of the rail it actually
-    /// drew and publishes it through AppRouter. This controller just keeps
+    /// The chrome is the REAL system tab bar / sidebar (build 22), so
+    /// there is a system bar to measure — and this controller does:
+    /// it reads the tab bar's rendered frame from its own
+    /// UITabBarController and reports it through AppRouter, which
+    /// derives the form from the frame. This controller just keeps
     /// its page stamped with that form (kh-chrome-sidebar /
-    /// kh-chrome-bottom on <html>, which the site's sheet-inset logic keys
-    /// on). Layout passes are when posture/rotation changes land, so the
-    /// stamp is refreshed here as well as on didFinish.
+    /// kh-chrome-bottom on <html>, which the site's sheet-inset logic
+    /// keys on). Layout passes are when posture/rotation changes
+    /// land, so the reading and the stamp refresh here as well as on
+    /// didFinish.
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // Publish this web view's right edge in window coordinates
-        // (build 21): the shell anchors the rail cluster to the active
-        // tab's edge. The web view spans the full window, so this is
-        // the visible panel edge — the trailing safe-area inset is NOT
-        // (on the closed Duo it measures the hinge dead zone, which is
-        // what floated build 20's rail in over the content).
-        if let webView = webView, let window = webView.window {
-            let rect = webView.convert(webView.bounds, to: window)
-            AppRouter.shared.updateVisibleRightEdge(rect.maxX, for: appTab)
+        // Publish the REAL system tab bar's frame in window
+        // coordinates (build 22): the chrome is the system component
+        // now, so the form the pages are stamped with — and the
+        // strip the Back pill clusters against — is read from the
+        // bar the system actually rendered for this window in this
+        // pose, never decided or modelled by the shell. Layout
+        // passes are when posture/rotation changes land, so the
+        // reading refreshes here as well as on didFinish.
+        if let tabBarController = tabBarController, let window = view.window {
+            let bar = tabBarController.tabBar
+            let frame = bar.convert(bar.bounds, to: window)
+            AppRouter.shared.updateSystemBar(frame: frame, windowSize: window.bounds.size, for: appTab)
         }
         let form = AppRouter.shared.chromeForm
         if form != reportedChromeForm {
@@ -537,6 +704,7 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             }
         }
         attemptSearchKeyboardFocus()
+        if appTab == .myList { beginMyListTabSelection() }
         launchNavigationFinished = true
         maybeDismissLaunchOverlay()
     }

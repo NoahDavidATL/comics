@@ -10,6 +10,44 @@ enum AppTab: Hashable {
     case search
     case explore
     case library
+    /// Sidebar-only destinations (build 22): Library sub-views with
+    /// their own web views, declared in the system sidebar's Library
+    /// section (TabSection) and kept out of the bottom tab bar by the
+    /// standard sidebar-only visibility. In bottom-bar form they stay
+    /// reachable exactly as before — as the Library page's own
+    /// sub-tabs.
+    case downloads
+    case following
+    case myList
+}
+
+extension AppTab {
+    /// The pure routing destination this tab represents
+    /// (SectionRouting in ChromeGeometry.swift decides cross-section
+    /// opens over these).
+    var destination: TabDestination {
+        switch self {
+        case .home: return .home
+        case .search: return .search
+        case .explore: return .explore
+        case .library: return .library
+        case .downloads: return .downloads
+        case .following: return .following
+        case .myList: return .myList
+        }
+    }
+
+    static func fromDestination(_ destination: TabDestination) -> AppTab {
+        switch destination {
+        case .home: return .home
+        case .search: return .search
+        case .explore: return .explore
+        case .library: return .library
+        case .downloads: return .downloads
+        case .following: return .following
+        case .myList: return .myList
+        }
+    }
 }
 
 /// A route delivered to one tab's web view by AppRouter.
@@ -34,7 +72,7 @@ final class AppRouter: ObservableObject {
         didSet {
             refreshActiveCanGoBack()
             activeScrolledDown = scrolledDownByTab[selectedTab] ?? false
-            activeVisibleRightEdge = visibleRightEdgeByTab[selectedTab]
+            applyActiveSystemBar()
         }
     }
 
@@ -69,15 +107,17 @@ final class AppRouter: ObservableObject {
     /// controller keeps its own value current via updateScrolledDown.
     @Published private(set) var activeScrolledDown = false
 
-    /// Which form the app's CUSTOM chrome took (build 19: the custom rail
-    /// that mimics the native bar) — a vertical capsule at the right edge,
-    /// or a horizontal capsule along the bottom. The shell computes and
-    /// publishes the form it actually drew; each tab's controller stamps it
-    /// on its page (kh-chrome-sidebar / kh-chrome-bottom), which the site's
-    /// sheet insets key on. The form must describe the custom rail's real
-    /// footprint — when it described a guessed or system form instead, the
-    /// search sheet inset for a rail that wasn't there (Dec 29, 2026,
-    /// item 12).
+    /// Which form the SYSTEM chrome took (build 22: the real tab bar /
+    /// sidebar — the shell no longer draws or decides the chrome).
+    /// Each tab's controller reads the actual tab bar's rendered frame
+    /// on every layout pass and reports it via updateSystemBar; the
+    /// form published here is derived from that frame
+    /// (SystemBarGeometry), so what each page is stamped with
+    /// (kh-chrome-sidebar / kh-chrome-bottom, which the site's sheet
+    /// insets key on) always describes the bar that is really on
+    /// screen, in either pose — never a shell-side guess. (When the
+    /// form described a guessed footprint instead, the search sheet
+    /// inset for a rail that wasn't there — Dec 29, 2026, item 12.)
     enum ChromeForm {
         case sidebar
         case bottomBar
@@ -85,30 +125,35 @@ final class AppRouter: ObservableObject {
 
     @Published private(set) var chromeForm: ChromeForm = .bottomBar
 
-    /// The custom nav pill's frame in window coordinates, as computed by
-    /// the shell's own layout (see ComicsTabShell.publishChrome).
+    /// The system tab bar's frame in window coordinates, as rendered
+    /// for the active tab (build 22). The shell's one remaining
+    /// floating element — the Back pill — positions itself from this
+    /// frame, so it clusters with the real bar in every pose.
     @Published private(set) var chromeBarFrame: CGRect = .zero
 
-    func updateChromeForm(_ form: ChromeForm, frame: CGRect) {
-        if chromeForm != form { chromeForm = form }
-        if chromeBarFrame != frame { chromeBarFrame = frame }
+    /// The active tab's bar reading (form + occupied strip + pill
+    /// shape), derived from chromeBarFrame by SystemBarGeometry.
+    @Published private(set) var systemBarReading: SystemBarGeometry.Reading?
+
+    private var systemBarFrameByTab: [AppTab: CGRect] = [:]
+    private var systemBarWindowByTab: [AppTab: CGSize] = [:]
+
+    /// A tab's controller reports the real tab bar's frame (window
+    /// coordinates) and the window size on every layout pass.
+    func updateSystemBar(frame: CGRect, windowSize: CGSize, for tab: AppTab) {
+        systemBarFrameByTab[tab] = frame
+        systemBarWindowByTab[tab] = windowSize
+        if tab == selectedTab { applyActiveSystemBar() }
     }
 
-    /// Each tab's web view right edge in window coordinates, reported by
-    /// its controller on every layout pass (build 21). The shell anchors
-    /// the rail cluster to the ACTIVE tab's edge: the web view spans
-    /// the full window, so its right edge is the visible panel edge —
-    /// unlike the trailing safe-area inset, which on the closed Duo
-    /// measures the hinge dead zone and parked build 20's rail that far
-    /// inside the panel, over the content.
-    private var visibleRightEdgeByTab: [AppTab: CGFloat] = [:]
-    @Published private(set) var activeVisibleRightEdge: CGFloat?
-
-    func updateVisibleRightEdge(_ value: CGFloat, for tab: AppTab) {
-        visibleRightEdgeByTab[tab] = value
-        if tab == selectedTab, activeVisibleRightEdge != value {
-            activeVisibleRightEdge = value
-        }
+    private func applyActiveSystemBar() {
+        guard let frame = systemBarFrameByTab[selectedTab],
+              let windowSize = systemBarWindowByTab[selectedTab] else { return }
+        let reading = SystemBarGeometry.reading(tabBarFrame: frame, windowSize: windowSize)
+        if systemBarReading != reading { systemBarReading = reading }
+        if chromeBarFrame != frame { chromeBarFrame = frame }
+        let form: ChromeForm = reading.form == .sidebar ? .sidebar : .bottomBar
+        if chromeForm != form { chromeForm = form }
     }
 
     private var handlers: [AppTab: (AppTabRoute) -> Void] = [:]
@@ -171,6 +216,28 @@ final class AppRouter: ObservableObject {
             tab = .home
         }
         selectedTab = tab
+        if let handler = handlers[tab] {
+            handler(route)
+        } else {
+            queuedRoutes[tab, default: []].append(route)
+        }
+    }
+
+    /// Open a site-relative URL in a SPECIFIC tab (build 22): the
+    /// cross-section rerouting entry point. When a link inside one
+    /// tab's web view opens another section (SectionRouting decides),
+    /// the web view cancels its in-place load and the open is
+    /// delivered here instead — the target tab is selected and its
+    /// web view receives the URL as a route, exactly like a Quick
+    /// Action route, so the system bar's selection always matches
+    /// the content on screen.
+    func openInTab(_ tab: AppTab, relativeURL: String) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.openInTab(tab, relativeURL: relativeURL) }
+            return
+        }
+        selectedTab = tab
+        let route = AppTabRoute.navigation(.relativeURL(relativeURL))
         if let handler = handlers[tab] {
             handler(route)
         } else {

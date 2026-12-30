@@ -1,128 +1,194 @@
 import XCTest
 import CoreGraphics
 
-/// Pins for the chrome form decision, the rail anchor geometry, and
-/// the native-match capsule metrics (build 21). These run in CI
-/// BEFORE the archive step; a failure blocks the TestFlight upload.
+/// Pins for build 22's two pure decision cores: the section routing
+/// that keeps the system bar's selection matched to the content on
+/// screen, and the derivation of the web layer's chrome form from
+/// the real system tab bar's rendered frame. These run in CI BEFORE
+/// the archive step; a failure blocks the TestFlight upload.
 final class ChromeGeometryTests: XCTestCase {
 
-    // MARK: Form decision — the device matrix (Noah's rule, 8cb04d7)
+    // MARK: Section routing — which section a URL belongs to
 
-    func testDuoClosedPortraitIsRail() {
-        // 412×915 single-panel window; the hinge dead zone reported as
-        // a large trailing inset, at either observed magnitude.
-        XCTAssertTrue(ChromeGeometry.prefersRail(width: 412, height: 915, trailingInset: 89))
-        XCTAssertTrue(ChromeGeometry.prefersRail(width: 412, height: 915, trailingInset: 165))
-        // Geometry fallback: same window, inset not reported.
-        XCTAssertTrue(ChromeGeometry.prefersRail(width: 412, height: 915, trailingInset: 0))
+    func testSectionForPath() {
+        XCTAssertEqual(SectionRouting.section(forPath: "/"), .home)
+        XCTAssertEqual(SectionRouting.section(forPath: ""), .home)
+        XCTAssertEqual(SectionRouting.section(forPath: "/home"), .home)
+        XCTAssertEqual(SectionRouting.section(forPath: "/home/"), .home)
+        XCTAssertEqual(SectionRouting.section(forPath: "/library"), .library)
+        XCTAssertEqual(SectionRouting.section(forPath: "/library/"), .library)
+        XCTAssertEqual(SectionRouting.section(forPath: "/explore"), .explore)
     }
 
-    func testDuoOpenPortraitIsBottomBar() {
-        XCTAssertFalse(ChromeGeometry.prefersRail(width: 834, height: 1112, trailingInset: 0))
+    func testSectionNeutralPaths() {
+        // The reader overlays whichever section launched it; auth and
+        // unknown paths must never move the selection either.
+        XCTAssertNil(SectionRouting.section(forPath: "/read"))
+        XCTAssertNil(SectionRouting.section(forPath: "/-/auth/login"))
+        XCTAssertNil(SectionRouting.section(forPath: "/settings"))
+        XCTAssertNil(SectionRouting.section(forPath: "/libraryx"))
     }
 
-    func testIPhonePortraitIsBottomBar() {
-        XCTAssertFalse(ChromeGeometry.prefersRail(width: 393, height: 852, trailingInset: 0))
-        XCTAssertFalse(ChromeGeometry.prefersRail(width: 430, height: 932, trailingInset: 0))
-        // The near-miss: 414×896 must NOT fall in the Duo geometry box
-        // (it fails the 900pt height floor).
-        XCTAssertFalse(ChromeGeometry.prefersRail(width: 414, height: 896, trailingInset: 0))
+    func testLibrarySubTabForFragment() {
+        // The site's own route vocabulary, verified against its
+        // client code: #downloads and #following initialise the
+        // Library tab at boot; My List is its 'saved' tab.
+        XCTAssertEqual(SectionRouting.librarySubTab(forFragment: "downloads"), .downloads)
+        XCTAssertEqual(SectionRouting.librarySubTab(forFragment: "following"), .following)
+        XCTAssertEqual(SectionRouting.librarySubTab(forFragment: "saved"), .myList)
+        XCTAssertNil(SectionRouting.librarySubTab(forFragment: "search"))
+        XCTAssertNil(SectionRouting.librarySubTab(forFragment: "continue"))
+        XCTAssertNil(SectionRouting.librarySubTab(forFragment: nil))
+        XCTAssertNil(SectionRouting.librarySubTab(forFragment: ""))
     }
 
-    func testLandscapeIsRail() {
-        XCTAssertTrue(ChromeGeometry.prefersRail(width: 852, height: 393, trailingInset: 0))
-        XCTAssertTrue(ChromeGeometry.prefersRail(width: 932, height: 430, trailingInset: 0))
-        XCTAssertTrue(ChromeGeometry.prefersRail(width: 1112, height: 834, trailingInset: 0))
+    func testFamilies() {
+        XCTAssertEqual(SectionRouting.family(of: .home), .home)
+        XCTAssertEqual(SectionRouting.family(of: .explore), .explore)
+        XCTAssertEqual(SectionRouting.family(of: .library), .library)
+        // The sidebar-only destinations are Library sub-views.
+        XCTAssertEqual(SectionRouting.family(of: .downloads), .library)
+        XCTAssertEqual(SectionRouting.family(of: .following), .library)
+        XCTAssertEqual(SectionRouting.family(of: .myList), .library)
+        // Search is exempt: its web layer's base page is Home by design.
+        XCTAssertNil(SectionRouting.family(of: .search))
     }
 
-    // MARK: Rail anchor — the visible right edge, not the safe-area edge
+    // MARK: The rerouting decision (the build 21 selection bug)
 
-    func testVisibleRightEdgePrefersWebViewEdge() {
-        // Duo closed: the web view spans the full 412pt window; the
-        // 89pt trailing inset is the dead zone and must NOT move the
-        // anchor (that subtraction was the build-20 bug).
+    func testCrossSectionOpensReroute() {
+        // The screenshot bug itself: the Library page opened inside
+        // the Home tab's web view must route to the Library tab.
         XCTAssertEqual(
-            ChromeGeometry.visibleRightEdge(webViewRightEdge: 412, containerWidth: 412, trailingInset: 89),
-            412, accuracy: 0.001)
-    }
-
-    func testVisibleRightEdgeFallbackBeforeRegistration() {
-        // Before any web view has laid out, fall back to the safe-area
-        // edge (conservative, never off-panel).
+            SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .home),
+            .library)
         XCTAssertEqual(
-            ChromeGeometry.visibleRightEdge(webViewRightEdge: nil, containerWidth: 412, trailingInset: 89),
-            323, accuracy: 0.001)
+            SectionRouting.resolveTarget(path: "/", fragment: nil, current: .library),
+            .home)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/home", fragment: nil, current: .explore),
+            .home)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .home),
+            .explore)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .downloads),
+            .explore)
     }
 
-    func testDuoClosedClusterCenter() {
-        let center = ChromeGeometry.railClusterCenter(
-            containerSize: CGSize(width: 412, height: 915), visibleRight: 412)
-        XCTAssertEqual(center.x, 364, accuracy: 0.001)   // 412 − 20 margin − 28 half-width
-        XCTAssertEqual(center.y, 487.5, accuracy: 0.001) // centred, 30pt below centre
+    func testCrossSectionLibraryLinksPickTheirSubView() {
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .home),
+            .following)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "downloads", current: .explore),
+            .downloads)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "saved", current: .home),
+            .myList)
+        // A non-sub-view fragment still lands on the core Library tab.
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "classic", current: .home),
+            .library)
     }
 
-    func testDuoClosedPillFrameHugsVisibleEdge() {
-        let center = ChromeGeometry.railClusterCenter(
-            containerSize: CGSize(width: 412, height: 915), visibleRight: 412)
-        // Cluster with the Back pill showing (rail + 44 + 12 spacing).
-        let frame = ChromeGeometry.railPillFrame(
-            clusterCenter: center, clusterHeight: ChromeMetrics.railHeight + 56)
-        XCTAssertEqual(frame.maxX, 392, accuracy: 0.001)
-        // The published frame + the edge margin lands exactly on the
-        // visible edge: the web layer's reserve describes the strip
-        // the rail actually occupies.
-        XCTAssertEqual(frame.maxX + ChromeMetrics.edgeMargin, 412, accuracy: 0.001)
-        // Regression pin: build 20's anchor put the pill's right edge
-        // at 412 − 89 (inset) − 10 (margin) = 313, over the content.
-        XCTAssertGreaterThan(frame.maxX, 313)
+    func testSameSectionOpensStayInPlace() {
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/", fragment: nil, current: .home))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/home", fragment: "search", current: .home))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/home", fragment: "continue", current: .home))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .explore))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .library))
+        // Section-neutral pages never reroute from anywhere.
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/read", fragment: nil, current: .home))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/read", fragment: nil, current: .library))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/settings", fragment: nil, current: .home))
     }
 
-    func testAnchorIsStateIndependent() {
-        // Plain Home (no utility pills) vs sheet open (Back pill
-        // showing): same anchor, same strip — only the pill's y moves
-        // with the cluster's composition.
-        let center = ChromeGeometry.railClusterCenter(
-            containerSize: CGSize(width: 412, height: 915), visibleRight: 412)
-        let home = ChromeGeometry.railPillFrame(clusterCenter: center, clusterHeight: ChromeMetrics.railHeight)
-        let sheet = ChromeGeometry.railPillFrame(
-            clusterCenter: center, clusterHeight: ChromeMetrics.railHeight + 56)
-        XCTAssertEqual(home.maxX, sheet.maxX, accuracy: 0.001)
-        XCTAssertEqual(home.width, sheet.width, accuracy: 0.001)
-        XCTAssertEqual(home.maxX, 392, accuracy: 0.001)
+    func testLibraryFamilySubViewSwitches() {
+        // From the core Library tab, a link into a sub-view routes to
+        // that sub-view's sidebar destination…
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "downloads", current: .library),
+            .downloads)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .library),
+            .following)
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "saved", current: .library),
+            .myList)
+        // …between sub-views likewise…
+        XCTAssertEqual(
+            SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .downloads),
+            .following)
+        // …but a plain Library URL is shared ground for the whole
+        // family — it is every sub-view's own start page (the My List
+        // web view loads exactly this), so it never reroutes…
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .downloads))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .myList))
+        // …and a sub-view's own URL stays in place.
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: "downloads", current: .downloads))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .following))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: "saved", current: .myList))
     }
 
-    func testRailStripFitsSiteReserve() {
-        // The strip the rail occupies (margin + capsule) must stay
-        // inside the 84pt the site reserves for it.
-        XCTAssertEqual(ChromeGeometry.railStripWidth, 76, accuracy: 0.001)
-        XCTAssertLessThanOrEqual(ChromeGeometry.railStripWidth, ChromeMetrics.siteRailReserve)
+    func testSearchLayerIsExempt() {
+        // The Search tab's web view loads the Home page as its base
+        // and opens results in place; none of that may move selection.
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/", fragment: nil, current: .search))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: nil, current: .search))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/library", fragment: "following", current: .search))
+        XCTAssertNil(SectionRouting.resolveTarget(path: "/explore", fragment: nil, current: .search))
     }
 
-    // MARK: Capsule metrics — the 1:1 native-match constants
+    // MARK: System bar form — derived from the real bar's frame
 
-    func testRailMetricsPinned() {
-        XCTAssertEqual(ChromeMetrics.railWidth, 56, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.railItemWidth, 48, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.railItemHeight, 46, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.itemSpacing, 2, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.railCrossPadding, 4, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.railEndPadding, 6, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.railHeight, 202, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.edgeMargin, 20, accuracy: 0.001)
+    func testDuoSidePillReadsAsSidebar() {
+        // The Duo's vertical presentation: a compact pill on the
+        // trailing edge of the 412×915 outer-display window.
+        let reading = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 322, y: 327, width: 78, height: 261),
+            windowSize: CGSize(width: 412, height: 915))
+        XCTAssertEqual(reading.form, .sidebar)
+        XCTAssertEqual(reading.occupiedStrip, 90, accuracy: 0.001) // 412 − 322
+        XCTAssertTrue(reading.isCompactPill)
     }
 
-    func testSelectedOvalInsetIsConcentric() {
-        // The oval's inset from the capsule equals the cross padding on
-        // every side: capsule radius − oval radius == inset.
-        let inset = (ChromeMetrics.railWidth - ChromeMetrics.railItemWidth) / 2
-        XCTAssertEqual(inset, ChromeMetrics.railCrossPadding, accuracy: 0.001)
-        XCTAssertEqual(inset, 4, accuracy: 0.001)
+    func testFullHeightSidebarReadsAsSidebar() {
+        // The iPad-style sidebar: a full-height strip on the leading edge.
+        let reading = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 0, y: 0, width: 302, height: 1112),
+            windowSize: CGSize(width: 834, height: 1112))
+        XCTAssertEqual(reading.form, .sidebar)
+        XCTAssertEqual(reading.occupiedStrip, 302, accuracy: 0.001)
+        XCTAssertFalse(reading.isCompactPill)
     }
 
-    func testBottomBarMetricsPinned() {
-        // The native bar's own thickness and indicator inset.
-        XCTAssertEqual(ChromeMetrics.barHeight, 64, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.barItemHeight, 56, accuracy: 0.001)
-        XCTAssertEqual(ChromeMetrics.barCrossPadding, 4, accuracy: 0.001)
+    func testBottomBarsReadAsBottomForm() {
+        // Floating bottom bar (iOS 26 pill) on the Duo's inner
+        // display in portrait.
+        let floating = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 14, y: 823, width: 384, height: 68),
+            windowSize: CGSize(width: 412, height: 915))
+        XCTAssertEqual(floating.form, .bottomBar)
+        XCTAssertEqual(floating.occupiedStrip, 92, accuracy: 0.001) // 915 − 823
+        XCTAssertFalse(floating.isCompactPill)
+
+        // Full-width iPhone bar.
+        let iphone = SystemBarGeometry.reading(
+            tabBarFrame: CGRect(x: 0, y: 769, width: 393, height: 83),
+            windowSize: CGSize(width: 393, height: 852))
+        XCTAssertEqual(iphone.form, .bottomBar)
+        XCTAssertEqual(iphone.occupiedStrip, 83, accuracy: 0.001)
+    }
+
+    func testUnreadBarIsConservative() {
+        // Before the bar has laid out there is nothing to report:
+        // bottom form, no strip — never a phantom sidebar.
+        let reading = SystemBarGeometry.reading(
+            tabBarFrame: .zero,
+            windowSize: CGSize(width: 412, height: 915))
+        XCTAssertEqual(reading.form, .bottomBar)
+        XCTAssertEqual(reading.occupiedStrip, 0, accuracy: 0.001)
+        XCTAssertFalse(reading.isCompactPill)
     }
 }
