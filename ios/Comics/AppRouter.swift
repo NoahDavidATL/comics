@@ -38,10 +38,28 @@ final class AppRouter: ObservableObject {
     /// Only this tab's web view shows the native launch loading overlay.
     let launchTab: AppTab
 
-    /// Whether the selected tab's web view can go back. The landscape rail's
-    /// Back button enables itself from this; each tab's controller keeps its
-    /// own value current via updateCanGoBack.
+    /// Whether the selected tab's web view can go back. The standalone Back
+    /// button shows itself from this; each tab's controller keeps its own
+    /// value current via updateCanGoBack.
     @Published private(set) var activeCanGoBack = false
+
+    /// Which form the SYSTEM tab bar actually took — a tall floating sidebar
+    /// at the right edge, or the classic bottom bar. Measured from the real
+    /// tab bar frame by the tab controllers (see WebViewScreen), never
+    /// guessed from size class or orientation: on Noah's Duo-open portrait
+    /// window (regular width) the system still uses the bottom bar, and both
+    /// the shell's Back perch and the pages' sheet insets keyed wrong when
+    /// they guessed "regular width ⇒ sidebar" (Dec 29, 2026, item 12).
+    enum ChromeForm {
+        case sidebar
+        case bottomBar
+    }
+
+    @Published private(set) var chromeForm: ChromeForm = .bottomBar
+
+    func updateChromeForm(_ form: ChromeForm) {
+        if chromeForm != form { chromeForm = form }
+    }
 
     private var handlers: [AppTab: (AppTabRoute) -> Void] = [:]
     private var queuedRoutes: [AppTab: [AppTabRoute]] = [:]

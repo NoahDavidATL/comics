@@ -20,7 +20,6 @@ import SwiftUI
 /// area is respected by the TabView layout itself.
 struct ComicsTabShell: View {
     @ObservedObject private var router = AppRouter.shared
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private struct TabItem {
         let tab: AppTab
@@ -37,31 +36,31 @@ struct ComicsTabShell: View {
     ]
 
     var body: some View {
-        GeometryReader { proxy in
-            // The native chrome takes its floating-sidebar form in regular
-            // width and in landscape; the Back button's perch follows it.
-            let sidebarForm = horizontalSizeClass == .regular || proxy.size.width > proxy.size.height
-            ZStack {
-                TabView(selection: $router.selectedTab) {
-                    ForEach(tabs, id: \.tab) { item in
-                        ComicsWebView(tab: item.tab)
-                            .tabItem {
-                                Label(item.title, systemImage: item.systemImage)
-                            }
-                            .tag(item.tab)
-                    }
+        // The Back button's perch follows the MEASURED form of the system
+        // tab bar (AppRouter.chromeForm, from the real tab bar frame):
+        // above the floating sidebar when there is one, above the bottom
+        // bar otherwise. Size-class guesses misfired on the Duo (item 12).
+        let sidebarForm = router.chromeForm == .sidebar
+        ZStack {
+            TabView(selection: $router.selectedTab) {
+                ForEach(tabs, id: \.tab) { item in
+                    ComicsWebView(tab: item.tab)
+                        .tabItem {
+                            Label(item.title, systemImage: item.systemImage)
+                        }
+                        .tag(item.tab)
                 }
-                .ignoresSafeArea(edges: .top)
+            }
+            .ignoresSafeArea(edges: .top)
 
-                if router.activeCanGoBack {
-                    backButton
-                        .frame(maxWidth: .infinity, maxHeight: .infinity,
-                               alignment: sidebarForm ? .trailing : .bottomTrailing)
-                        .offset(y: sidebarForm ? -150 : 0)
-                        .padding(.trailing, 10)
-                        .padding(.bottom, sidebarForm ? 0 : 92)
-                        .transition(.opacity)
-                }
+            if router.activeCanGoBack {
+                backButton
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: sidebarForm ? .trailing : .bottomTrailing)
+                    .offset(y: sidebarForm ? -150 : 0)
+                    .padding(.trailing, 10)
+                    .padding(.bottom, sidebarForm ? 0 : 92)
+                    .transition(.opacity)
             }
         }
     }

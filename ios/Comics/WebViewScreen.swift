@@ -419,8 +419,45 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         return nil
     }
 
+    // MARK: Native chrome form (item 12)
+
+    /// The last chrome form this controller reported to its page.
+    private var reportedChromeForm: AppRouter.ChromeForm?
+
+    /// Measure the SYSTEM tab bar's real frame and report its form. A tall,
+    /// narrow bar at the right edge is the floating sidebar; a wide, short
+    /// bar at the bottom is the bottom bar. Guessing from size class was
+    /// wrong on the Duo-open portrait window (regular width, bottom bar),
+    /// which left the search sheet inset for a rail that wasn't there.
+    /// Reports go to AppRouter (the shell perches its Back button from it)
+    /// and into this tab's page (kh-chrome-sidebar / kh-chrome-bottom on
+    /// <html>, which the site's sheet-inset logic keys on).
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let tabBar = tabBarController?.tabBar, !tabBar.isHidden else { return }
+        let frame = tabBar.frame
+        guard frame.width > 0, frame.height > 0 else { return }
+        let form: AppRouter.ChromeForm = frame.height > frame.width * 1.5 ? .sidebar : .bottomBar
+        if form != reportedChromeForm {
+            reportedChromeForm = form
+            AppRouter.shared.updateChromeForm(form)
+            applyChromeFormToPage()
+        }
+    }
+
+    private func applyChromeFormToPage() {
+        guard let form = reportedChromeForm else { return }
+        let sidebar = form == .sidebar ? "true" : "false"
+        let script = """
+        document.documentElement.classList.toggle('kh-chrome-sidebar', \(sidebar));
+        document.documentElement.classList.toggle('kh-chrome-bottom', !\(sidebar));
+        """
+        webView.evaluateJavaScript(script)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         showingOfflinePage = false
+        applyChromeFormToPage()
         BackgroundDownloadManager.shared.refreshCookies()
         if let url = webView.url, url.host?.lowercased() == ComicsSite.appHost {
             PushNotificationManager.shared.markWebReady()
