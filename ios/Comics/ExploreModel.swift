@@ -28,21 +28,28 @@ func khEventProgress(resolved: [String?], reads: [String: KHReadState]) -> KHEve
     return KHEventProgress(total: resolved.count, owned: owned, finished: finished)
 }
 
-/// Whether a credits string ("Written by A, B & C") credits the
-/// named person: token-wise on the usual separators, so "Al Ewing"
-/// does not match inside "Sal Ewing"-style near misses the way a
-/// raw substring search would.
+/// Whether a credits string credits the named person: the
+/// string is split into credit tokens on the usual separators
+/// (commas, ampersands, sentence stops), leading role words
+/// ("Written by", "Cover by", ...) are stripped, and a token must
+/// equal the full name — so "Al Ewing" never matches inside
+/// "Sal Ewing" the way a raw substring search would.
 func khCreditMatch(_ credits: String?, name: String) -> Bool {
     guard let credits, !name.isEmpty else { return false }
     let target = name.lowercased().trimmingCharacters(in: .whitespaces)
+    let roles = ["written by", "drawn by", "art by", "cover by", "story by",
+                 "script by", "pencils by", "inks by", "colors by", "letters by", "by"]
     let tokens = credits.lowercased()
-        .components(separatedBy: CharacterSet(charactersIn: ",&"))
-        .map { $0.trimmingCharacters(in: .whitespaces) }
-    if tokens.contains(target) { return true }
-    // Credit strings also arrive as "Written by X" / "Art by X"
-    // prose in pitch lines; a full-name containment check covers
-    // those without matching partial names.
-    return credits.lowercased().contains(target)
+        .components(separatedBy: CharacterSet(charactersIn: ",&.;"))
+        .map { raw -> String in
+            var t = raw.trimmingCharacters(in: .whitespaces)
+            for role in roles where t.hasPrefix(role) {
+                t = String(t.dropFirst(role.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+            return t
+        }
+    return tokens.contains(target)
 }
 
 /// The series directories a creator is credited in, from issue
