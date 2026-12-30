@@ -3405,6 +3405,10 @@ struct NativeEventView: View {
     @ObservedObject private var router = AppRouter.shared
     @State private var resolved: [String?]? = nil
     @State private var showFlow = false
+    /// Item 38: known creator names for the credits links,
+    /// derived once per data generation (the series page's
+    /// creatorNames recipe), not per body pass.
+    @State private var creatorNames: [String] = []
     /// EVINC: session-only on web too (default on).
     @State private var includeTieIns = true
 
@@ -3450,6 +3454,17 @@ struct NativeEventView: View {
                 resolved = event.o.map { engine.evPartPath($0) }
             }
         }
+        .task(id: store.generation) {
+            var names = Set(store.kdCreators.map { $0.name })
+            for n in store.variantArtistData.keys { names.insert(n) }
+            let credits: [String: KHIssueCredits] = (store.iss ?? [:]).mapValues {
+                KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover)
+            }
+            for n in khCreatorIndex(issues: credits, validDirs: Set(store.byDir.keys)).keys {
+                names.insert(n)
+            }
+            creatorNames = Array(names)
+        }
         .fullScreenCover(isPresented: $showFlow) {
             KHCoverFlowView(
                 items: ownPaths.map { KHCoverFlowItem(path: $0, title: khBookName($0)) }
@@ -3463,44 +3478,87 @@ struct NativeEventView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let event {
-                if let hp = headCoverPath, let url = store.coverCardURL(path: hp) {
-                    Button {
-                        _ = router.presentNativeIssue(hp)
-                    } label: {
-                        KHRemoteImage(urlString: url)
-                            .frame(width: 132, height: 198)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Read " + khBookName(hp))
-                }
-                Text(event.pub + " Event · " + event.y.map { String($0) }.joined(separator: ", "))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.65))
-                if !event.b.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(event.b, id: \.self) { badge in
-                            Text(badge)
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 8)
+                // Items 35–37 (web openEvent head, verified):
+                // the head cover floats at the TOP-RIGHT
+                // (.ev-hcv: 100px wide, 2/3, margin-left 14)
+                // and the kicker, title, badges and hook flow
+                // BESIDE it; the buttons row clears below.
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        // Item 36: the web's evYears — one
+                        // year or an en-dash range, never
+                        // "2025, 2025".
+                        Text(event.pub + " Event · " + khEventYearsText(event))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.65))
+                        Text(event.n)
+                            .font(.title2.bold())
+                            .foregroundStyle(.white)
+                        if !event.b.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(event.b, id: \.self) { badge in
+                                    Text(badge)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.white.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.white.opacity(0.9))
+                                }
+                            }
+                        }
+                        if !event.full {
+                            Text("Core issues (no full sourced order yet)")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
+                        let hook = !event.h.isEmpty ? event.h : (pitch?.hook ?? "")
+                        if !hook.isEmpty {
+                            Text(hook)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        // Item 38: the event pitch's franchise
+                        // chip (the web hero's showcase pill)
+                        // and its credits line, with creator
+                        // names linking to their creator pages
+                        // (the web's creatorLinks) — both were
+                        // missing here.
+                        if let pitch {
+                            Text(khShowcasePill(pitch, seriesName: nil,
+                                                seriesCount: pitch.n,
+                                                seriesFile: nil, eventNames: []))
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(Color.white.opacity(0.14), in: Capsule())
-                                .foregroundStyle(.white.opacity(0.9))
+                                .background(Color.white.opacity(0.2), in: Capsule())
+                                .foregroundStyle(.white)
+                            if !pitch.cr.isEmpty {
+                                KHCredText(text: pitch.cr, names: creatorNames)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
                         }
                     }
-                }
-                if !event.full {
-                    Text("Core issues (no full sourced order yet)")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.65))
-                }
-                let hook = !event.h.isEmpty ? event.h : (pitch?.hook ?? "")
-                if !hook.isEmpty {
-                    Text(hook)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let hp = headCoverPath, let url = store.coverCardURL(path: hp) {
+                        Button {
+                            _ = router.presentNativeIssue(hp)
+                        } label: {
+                            KHRemoteImage(urlString: url)
+                                .frame(width: 100, height: 150)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Read " + khBookName(hp))
+                    }
                 }
                 if let cta {
+                    // The web's .btns row after the clear:
+                    // .b-pri (white pill, min-height 44) +
+                    // .b-sec dark "+ My List" (transparent
+                    // pill, 1.5px border, min-height 44,
+                    // padding 0 18) — item 37: a normal-sized
+                    // button, not a giant bordered oval.
                     HStack(spacing: 10) {
                         Button {
                             khOpenIssue(cta.path, router: router) {}
@@ -3508,23 +3566,30 @@ struct NativeEventView: View {
                             Text(cta.again ? "Read Again"
                                  : khReadLabel(started: khPartRead(store.readsBooks[cta.path]),
                                                path: cta.path))
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
+                                .font(.subheadline.weight(.bold))
+                                .lineLimit(1)
+                                .padding(.horizontal, 22)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(Color.white, in: Capsule())
+                                .foregroundStyle(.black)
+                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.white)
-                        .foregroundStyle(.black)
+                        .buttonStyle(.plain)
                         if !cta.again {
                             Button {
                                 store.toggleSavedBook(path: cta.path)
                             } label: {
-                                Image(systemName: store.savedList.contains("bk:" + cta.path)
-                                      ? "bookmark.fill" : "bookmark")
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
+                                Text(store.savedList.contains("bk:" + cta.path)
+                                     ? "✓ On My List" : "+ My List")
+                                    .font(.subheadline.weight(.bold))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 18)
+                                    .frame(minHeight: 44)
+                                    .background(Capsule().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
+                                    .foregroundStyle(.white)
+                                    .contentShape(Capsule())
                             }
-                            .buttonStyle(.bordered)
-                            .tint(.white)
+                            .buttonStyle(.plain)
                             .accessibilityLabel(store.savedList.contains("bk:" + cta.path)
                                                 ? "Remove from My List" : "Save to My List")
                         }
@@ -3589,8 +3654,21 @@ struct NativeEventView: View {
             } else if let event {
                 LazyVStack(spacing: 0) {
                     ForEach(keepIdx, id: \.self) { idx in
-                        partRow(event.o[idx], index: idx, total: event.o.count,
-                                path: resolved![idx])
+                        // Item 38: on the web the whole part
+                        // row is a link to the issue; make the
+                        // row open the native issue page.
+                        if let path = resolved![idx] {
+                            Button {
+                                _ = router.presentNativeIssue(path)
+                            } label: {
+                                partRow(event.o[idx], index: idx, total: event.o.count,
+                                        path: path)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            partRow(event.o[idx], index: idx, total: event.o.count,
+                                    path: nil)
+                        }
                         Divider().background(Color.white.opacity(0.12))
                             .padding(.leading, 16)
                     }

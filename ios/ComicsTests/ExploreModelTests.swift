@@ -271,3 +271,17 @@ final class Dec30ExploreFixTests: XCTestCase {
         XCTAssertEqual(khDebutLabel(title: "Daredevil", year: 0), "Daredevil")
     }
 }
+
+final class Dec30EventHeaderTests: XCTestCase {
+    /// Item 36: the event kicker's years are the web's
+    /// evYears — a single year when both ends agree, an
+    /// en-dash range otherwise; never "2025, 2025".
+    func testEventYearsText() {
+        func ev(_ y: [Int]) -> KHEvent {
+            KHEvent(id: "e", n: "X-Manhunt", sn: nil, y: y, b: [], o: [],
+                    app: nil, pub: "Marvel")
+        }
+        XCTAssertEqual(khEventYearsText(ev([2025, 2025])), "2025")
+        XCTAssertEqual(khEventYearsText(ev([2019, 2021])), "2019–2021")
+    }
+}
