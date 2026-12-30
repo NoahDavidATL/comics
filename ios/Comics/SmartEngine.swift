@@ -89,7 +89,8 @@ final class SmartDownloadEngine {
         let issKeys = Array((store.iss ?? [:]).keys)
         for dir in activeDirs {
             if let q = khQuickBooks(dir: dir, issKeys: issKeys,
-                                    lite: store.byDir[dir]) {
+                                    lite: store.byDir[dir].map {
+                                        khLiteOfRow($0, covers: store.covers) }) {
                 booksByDir[dir] = khSortSeriesBooks(q)
             } else if let rows = await store.loadBooks(dir: dir) {
                 booksByDir[dir] = khSortSeriesBooks(rows.map { $0.path })
