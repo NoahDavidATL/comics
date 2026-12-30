@@ -1556,8 +1556,8 @@ extension KHSearchEngine {
             if m.isEmpty { continue }
             charRows.append(KHGsRow(
                 title: c.name, sub: "\(m.count) Series",
-                imgURL: store.charArtURL(name: c.name),
                 imgPath: m.first?.f,
+                imgURL: store.charArtURL(name: c.name),
                 charName: c.name, charRx: c.rx,
                 rank: khGsRank(c.name, qn), count: m.count))
         }
@@ -1666,7 +1666,7 @@ extension KHSearchEngine {
         for c in store.kdCreators {
             if cseen.contains(khCrNameKey(c.name)) { continue }
             if !matcher.qHit(c.name, terms) { continue }
-            let ss = store.pitches.filter { c.ids.contains($0.id) }
+            let ss = store.kdPitches.filter { c.ids.contains($0.id) }
                 .compactMap { store.byDir[$0.dir] }
             if ss.isEmpty { continue }
             cseen.insert(khCrNameKey(c.name))
