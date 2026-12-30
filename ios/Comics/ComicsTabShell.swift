@@ -64,7 +64,7 @@ struct ComicsTabShell: View {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
                 tabContent { ComicsWebView(tab: .home) }
             }
-            Tab(role: .search, value: AppTab.search) {
+            Tab(value: AppTab.search, role: .search) {
                 tabContent { SearchTabRootView() }
             }
             Tab("Explore", systemImage: "safari.fill", value: AppTab.explore) {

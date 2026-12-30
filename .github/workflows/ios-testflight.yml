@@ -51,6 +51,23 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
+      - name: Run chrome geometry and lens tests
+        working-directory: ios
+        run: |
+          # Unit tests gate the build: a failure stops the workflow
+          # here, before any archive or TestFlight upload. The test
+          # bundle compiles the pure geometry/lens files directly, so
+          # no code signing is needed on the simulator.
+          UDID=$(xcrun simctl list devices available | grep -i 'iphone' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()')
+          echo "Testing on simulator $UDID"
+          test -n "$UDID"
+          xcodebuild test \
+            -project Comics.xcodeproj \
+            -scheme Comics \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -only-testing:ComicsTests \
+            CODE_SIGNING_ALLOWED=NO
+
       - name: Import the Apple Distribution certificate
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
