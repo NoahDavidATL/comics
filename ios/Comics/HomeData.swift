@@ -9,6 +9,18 @@ import Foundation
 // library-relative path, variant image URL?]. Regenerate
 // from home.js if the web sets change.
 
+/// One issues.json record (moved here from the store so the
+/// model layer — and the test target — can use it).
+struct KHIssueMeta {
+    var date: String?      // issues.json "d"
+    var w: String?         // writers
+    var a: String?         // artists
+    var cover: String?     // cover artists ("c")
+    var pg: Int? = nil     // page count ("pg")
+    var blurb: String? = nil  // issue description ("b")
+    var fieldCount: Int = 0
+}
+
 struct KHCXItem: Equatable {
     var label: String
     var relPath: String

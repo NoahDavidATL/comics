@@ -745,6 +745,11 @@ struct KHHomeRow: Equatable {
     /// Theme sections show their total next to the title in
     /// the web ("N issues"); nil for ordinary rows.
     var countLabel: String? = nil
+    /// The web row kind ('cont', 'saved', 'drops', 'cas',
+    /// 'milestones'), set where the row is assembled; the
+    /// ratingsHome post-pass skips those kinds. Empty for the
+    /// ordinary generator/theme rows.
+    var rowKind: String = ""
     /// Pitch cards (Pitches We Think You'll Like, Three Picks, New
     /// Series) carry a pitch instead of a plain series card.
     var pitchIds: [String] = []
@@ -1588,6 +1593,21 @@ func khFmtFri(_ day: String, stripWeekday: Bool = false) -> String {
     let s = out.string(from: d)
     if stripWeekday, let r = s.range(of: ", ") { return String(s[r.upperBound...]) }
     return s
+}
+
+/// fmtMonth(): "June 2020" from an ISO date (long month + year,
+/// UTC — the web's toLocaleDateString options).
+func khFmtMonth(_ iso: String) -> String {
+    let fmt = DateFormatter()
+    fmt.locale = Locale(identifier: "en_US_POSIX")
+    fmt.dateFormat = "yyyy-MM-dd"
+    fmt.timeZone = TimeZone(secondsFromGMT: 0)
+    guard let d = fmt.date(from: String(iso.prefix(10))) else { return iso }
+    let out = DateFormatter()
+    out.locale = Locale(identifier: "en_US")
+    out.dateFormat = "MMMM yyyy"
+    out.timeZone = TimeZone(secondsFromGMT: 0)
+    return out.string(from: d)
 }
 
 /// splitDrops(): re-bucket every drop issue by its own avail
@@ -2597,4 +2617,324 @@ func khDayDiff(from: String, to: String) -> Int {
         return era * 146097 + doe
     }
     return ord(to) - ord(from)
+}
+
+// MARK: - Hero CTA + ratings post-pass (home.js heroCta / seriesCur / ratingsHome)
+
+/// home.js issLabel: '#N' (or 'Vol. N') from a book path's file
+/// name, '' when neither pattern matches.
+func khIssLabel(_ path: String) -> String {
+    var n = (path as NSString).lastPathComponent
+    n = n.replacingOccurrences(of: #"\.(pdf|cbz|cbr)$"#, with: "",
+                               options: [.regularExpression, .caseInsensitive])
+    if let m = khRegexFirst(#"#\s*0*(\d+(?:\.\d+)?[A-Za-z]?)(?![\w])"#, in: n) {
+        return "#" + m
+    }
+    if let m = khRegexFirst(#"\bVol(?:ume)?\.?\s*0*(\d+)\b"#, in: n,
+                            options: [.caseInsensitive]) {
+        return "Vol. " + m
+    }
+    return ""
+}
+
+/// First capture group of `pattern` in `s`, nil when no match.
+func khRegexFirst(_ pattern: String, in s: String,
+                  options: NSRegularExpression.Options = []) -> String? {
+    guard let re = try? NSRegularExpression(pattern: pattern, options: options),
+          let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+          m.numberOfRanges > 1,
+          let r = Range(m.range(at: 1), in: s) else { return nil }
+    return String(s[r])
+}
+
+/// home.js readLabel.
+func khReadLabel(started: Bool, path: String) -> String {
+    let n = khIssLabel(path)
+    return (started ? "Continue Reading" : "Start Reading") + (n.isEmpty ? "" : " " + n)
+}
+
+/// home.js partRead: started, not done, past page 1.
+func khPartRead(_ st: KHReadState?) -> Bool {
+    guard let st else { return false }
+    return !st.done && st.page > 1
+}
+
+/// home.js seriesCur's result.
+struct KHSeriesCur: Equatable {
+    var p: String
+    var started: Bool = false
+    var page: Int = 0
+    var pages: Int = 0
+    var again: Bool = false
+}
+
+/// home.js seriesCur(dir, books): the in-progress book of a
+/// series — the most recent part-read book (the /api/last recent
+/// list first, in order), else the latest part-read book in the
+/// reads map (books order wins over natural order), else the
+/// first not-done book in books order, else the first book
+/// again. nil when the series has no known books.
+/// `recent` is the /api/last recent paths followed by the last
+/// single path, as the web concatenates them.
+func khSeriesCur(dir: String, books: [String]?, recent: [String],
+                 reads: [String: KHReadState],
+                 pagesOf: (String) -> Int) -> KHSeriesCur? {
+    func inDir(_ q: String?) -> Bool {
+        guard let q else { return false }
+        return khDirOf(q) == dir
+    }
+    for b in recent where inDir(b) && khPartRead(reads[b]) {
+        let st = reads[b]!
+        return KHSeriesCur(p: b, started: true, page: st.page,
+                           pages: st.pages > 0 ? st.pages : pagesOf(b))
+    }
+    var prog: String? = nil
+    for k in reads.keys where inDir(k) && khPartRead(reads[k]) {
+        if let cur = prog {
+            let both = books != nil
+                && books!.firstIndex(of: k) != nil && books!.firstIndex(of: cur) != nil
+            let later = both ? books!.firstIndex(of: k)! > books!.firstIndex(of: cur)!
+                             : khNatCmp(k, cur) > 0
+            if later { prog = k }
+        } else {
+            prog = k
+        }
+    }
+    if let prog {
+        let st = reads[prog]!
+        return KHSeriesCur(p: prog, started: true, page: st.page, pages: st.pages)
+    }
+    if let books {
+        for p in books where reads[p]?.done != true {
+            return KHSeriesCur(p: p, started: false)
+        }
+        if let first = books.first {
+            return KHSeriesCur(p: first, again: true)
+        }
+    }
+    return nil
+}
+
+/// home.js curLabel.
+func khCurLabel(_ c: KHSeriesCur) -> String {
+    c.again ? "Read Again" : khReadLabel(started: c.started, path: c.p)
+}
+
+/// home.js heroCta(p): the hero's read target + label. Event
+/// heroes walk their parts (first part-read, else first
+/// not-done, else the first again); series heroes use
+/// seriesCur over quickBooks; both fall back to the pitch path.
+func khHeroCta(pitch: KHPitch, evParts: [String], books: [String]?,
+               recent: [String], reads: [String: KHReadState],
+               pagesOf: (String) -> Int) -> (path: String, label: String) {
+    if pitch.ev {
+        if !evParts.isEmpty {
+            for p in evParts where khPartRead(reads[p]) {
+                return (p, khReadLabel(started: true, path: p))
+            }
+            for p in evParts where reads[p]?.done != true {
+                return (p, khReadLabel(started: false, path: p))
+            }
+            return (evParts[0], "Read Again")
+        }
+        let st = reads[pitch.path]
+        return (pitch.path, khReadLabel(started: khPartRead(st), path: pitch.path))
+    }
+    if let cur = khSeriesCur(dir: pitch.dir, books: books, recent: recent,
+                             reads: reads, pagesOf: pagesOf) {
+        return (cur.p, khCurLabel(cur))
+    }
+    return (pitch.path, khReadLabel(started: false, path: pitch.path))
+}
+
+/// home.js issueNumOf: the # number in a file name as a float.
+func khIssueNumOf(_ path: String) -> Double? {
+    var f = (path as NSString).lastPathComponent
+    f = f.replacingOccurrences(of: #"\.(pdf|cbz|cbr)$"#, with: "",
+                               options: [.regularExpression, .caseInsensitive])
+    guard let m = khRegexFirst(#"#\s*(-?\d+(?:\.\d+)?)"#, in: f),
+          let v = Double(m) else { return nil }
+    return v
+}
+
+/// home.js sortSeriesBooks: when a folder's numbering splits
+/// into runs (a gap of 100+) that interleave in the input order,
+/// each run is re-sorted by number in place; anything else
+/// keeps the input order. Magazine folders never sort.
+func khSortSeriesBooks(_ books: [String]) -> [String] {
+    if books.count < 2 { return books }
+    if books.contains(where: { $0.hasPrefix("/Documents/Fun & Games/Magazines/") }) {
+        return books
+    }
+    struct It { var b: String; var i: Int; var n: Double? }
+    let it = books.enumerated().map { It(b: $0.element, i: $0.offset, n: khIssueNumOf($0.element)) }
+    let num = it.filter { $0.n != nil }
+    if num.count < 2 { return books }
+    let byNum = num.sorted { a, b in a.n! != b.n! ? a.n! < b.n! : a.i < b.i }
+    var runs: [[It]] = []
+    var prev: Double? = nil
+    for x in byNum {
+        if runs.isEmpty || x.n! >= prev! + 100 { runs.append([]) }
+        runs[runs.count - 1].append(x)
+        prev = x.n
+    }
+    if runs.count < 2 { return books }
+    var key: [Int: Int] = [:]   // input index -> run index
+    for (k, r) in runs.enumerated() { for x in r { key[x.i] = k } }
+    var seen = Set<Int>()
+    var inter = false
+    for (q, x) in num.enumerated() {
+        let k0 = key[x.i]!
+        if q == 0 || k0 != key[num[q - 1].i]! {
+            if seen.contains(k0) { inter = true }
+            seen.insert(k0)
+        }
+    }
+    if !inter { return books }
+    var order: [It] = []
+    for (k, _) in runs.enumerated() {
+        let sq = num.filter { key[$0.i] == k }
+        var drop = false
+        if sq.count > 1 {
+            for q in 1..<sq.count where sq[q].n! <= sq[q - 1].n! - 1 { drop = true }
+        }
+        if drop {
+            order += sq.sorted { a, b in
+                if a.n! != b.n! { return a.n! < b.n! }
+                let c = khNatCmp(a.b, b.b)
+                return c != 0 ? c < 0 : a.i < b.i
+            }
+        } else {
+            order += sq
+        }
+    }
+    var out: [String] = []
+    var j = 0
+    for x in it {
+        if x.n != nil { out.append(order[j].b); j += 1 } else { out.append(x.b) }
+    }
+    return out
+}
+
+/// home.js quickBooks' index branch: the series' book paths
+/// from the issue index (files directly under the dir, natural
+/// order), run through sortSeriesBooks; the single-book series
+/// falls back to the lite row's first file. nil when the index
+/// has nothing for the dir (the web then has no books either,
+/// apart from its session caches).
+func khQuickBooks(dir: String, issKeys: [String], lite: KHSeriesLite?) -> [String]? {
+    let rel = dir.hasPrefix(khComicsRoot) ? String(dir.dropFirst(khComicsRoot.count)) : dir
+    let files = issKeys.filter { k in
+        guard k.hasPrefix(rel + "/") else { return false }
+        return !k.dropFirst(rel.count + 1).contains("/")
+    }.sorted(by: khNatLess)
+    if !files.isEmpty {
+        return khSortSeriesBooks(files.map { dir + "/" + ($0 as NSString).lastPathComponent })
+    }
+    if let lite, lite.c == 1, let f = lite.f {
+        return [f]
+    }
+    return nil
+}
+
+/// home.js firstRelease(dir): the earliest release date known
+/// for a series — the years index first (each year's first
+/// date), then the first file's issue record, then the
+/// earliest issue date in the dir. Dates are ISO strings;
+/// '' when unknown. The native years map holds (a: firstDate,
+/// z: lastDate) per year, decoded from years.json.
+func khFirstRelease(dir: String,
+                    yrs: [String: [String: (a: String, z: String)]]?,
+                    iss: [String: KHIssueMeta],
+                    lite: KHSeriesLite?) -> String {
+    var best = ""
+    if let y = yrs?[dir] {
+        for v in y.values where !v.a.isEmpty {
+            if best.isEmpty || v.a < best { best = v.a }
+        }
+    }
+    if !best.isEmpty { return best }
+    if let lite, let f = lite.f {
+        let rel = f.hasPrefix(khComicsRoot) ? String(f.dropFirst(khComicsRoot.count)) : f
+        if let e = iss[rel], let d = e.date, !d.isEmpty { return d }
+    }
+    let rel = dir.hasPrefix(khComicsRoot) ? String(dir.dropFirst(khComicsRoot.count)) : dir
+    for (k, e) in iss where k.hasPrefix(rel + "/") {
+        if let d = e.date, !d.isEmpty, best.isEmpty || d < best { best = d }
+    }
+    return best
+}
+
+/// home.js tierOf: the ratingsHome sort tier of a mean factor.
+func khTierOf(_ f: Double) -> Int {
+    f >= 1.25 ? 2 : (f >= 0.6 ? 1 : 0)
+}
+
+/// home.js ratingsHome: the affinity post-pass over the home
+/// rows (a DOM pass on the web; here a value pass at snapshot
+/// build). Runs only when the reader has ratings at all. Skips
+/// the cont/saved/drops/cas/milestones kinds; a row needs at
+/// least 3 cards (native rows are all cards by construction,
+/// matching the web's cards == children check); a row whose
+/// cards' mean factor is under 0.35 is dropped entirely; inside
+/// a kept row, cards under 0.2 are removed when at least 3
+/// remain, and the surviving cards sort by tier descending,
+/// stable. `factor` is the web's cardFactor: the series factor
+/// of the card's series.
+func khRatingsHome(_ rows: [KHHomeRow], hasRatings: Bool,
+                   factor: (KHHomeCard) -> Double) -> [KHHomeRow] {
+    guard hasRatings else { return rows }
+    let skip: Set<String> = ["cont", "saved", "drops", "cas", "milestones"]
+    var out: [KHHomeRow] = []
+    for row in rows {
+        if skip.contains(row.rowKind) || row.cards.count < 3 {
+            out.append(row)
+            continue
+        }
+        let fs = row.cards.map(factor)
+        let mean = fs.reduce(0, +) / Double(fs.count)
+        if mean < 0.35 { continue }
+        var items = row.cards.enumerated().map {
+            (card: $0.element, f: fs[$0.offset], i: $0.offset)
+        }
+        let strong = items.filter { $0.f >= 0.2 }
+        if strong.count >= 3 { items = strong }
+        items.sort { a, b in
+            let ta = khTierOf(a.f), tb = khTierOf(b.f)
+            return ta != tb ? ta > tb : a.i < b.i
+        }
+        var r = row
+        r.cards = items.map { $0.card }
+        out.append(r)
+    }
+    return out
+}
+
+// MARK: - Rating keys (home.js ckey / nrm / rkIssue / rkSeries)
+
+/// home.js ckey: the path part after "/Comics/" (the whole
+/// string when the marker is absent), leading slashes stripped.
+func khCkey(_ p: String) -> String {
+    if let r = p.range(of: "/Comics/") {
+        return String(p[r.upperBound...])
+    }
+    return p.drop(while: { $0 == "/" }).description
+}
+
+/// home.js nrm: lowercase, whitespace runs collapsed, trimmed.
+func khNrm(_ s: String) -> String {
+    s.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+}
+
+/// home.js rkIssue: 'i|' + normalized key, extension stripped.
+func khRatingKeyIssue(_ path: String) -> String {
+    let k = khCkey(path).replacingOccurrences(
+        of: #"\.(pdf|cbz|cbr)$"#, with: "",
+        options: [.regularExpression, .caseInsensitive])
+    return "i|" + khNrm(k)
+}
+
+/// home.js rkSeries: 's|' + normalized key.
+func khRatingKeySeries(_ dir: String) -> String {
+    "s|" + khNrm(khCkey(dir))
 }

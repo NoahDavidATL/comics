@@ -56,14 +56,6 @@ struct KHSeriesRow {
     var deep: Bool         // showcase depth rule (4+ numbered, or any trade/one-shot)
 }
 
-struct KHIssueMeta {
-    var date: String?      // issues.json "d"
-    var w: String?         // writers
-    var a: String?         // artists
-    var cover: String?     // cover artists ("c")
-    var fieldCount: Int = 0
-}
-
 struct KHOrderGroup {
     var n: String
     var p: [String]
@@ -349,7 +341,10 @@ final class NativeSearchStore: ObservableObject {
         for (k, v) in obj {
             let e = khJDict(v)
             map[k] = KHIssueMeta(date: khJStr(e["d"]), w: khJStr(e["w"]), a: khJStr(e["a"]),
-                                 cover: khJStr(e["c"]), fieldCount: e.count)
+                                 cover: khJStr(e["c"]),
+                                 pg: khJInt(e["pg"]),
+                                 blurb: khJStr(e["b"]),
+                                 fieldCount: e.count)
         }
         iss = map
         bump()
@@ -679,6 +674,17 @@ final class NativeSearchStore: ObservableObject {
         return ok
     }
 
+    /// Remove a book from Continue Reading (the web's
+    /// hideRecent: POST /api/recent/hide {path}; progress is
+    /// kept server-side). The local recent lists drop it too so
+    /// the Home row updates without a reload.
+    func hideRecent(path: String) {
+        lastItems.removeAll { $0.path == path }
+        if lastSingle?.path == path { lastSingle = nil }
+        bump()
+        Task { _ = await postJSON(khSiteOrigin + "/api/recent/hide", ["path": path]) }
+    }
+
     /// Set or clear one rating (POST /api/rate {key, val}; val 0
     /// clears), mirroring the local ratings document the affinity
     /// engine reads.
@@ -796,6 +802,19 @@ final class NativeSearchStore: ObservableObject {
         /// Hand corrections as a JSON string (the /api/meta
         /// `fixes` payload) for the detector bundle's fixedDet.
         var fixesJSON: String? = nil
+    }
+
+    /// GET /api/book-info?path= — { title, pages, size } (the
+    /// web's bookInfo() call behind the hero Pages row and the
+    /// issue Details panel).
+    func fetchBookInfo(path: String) async -> (pages: Int, size: Int64)? {
+        var comps = URLComponents(string: khSiteOrigin + "/api/book-info")
+        comps?.queryItems = [URLQueryItem(name: "path", value: path)]
+        guard let url = comps?.url?.absoluteString,
+              let data = await fetchData(url),
+              let obj = parseJSON(data) as? [String: Any] else { return nil }
+        return (khJInt(obj["pages"]) ?? 0,
+                khJInt(obj["size"]).map { Int64($0) } ?? 0)
     }
 
     /// GET /api/meta?path= — the book's id/rev/size, the same

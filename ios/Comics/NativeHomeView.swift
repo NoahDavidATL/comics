@@ -552,6 +552,18 @@ struct NativeHomeView: View {
         if let because = composer.becauseRow(), rows.count < KHHomeComposer.homeCap {
             rows.insert(because, at: min(composer.seasonalRowCount, rows.count))
         }
+        // ratingsHome post-pass (the web runs it over the built
+        // rows once ratings exist): weak rows drop, weak cards
+        // are pruned, cards sort by affinity tier. The separate
+        // saved/milestones/drops/spotlight sections are the
+        // web's skipped kinds by construction.
+        let cardFactor: (KHHomeCard) -> Double = { card in
+            let d = !card.seriesDir.isEmpty ? card.seriesDir
+                : khDirOf(card.issuePath ?? "")
+            return engine.seriesFactor(byDir[d])
+        }
+        rows = khRatingsHome(rows, hasRatings: !store.ratingsRaw.isEmpty,
+                             factor: cardFactor)
 
         // Fixed + More-tail sections.
         let pinned = khMillerPinned(day: edition.day)
@@ -596,6 +608,13 @@ struct NativeHomeView: View {
             }
             followedRow = KHHomeRow(title: "Followed Issues",
                                     subtitle: "\(store.follows.count) followed", cards: cards)
+        }
+
+        themeRows = khRatingsHome(themeRows, hasRatings: !store.ratingsRaw.isEmpty,
+                                  factor: cardFactor)
+        if let fr = followedRow {
+            followedRow = khRatingsHome([fr], hasRatings: !store.ratingsRaw.isEmpty,
+                                        factor: cardFactor).first
         }
 
         let downloads = OfflineComicStore.shared.entries().sorted { $0.savedAt > $1.savedAt }
@@ -730,6 +749,14 @@ struct ContinueCardView: View {
             }
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            KHBookMenuItems(path: item.path, inContinue: true) {
+                if !(OfflineComicStore.shared.has(item.path)
+                     && router.openOfflineFromHome(item.path)) {
+                    router.openFromNativeHome(["kind": "issue", "path": item.path]) { _ in }
+                }
+            }
+        }
     }
 }
 
@@ -738,6 +765,33 @@ struct HeroCardView: View {
     let snapshot: KHHomeSnapshot
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+    @State private var expanded = false
+    @State private var downloadStarted = false
+    @State private var releasedText = ""
+    @State private var pagesText = ""
+
+    /// heroCta's inputs: the series' books from the issue
+    /// index (quickBooks) and the /api/last recent list.
+    private var books: [String]? {
+        khQuickBooks(dir: pitch.dir, issKeys: Array((store.iss ?? [:]).keys),
+                     lite: snapshot.byDir[pitch.dir])
+    }
+    private var cta: (path: String, label: String) {
+        let recent = store.lastItems.map { $0.path }
+            + (store.lastSingle.map { [$0.path] } ?? [])
+        return khHeroCta(
+            pitch: pitch,
+            evParts: pitch.evparts.map(khFullPath),
+            books: books, recent: recent, reads: store.readsBooks,
+            pagesOf: { path in
+                let rel = path.hasPrefix(khComicsRoot)
+                    ? String(path.dropFirst(khComicsRoot.count)) : path
+                return store.readsBooks[path]?.pages ?? store.iss?[rel]?.pg ?? 0
+            })
+    }
+    private var ctaDownloaded: Bool {
+        OfflineComicStore.shared.has(cta.path)
+    }
 
     private var isCustom: Bool { khHeroCustomIds.contains(pitch.id) }
 
@@ -771,6 +825,7 @@ struct HeroCardView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
         ZStack(alignment: .bottomLeading) {
             KHRemoteImage(urlString: artURL)
                 .frame(maxWidth: .infinity)
@@ -821,14 +876,71 @@ struct HeroCardView: View {
                 }
                 HStack(spacing: 10) {
                     Button {
-                        router.openFromNativeHome(["kind": "issue", "path": pitch.path]) { _ in }
+                        router.openFromNativeHome(["kind": "issue", "path": cta.path]) { _ in }
                     } label: {
-                        Text(pitch.cta.isEmpty ? "Start Reading" : pitch.cta)
+                        Text(cta.label)
                             .font(.subheadline.weight(.semibold))
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.white)
                     .foregroundStyle(.black)
+                    // The hero's ring buttons (web heroHtml):
+                    // My List for the CTA book (hidden in the
+                    // Read Again state, like the web), Download
+                    // for the CTA book, and Info toggling the
+                    // hero-more rows.
+                    if cta.label != "Read Again" {
+                        Button {
+                            store.toggleSavedBook(path: cta.path)
+                        } label: {
+                            Image(systemName: store.savedList.contains("bk:" + cta.path)
+                                  ? "bookmark.fill" : "bookmark")
+                                .font(.body.weight(.semibold))
+                                .frame(width: 40, height: 40)
+                                .background(Color.white.opacity(0.18), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                        .accessibilityLabel(store.savedList.contains("bk:" + cta.path)
+                                            ? "Remove from My List" : "Add to My List")
+                    }
+                    Button {
+                        if !ctaDownloaded && !downloadStarted {
+                            downloadStarted = true
+                            BackgroundDownloadManager.shared.start(
+                                BackgroundDownloadManager.Request(
+                                    path: cta.path, title: khBookName(cta.path),
+                                    series: snapshot.byDir[pitch.dir]?.n ?? pitch.name,
+                                    seriesDir: pitch.dir,
+                                    issueNum: khIssLabel(cta.path),
+                                    coverUrl: store.coverURL(path: cta.path) ?? "",
+                                    smart: false,
+                                    pages: store.iss?[cta.path.hasPrefix(khComicsRoot)
+                                        ? String(cta.path.dropFirst(khComicsRoot.count))
+                                        : cta.path]?.pg))
+                        }
+                    } label: {
+                        Image(systemName: (ctaDownloaded || downloadStarted)
+                              ? "checkmark.circle.fill" : "arrow.down.circle")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 40, height: 40)
+                            .background(Color.white.opacity(0.18), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white)
+                    .accessibilityLabel(ctaDownloaded ? "Downloaded" : "Download")
+                    Button {
+                        withAnimation { expanded.toggle() }
+                        if expanded { Task { await fillMore() } }
+                    } label: {
+                        Image(systemName: "info.circle")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 40, height: 40)
+                            .background(Color.white.opacity(0.18), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white)
+                    .accessibilityLabel("Info")
                     let meta = [pitch.years, pitch.n > 0 ? "\(pitch.n) parts" : ""]
                         .filter { !$0.isEmpty }.joined(separator: " · ")
                     if !meta.isEmpty {
@@ -841,7 +953,6 @@ struct HeroCardView: View {
             .padding(16)
         }
         .frame(height: 470)
-        .clipShape(RoundedRectangle(cornerRadius: 20))
         .contentShape(RoundedRectangle(cornerRadius: 20))
         .onTapGesture {
             if pitch.ev, let evid = pitch.evid {
@@ -850,6 +961,139 @@ struct HeroCardView: View {
                 router.openFromNativeHome(["kind": "series", "dir": pitch.dir]) { _ in }
             }
         }
+        if expanded {
+            heroMore
+        }
+        }
+        .background(Color(white: 0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+
+    /// heroMore's async fills (toggleHero): the Released row
+    /// from firstRelease, the Pages row summing the series'
+    /// books (issue-index page counts, read states, then the
+    /// CTA book's /api/book-info pages).
+    private func fillMore() async {
+        if releasedText.isEmpty {
+            let iso = khFirstRelease(dir: pitch.dir, yrs: store.yrs,
+                                     iss: store.iss ?? [:],
+                                     lite: snapshot.byDir[pitch.dir])
+            if !iso.isEmpty { releasedText = khFmtMonth(iso) }
+        }
+        if pagesText.isEmpty, let books {
+            var sum = 0, known = 0
+            var firstPages = 0
+            if let info = await store.fetchBookInfo(path: cta.path) {
+                firstPages = info.pages
+            }
+            for b in books {
+                let rel = b.hasPrefix(khComicsRoot)
+                    ? String(b.dropFirst(khComicsRoot.count)) : b
+                let pg = store.iss?[rel]?.pg ?? store.readsBooks[b]?.pages
+                    ?? (b == cta.path && firstPages > 0 ? firstPages : 0)
+                if pg > 0 { sum += pg; known += 1 }
+            }
+            if known > 0 {
+                pagesText = "\(sum.formatted()) pages"
+                    + (known < books.count ? " in \(known) of \(books.count) books" : "")
+            }
+        }
+    }
+
+    /// The hero-more rows (heroMore): Creators / Year /
+    /// Released / Parts / Issues / Books / Pages, shown when
+    /// the Info ring opens the hero.
+    private var heroMore: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !pitch.cr.isEmpty { moreRow("Creators", pitch.cr) }
+            if !pitch.years.isEmpty { moreRow("Year", pitch.years) }
+            if !pitch.ev && !releasedText.isEmpty { moreRow("Released", releasedText) }
+            if pitch.ev && pitch.n > 0 { moreRow("Parts", "\(pitch.n) in reading order") }
+            if !pitch.ev, let s = snapshot.byDir[pitch.dir], s.c > 0 {
+                let ni = s.m ? s.c : (s.ni ?? 0)
+                let nb = s.m ? 0 : (s.nb ?? max(0, s.c - ni))
+                if ni > 0 { moreRow("Issues", "\(ni)") }
+                if nb > 0 { moreRow("Books", "\(nb)") }
+            }
+            if !pitch.ev && !pagesText.isEmpty { moreRow("Pages", pagesText) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func moreRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 64, alignment: .leading)
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.9))
+        }
+    }
+}
+
+// MARK: - Card long-press menus (home.js openCardMenu)
+
+/// The rating row of a card menu (RATE_BTNS): Dislike / Like /
+/// Love; the current value carries the checkmark, and tapping
+/// it again clears (the web's toggle).
+struct KHRateMenuItems: View {
+    let ratingKey: String
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    var body: some View {
+        Menu("Rate") {
+            ForEach([(2, "Love"), (1, "Like"), (-1, "Dislike")], id: \.0) { v, label in
+                Button {
+                    let cur = store.ratingsRaw[ratingKey]?.value ?? 0
+                    Task { await store.setRating(key: ratingKey, value: cur == v ? 0 : v) }
+                } label: {
+                    if (store.ratingsRaw[ratingKey]?.value ?? 0) == v {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The book entries of a card menu: Open, Mark as Read, Mark
+/// as Unread, the Continue row's Remove, and the rating row.
+struct KHBookMenuItems: View {
+    let path: String
+    var inContinue: Bool = false
+    var onOpen: () -> Void
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    var body: some View {
+        Button {
+            onOpen()
+        } label: {
+            Label("Open", systemImage: "book")
+        }
+        Button {
+            Task { await store.setReads(paths: [path], read: true) }
+        } label: {
+            Label("Mark as Read", systemImage: "checkmark.circle")
+        }
+        Button {
+            Task { await store.setReads(paths: [path], read: false) }
+        } label: {
+            Label("Mark as Unread", systemImage: "arrow.uturn.backward.circle")
+        }
+        if inContinue {
+            Button(role: .destructive) {
+                store.hideRecent(path: path)
+            } label: {
+                Label("Remove", systemImage: "trash")
+            }
+        }
+        KHRateMenuItems(ratingKey: khRatingKeyIssue(path))
     }
 }
 
@@ -864,7 +1108,12 @@ struct HomeCardView: View {
     let card: KHHomeCard
     var siblings: [KHHomeCard] = []
     @State private var showFlow = false
+    @State private var confirmMarkAllUnread = false
+    @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+
+    private var seriesRow: KHSeriesRow? { store.byDir[card.seriesDir] }
+    private var multiBook: Bool { (seriesRow?.c ?? 0) > 1 }
 
     var body: some View {
         Group {
@@ -878,6 +1127,30 @@ struct HomeCardView: View {
                 SeriesCardView(card: card)
             }
         }
+        .contextMenu {
+            if card.eventId == nil && card.dropId == nil && card.follow == nil {
+                if let path = card.issuePath {
+                    KHBookMenuItems(path: path) {
+                        if card.opensCoverFlow {
+                            showFlow = true
+                        } else if !router.presentNativeIssue(path) {
+                            router.openFromNativeHome(["kind": "issue", "path": path]) { _ in }
+                        }
+                    }
+                } else if !card.seriesDir.isEmpty {
+                    seriesMenuItems
+                }
+            }
+        }
+        .confirmationDialog(
+            seriesRow.map { "Mark all \($0.c) books in \($0.n) as unread?" } ?? "",
+            isPresented: $confirmMarkAllUnread, titleVisibility: .visible
+        ) {
+            Button("Mark All as Unread", role: .destructive) {
+                markAll(read: false)
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .fullScreenCover(isPresented: $showFlow) {
             let flowCards = siblings.filter { $0.issuePath != nil }
             KHCoverFlowView(
@@ -890,6 +1163,49 @@ struct HomeCardView: View {
                 if !router.presentNativeIssue(item.path) {
                     router.openFromNativeHome(["kind": "issue", "path": item.path]) { _ in }
                 }
+            }
+        }
+    }
+
+    /// The series entries of a card menu (openCardMenu's
+    /// data-series branch): Open, Mark All as Read (direct),
+    /// Mark All as Unread (a confirmation swap when the series
+    /// has more than one book), and the rating row.
+    @ViewBuilder
+    private var seriesMenuItems: some View {
+        Button {
+            if !router.presentNativeSeries(card.seriesDir) {
+                router.openFromNativeHome(["kind": "series", "dir": card.seriesDir]) { _ in }
+            }
+        } label: {
+            Label("Open", systemImage: "book")
+        }
+        Button {
+            markAll(read: true)
+        } label: {
+            Label(multiBook ? "Mark All as Read" : "Mark as Read",
+                  systemImage: "checkmark.circle")
+        }
+        Button {
+            if multiBook {
+                confirmMarkAllUnread = true
+            } else {
+                markAll(read: false)
+            }
+        } label: {
+            Label(multiBook ? "Mark All as Unread" : "Mark as Unread",
+                  systemImage: "arrow.uturn.backward.circle")
+        }
+        KHRateMenuItems(ratingKey: khRatingKeySeries(card.seriesDir))
+    }
+
+    /// markSeries: every book of the series via booksOf, then
+    /// the shared setReads write.
+    private func markAll(read: Bool) {
+        let dir = card.seriesDir
+        Task {
+            if let books = await store.loadBooks(dir: dir) {
+                await store.setReads(paths: books.map { $0.path }, read: read)
             }
         }
     }
