@@ -21,6 +21,12 @@ struct KHIssueMeta {
     var fieldCount: Int = 0
 }
 
+/// dirOf(p): everything before the last '/'.
+func khDirOf(_ p: String) -> String {
+    guard let idx = p.lastIndex(of: "/") else { return p }
+    return String(p[..<idx])
+}
+
 struct KHCXItem: Equatable {
     var label: String
     var relPath: String

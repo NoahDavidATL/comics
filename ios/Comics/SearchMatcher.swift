@@ -482,12 +482,6 @@ func khShortHash(_ str: String) -> String {
     return String(out.reversed())
 }
 
-/// dirOf(p): everything before the last '/'.
-func khDirOf(_ p: String) -> String {
-    guard let idx = p.lastIndex(of: "/") else { return p }
-    return String(p[..<idx])
-}
-
 /// bookName(p): the file's display title (dispName of the base name,
 /// .pdf stripped — only .pdf, as on the web).
 func khBookName(_ p: String) -> String {

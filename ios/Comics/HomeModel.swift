@@ -2694,7 +2694,7 @@ func khSeriesCur(dir: String, books: [String]?, recent: [String],
             let both = books != nil
                 && books!.firstIndex(of: k) != nil && books!.firstIndex(of: cur) != nil
             let later = both ? books!.firstIndex(of: k)! > books!.firstIndex(of: cur)!
-                             : khNatCmp(k, cur) > 0
+                             : khNatCmp(cur, k)
             if later { prog = k }
         } else {
             prog = k
@@ -2801,8 +2801,9 @@ func khSortSeriesBooks(_ books: [String]) -> [String] {
         if drop {
             order += sq.sorted { a, b in
                 if a.n! != b.n! { return a.n! < b.n! }
-                let c = khNatCmp(a.b, b.b)
-                return c != 0 ? c < 0 : a.i < b.i
+                if khNatCmp(a.b, b.b) { return true }
+                if khNatCmp(b.b, a.b) { return false }
+                return a.i < b.i
             }
         } else {
             order += sq
@@ -2827,7 +2828,7 @@ func khQuickBooks(dir: String, issKeys: [String], lite: KHSeriesLite?) -> [Strin
     let files = issKeys.filter { k in
         guard k.hasPrefix(rel + "/") else { return false }
         return !k.dropFirst(rel.count + 1).contains("/")
-    }.sorted(by: khNatLess)
+    }.sorted(by: khNatCmp)
     if !files.isEmpty {
         return khSortSeriesBooks(files.map { dir + "/" + ($0 as NSString).lastPathComponent })
     }
@@ -2910,31 +2911,3 @@ func khRatingsHome(_ rows: [KHHomeRow], hasRatings: Bool,
     return out
 }
 
-// MARK: - Rating keys (home.js ckey / nrm / rkIssue / rkSeries)
-
-/// home.js ckey: the path part after "/Comics/" (the whole
-/// string when the marker is absent), leading slashes stripped.
-func khCkey(_ p: String) -> String {
-    if let r = p.range(of: "/Comics/") {
-        return String(p[r.upperBound...])
-    }
-    return p.drop(while: { $0 == "/" }).description
-}
-
-/// home.js nrm: lowercase, whitespace runs collapsed, trimmed.
-func khNrm(_ s: String) -> String {
-    s.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-}
-
-/// home.js rkIssue: 'i|' + normalized key, extension stripped.
-func khRatingKeyIssue(_ path: String) -> String {
-    let k = khCkey(path).replacingOccurrences(
-        of: #"\.(pdf|cbz|cbr)$"#, with: "",
-        options: [.regularExpression, .caseInsensitive])
-    return "i|" + khNrm(k)
-}
-
-/// home.js rkSeries: 's|' + normalized key.
-func khRatingKeySeries(_ dir: String) -> String {
-    "s|" + khNrm(khCkey(dir))
-}

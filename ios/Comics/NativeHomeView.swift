@@ -1093,7 +1093,7 @@ struct KHBookMenuItems: View {
                 Label("Remove", systemImage: "trash")
             }
         }
-        KHRateMenuItems(ratingKey: khRatingKeyIssue(path))
+        KHRateMenuItems(ratingKey: khRkIssue(path))
     }
 }
 
@@ -1196,7 +1196,7 @@ struct HomeCardView: View {
             Label(multiBook ? "Mark All as Unread" : "Mark as Unread",
                   systemImage: "arrow.uturn.backward.circle")
         }
-        KHRateMenuItems(ratingKey: khRatingKeySeries(card.seriesDir))
+        KHRateMenuItems(ratingKey: khRkSeries(card.seriesDir))
     }
 
     /// markSeries: every book of the series via booksOf, then

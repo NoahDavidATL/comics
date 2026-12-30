@@ -229,9 +229,9 @@ final class HeroCtaTests: XCTestCase {
 
 extension HeroCtaTests {
     func testRatingKeys() {
-        XCTAssertEqual(khRatingKeyIssue("/Documents/Fun & Games/Comics/Marvel/Test (2020)/Test (2020) #1.PDF"),
+        XCTAssertEqual(khRkIssue("/Documents/Fun & Games/Comics/Marvel/Test (2020)/Test (2020) #1.PDF"),
                        "i|marvel/test (2020)/test (2020) #1")
-        XCTAssertEqual(khRatingKeySeries("/Documents/Fun & Games/Comics/Marvel/Test (2020)"),
+        XCTAssertEqual(khRkSeries("/Documents/Fun & Games/Comics/Marvel/Test (2020)"),
                        "s|marvel/test (2020)")
         XCTAssertEqual(khCkey("NoMarker/Path"), "NoMarker/Path")
         XCTAssertEqual(khNrm("  A  B\tC "), "a b c")
