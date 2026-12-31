@@ -502,6 +502,9 @@ extension KHLibraryModeHost {
 /// series page as List mode.
 struct KHLibraryCoverTile: View {
     let lite: KHSeriesLite
+    /// Set by the A–Z grid so covers of any image shape stay inside
+    /// their column with the normal gaps between them.
+    var fixedCoverWidth: CGFloat? = nil
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
 
@@ -512,11 +515,18 @@ struct KHLibraryCoverTile: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
-                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                if let w = fixedCoverWidth {
+                    KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                        .frame(width: w, height: w * 1.5)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                        .aspectRatio(2.0 / 3.0, contentMode: .fill)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
                 Text(lite.n)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
@@ -575,6 +585,12 @@ func khLibraryAZColumnCount(width: CGFloat) -> Int {
     return max(4, n)
 }
 
+private func khLibraryAZCoverWidth(_ width: CGFloat) -> CGFloat {
+    let cols = CGFloat(khLibraryAZColumnCount(width: width))
+    let available = width - 16 - 28 - (cols - 1) * 12
+    return max(1, floor(available / cols))
+}
+
 /// UIKit container: the sectioned cover collection plus the
 /// letter rail overlaid on its trailing edge.
 final class KHLibraryAZGridContainer: UIView {
@@ -586,14 +602,21 @@ final class KHLibraryAZGridContainer: UIView {
 
     override init(frame: CGRect) {
         let layout = UICollectionViewCompositionalLayout { sectionIndex, env in
-            let cols = khLibraryAZColumnCount(width: env.container.effectiveContentSize.width)
+            let width = env.container.effectiveContentSize.width
+            let cols = khLibraryAZColumnCount(width: width)
+            let w = khLibraryAZCoverWidth(width)
+            let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: env.traitCollection)
+            let count = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: env.traitCollection)
+            // Fixed sizes keep every tile in its own column, regardless
+            // of the loaded image's proportions.
+            let height = ceil(w * 1.5 + 5 + caption.lineHeight * 2 + 5 + count.lineHeight + 4)
             let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
-                widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
-                heightDimension: .estimated(240)))
+                widthDimension: .absolute(max(1, w)),
+                heightDimension: .absolute(height)))
             let group = NSCollectionLayoutGroup.horizontal(
                 layoutSize: NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1),
-                    heightDimension: .estimated(240)),
+                    heightDimension: .absolute(height)),
                 repeatingSubitem: item,
                 count: cols)
             group.interItemSpacing = .fixed(12)
@@ -603,9 +626,10 @@ final class KHLibraryAZGridContainer: UIView {
             let header = NSCollectionLayoutBoundarySupplementaryItem(
                 layoutSize: NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1),
-                    heightDimension: .estimated(32)),
+                    heightDimension: .absolute(34)),
                 elementKind: UICollectionView.elementKindSectionHeader,
                 alignment: .top)
+            header.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
             section.boundarySupplementaryItems = [header]
             return section
         }
@@ -645,10 +669,20 @@ final class KHLibraryAZGridContainer: UIView {
         if abs(bounds.width - lastWidth) > 0.5 {
             lastWidth = bounds.width
             collection.collectionViewLayout.invalidateLayout()
+            // Update visible tiles to the new column width (folding/unfolding).
+            if dataSource != nil {
+                var snap = dataSource.snapshot()
+                let visible = collection.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
+                snap.reconfigureItems(visible)
+                dataSource.apply(snap, animatingDifferences: false)
+            }
         }
     }
 
     func apply(sections newSections: [KHAZSection]) {
+        // Tiles observe the store themselves, so an unchanged list
+        // needs no reload (the Library re-renders often while loading).
+        if !sections.isEmpty && newSections == sections { return }
         let same = newSections.map(\.letter) == sections.map(\.letter)
             && zip(newSections, sections).allSatisfy { $0.rows.map(\.d) == $1.rows.map(\.d) }
         sections = newSections
@@ -684,12 +718,16 @@ final class KHLibraryAZGridContainer: UIView {
 
     private func configureDataSource() {
         let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, id in
-            guard let lite = self?.rowsByID[id] else { return }
+            guard let self, let lite = self.rowsByID[id] else { return }
+            let w = khLibraryAZCoverWidth(self.collection.bounds.width)
             cell.contentConfiguration = UIHostingConfiguration {
-                KHLibraryCoverTile(lite: lite)
+                KHLibraryCoverTile(lite: lite, fixedCoverWidth: w)
+                    .frame(width: w, alignment: .topLeading)
+                    .frame(maxHeight: .infinity, alignment: .top)
             }
             .margins(.all, 0)
             cell.backgroundConfiguration = .clear()
+            cell.clipsToBounds = true
         }
         dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collection) { cv, indexPath, id in
             cv.dequeueConfiguredReusableCell(using: cellReg, for: indexPath, item: id)
@@ -747,8 +785,8 @@ final class KHLibraryAZGridContainer: UIView {
 /// The vertical # A–Z index. Tracks touches directly so both a
 /// tap and a drag scrub jump the grid as the finger moves.
 final class KHLibraryLetterRail: UIView {
-    var letters: [String] = [] { didSet { rebuild() } }
-    var present: Set<String> = [] { didSet { rebuild() } }
+    var letters: [String] = [] { didSet { if letters != oldValue { rebuild() } } }
+    var present: Set<String> = [] { didSet { if present != oldValue { rebuild() } } }
     var onLetter: ((String) -> Void)?
     private let stack = UIStackView()
     private var lastLetter: String?
