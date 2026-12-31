@@ -1234,6 +1234,7 @@ struct HeroCardView: View {
             }
         }
         .background(Color(white: 0.07))
+        .coordinateSpace(.named("khHeroCard"))
         // Build 105, Item 21: full-bleed — the art reaches
         // the screen's edges, so the card's TOP corners are
         // square; only the bottom corners keep the radius.
@@ -1241,6 +1242,9 @@ struct HeroCardView: View {
                                           bottomLeadingRadius: 20,
                                           bottomTrailingRadius: 20,
                                           topTrailingRadius: 0))
+        .task(id: pitch.id) {
+            await store.ensureHeroCreditData(needsEvents: pitch.ev && pitch.evparts.isEmpty)
+        }
         .onGeometryChange(for: Double.self) { proxy in
             Double(proxy.size.width)
         } action: { newWidth in
@@ -1350,6 +1354,10 @@ struct HeroCardView: View {
     /// #12: fanImg/fillFan — center = the CTA book, sides
     /// = the series' next books), centered in the block;
     /// a lone book shows its art full-bleed instead.
+    private func heroArtWidth(_ geo: GeometryProxy) -> CGFloat {
+        max(geo.size.width, CGFloat(cardWidth))
+    }
+
     private var heroArtBlock: some View {
         // Build 105, Item 21: the art is sized from a
         // GeometryReader so the image gets a DEFINITE
@@ -1365,12 +1373,12 @@ struct HeroCardView: View {
         GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
                 if isCustom {
-                    KHRemoteImage(urlString: artURL)
-                        .frame(width: geo.size.width, height: Self.artHeight)
+                    KHRemoteImage(urlString: artURL, fillsContainer: true)
+                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
                         .clipped()
                 } else {
-                    KHRemoteImage(urlString: artURL)
-                        .frame(width: geo.size.width, height: Self.artHeight)
+                    KHRemoteImage(urlString: artURL, fillsContainer: true)
+                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
                         .clipped()
                         .blur(radius: 28)
                         .opacity(0.55)
@@ -1387,10 +1395,10 @@ struct HeroCardView: View {
                                     .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 4)
                             }
                         }
-                        .frame(width: geo.size.width, height: Self.artHeight)
+                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
                     } else {
-                        KHRemoteImage(urlString: artURL)
-                            .frame(width: geo.size.width, height: Self.artHeight)
+                        KHRemoteImage(urlString: artURL, fillsContainer: true)
+                            .frame(width: heroArtWidth(geo), height: Self.artHeight)
                             .clipped()
                     }
                 }
@@ -1407,7 +1415,7 @@ struct HeroCardView: View {
                     // most 48% of the block tall, .fit so
                     // the whole mark stays inside (Item 1).
                     KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                        .frame(width: min(geo.size.width * 0.54, 340),
+                        .frame(width: min(heroArtWidth(geo) * 0.54, 340),
                                height: Self.artHeight * 0.48,
                                alignment: .bottomLeading)
                         .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
@@ -1415,9 +1423,14 @@ struct HeroCardView: View {
                         .padding(.bottom, 10)
                 }
             }
+            // Anchor the artwork to the full card, including the
+            // area under the closed Duo's right-hand rail.
+            .frame(width: heroArtWidth(geo), height: Self.artHeight,
+                   alignment: .bottomLeading)
+            .clipped()
+            .offset(x: -geo.frame(in: .named("khHeroCard")).minX)
         }
         .frame(height: Self.artHeight)
-        .clipped()
         .contentShape(Rectangle())
         .onTapGesture { openHero() }
     }
@@ -2276,6 +2289,7 @@ struct EditionHeroView: View {
             heroTextBlock
         }
         .background(Color(white: 0.07))
+        .coordinateSpace(.named("khHeroCard"))
         // Build 105, Item 21: full-bleed like the local
         // hero — square top corners, radius only at the
         // bottom.
@@ -2283,6 +2297,9 @@ struct EditionHeroView: View {
                                           bottomLeadingRadius: 16,
                                           bottomTrailingRadius: 16,
                                           topTrailingRadius: 0))
+        .task(id: pitch.id) {
+            await store.ensureHeroCreditData(needsEvents: pitch.ev && pitch.evparts.isEmpty)
+        }
         .onGeometryChange(for: Double.self) { proxy in
             Double(proxy.size.width)
         } action: { newWidth in
@@ -2381,6 +2398,10 @@ struct EditionHeroView: View {
     /// most 48% of the block tall, .fit — Item 1's
     /// no-clip rule applied to the art block). No text
     /// anywhere on the art.
+    private func heroArtWidth(_ geo: GeometryProxy) -> CGFloat {
+        max(geo.size.width, CGFloat(cardWidth))
+    }
+
     private var heroArtBlock: some View {
         // Build 105, Items 21+22: same as HeroCardView —
         // a definite (width × height) frame from a
@@ -2390,12 +2411,12 @@ struct EditionHeroView: View {
         // alignment with a small padding inset.
         GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
-                KHRemoteImage(urlString: artURL)
-                    .frame(width: geo.size.width, height: Self.artHeight)
+                KHRemoteImage(urlString: artURL, fillsContainer: true)
+                    .frame(width: heroArtWidth(geo), height: Self.artHeight)
                     .clipped()
                 if let logoURL {
                     KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                        .frame(width: min(geo.size.width * 0.54, 340),
+                        .frame(width: min(heroArtWidth(geo) * 0.54, 340),
                                height: Self.artHeight * 0.48,
                                alignment: .bottomLeading)
                         .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
@@ -2403,9 +2424,14 @@ struct EditionHeroView: View {
                         .padding(.bottom, 10)
                 }
             }
+            // Anchor the artwork to the full card, including the
+            // area under the closed Duo's right-hand rail.
+            .frame(width: heroArtWidth(geo), height: Self.artHeight,
+                   alignment: .bottomLeading)
+            .clipped()
+            .offset(x: -geo.frame(in: .named("khHeroCard")).minX)
         }
         .frame(height: Self.artHeight)
-        .clipped()
         .contentShape(Rectangle())
         .onTapGesture { openHero() }
     }

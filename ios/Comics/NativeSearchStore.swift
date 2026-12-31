@@ -587,6 +587,48 @@ final class NativeSearchStore: ObservableObject {
         bump()
     }
 
+    private var heroCreditDataTask: Task<Void, Never>? = nil
+
+    /// The edition showcase appears before the secondary datasets.
+    /// Start loading its real writer/artist and release data right
+    /// away rather than waiting behind discover and the other feeds.
+    @MainActor
+    func ensureHeroCreditData(needsEvents: Bool) async {
+        if let running = heroCreditDataTask {
+            await running.value
+            if iss != nil && (!needsEvents || !events.isEmpty) { return }
+        }
+        if iss != nil && (!needsEvents || !events.isEmpty) { return }
+        let task = Task { @MainActor in
+            for delay in [0.0, 4.0, 12.0] {
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                if self.assetVersion == nil {
+                    await self.resolveAssetVersion()
+                }
+                async let eventsLoad: Void = self.loadHeroEventsIfNeeded(needsEvents)
+                if self.iss == nil && !self.servingCache {
+                    await self.loadIssuesJSON()
+                }
+                await eventsLoad
+                if self.iss != nil && (!needsEvents || !self.events.isEmpty) {
+                    return
+                }
+            }
+        }
+        heroCreditDataTask = task
+        await task.value
+        heroCreditDataTask = nil
+    }
+
+    @MainActor
+    private func loadHeroEventsIfNeeded(_ needed: Bool) async {
+        if needed && events.isEmpty && !servingCache {
+            await loadEvents()
+        }
+    }
+
     private func loadIssuesJSON() async {
         guard let data = await fetchVersioned("issues.json"), let text = gunzipToString(data),
               let obj = parseJSON(text) as? [String: Any] else { return }

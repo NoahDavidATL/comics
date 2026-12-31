@@ -45,8 +45,22 @@ final class ScreenshotTests: XCTestCase {
     /// Home only, so this capture stays short.
     func testA_MainScreens() throws {
         launchToHome()
-        settle(35) // let hero art and issues.json credits load
+        settle(10) // let hero art load
+        let creditPredicate = NSPredicate(format:
+            "label CONTAINS[c] 'Written By:' OR label CONTAINS[c] 'Drawn By:' OR label CONTAINS[c] 'Created By:'")
+        let creditText = app.staticTexts.matching(creditPredicate).firstMatch
+        let creator = app.buttons["Giovan Battista Carpi"].firstMatch
+        waitForAny([creditText, creator], timeout: 25)
         capture("01-home")
+
+        // Scroll slightly so a multi-line credit block is fully visible
+        // on the same Home screen.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.80))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.35))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        settle(2)
+        capture("02-home-credits")
+        print("SCREENSHOTS_CREDITS: text=\(creditText.exists) creator=\(creator.exists)")
     }
 
     // MARK: - Navigation helpers
