@@ -61,6 +61,61 @@ final class ScreenshotTests: XCTestCase {
         settle(2)
         capture("02-home-credits")
         print("SCREENSHOTS_CREDITS: text=\(creditText.exists) creator=\(creator.exists)")
+
+        let toggle = app.buttons["hero-credits-toggle"].firstMatch
+        let expandedExists = toggle.waitForExistence(timeout: 10)
+        XCTAssertTrue(expandedExists, "The credits box has no expansion control")
+        if expandedExists {
+            toggle.tap()
+            settle(1)
+            XCTAssertEqual(toggle.label, "Collapse credits")
+
+            // Keep the expanded credits in view if their height grew.
+            let credits = app.staticTexts["hero-credits-text"].firstMatch
+            if credits.exists && credits.frame.maxY > app.frame.maxY - 20 {
+                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.70))
+                let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.48))
+                from.press(forDuration: 0.05, thenDragTo: to)
+                settle(1)
+            }
+            capture("03-home-credits-expanded")
+            for name in ["Giovan Battista Carpi", "Alessandro Sisti", "Andrea Freccero",
+                         "Giuseppe Zironi", "Guido Scala", "Manuela Razzi",
+                         "Marco Forcelloni", "Nicola Tosolini", "Stefano Turconi",
+                         "Graziano Barbaro"] {
+                let linked = app.links.matching(NSPredicate(format: "label == %@", name)).count > 0
+                print("SCREENSHOTS_CREATOR_LINK: \(name)=\(linked)")
+            }
+
+            if toggle.exists && toggle.isHittable {
+                toggle.tap()
+                settle(1)
+                XCTAssertEqual(toggle.label, "Expand credits")
+            }
+        }
+
+        let newSeries = app.staticTexts["New Series"].firstMatch
+        for _ in 0..<6 {
+            if newSeries.exists {
+                let top = newSeries.frame.minY
+                if top >= 60 && top <= app.frame.height * 0.22 { break }
+                let height = app.frame.height
+                let distance = max(-height * 0.45, min(height * 0.45, top - height * 0.12))
+                let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+                let start = app.coordinate(withNormalizedOffset:
+                    CGVector(dx: 0.35, dy: distance > 0 ? 0.72 : 0.28))
+                let finish = start.withOffset(CGVector(dx: 0, dy: -distance))
+                _ = origin
+                start.press(forDuration: 0.05, thenDragTo: finish,
+                            withVelocity: .slow, thenHoldForDuration: 0.2)
+            } else {
+                app.swipeUp()
+            }
+            settle(1)
+        }
+        XCTAssertTrue(newSeries.exists, "New Series section was not found")
+        settle(2)
+        capture("04-home-new-series")
     }
 
     // MARK: - Navigation helpers

@@ -410,13 +410,23 @@ struct NativeHomeView: View {
             }
             .padding(.horizontal, 16)
             .padding(.trailing, 44)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) {
+            if row.title == "New Series" {
+                VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
-                        EditionCardView(card: card, edition: ed)
+                        EditionCardView(card: card, edition: ed, newSeriesRow: true)
                     }
                 }
                 .padding(.horizontal, 16)
+                .padding(.trailing, 44)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
+                            EditionCardView(card: card, edition: ed)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
             }
         }
     }
@@ -615,26 +625,40 @@ struct NativeHomeView: View {
             // Item 32: row header text keeps clear of the
             // right rail.
             .padding(.trailing, 44)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) {
-                    if !row.pitchIds.isEmpty && row.pitchIds.count == row.cards.count {
-                        // A full pitch row (New Series, Pitches
-                        // We Think You'll Like, Creator
-                        // Spotlight): the web renders these as
-                        // pitchCard WIDE tiles (item 31).
-                        ForEach(row.pitchIds, id: \.self) { pid in
-                            if let p = store.pitchesFull.first(where: { $0.id == pid }),
-                               let s = snap.byDir[p.dir] {
-                                WidePitchCardView(pitch: p, series: s)
-                            }
-                        }
-                    } else {
-                        ForEach(Array(row.cards.enumerated()), id: \.offset) { _, card in
-                            HomeCardView(card: card, siblings: row.cards)
+            if row.title == "New Series" && !row.pitchIds.isEmpty
+                && row.pitchIds.count == row.cards.count {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(row.pitchIds, id: \.self) { pid in
+                        if let p = store.pitchesFull.first(where: { $0.id == pid }),
+                           let series = snap.byDir[p.dir] {
+                            WidePitchCardView(pitch: p, series: series, fullWidth: true)
                         }
                     }
                 }
                 .padding(.horizontal, 16)
+                .padding(.trailing, 44)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        if !row.pitchIds.isEmpty && row.pitchIds.count == row.cards.count {
+                            // A full pitch row (New Series, Pitches
+                            // We Think You'll Like, Creator
+                            // Spotlight): the web renders these as
+                            // pitchCard WIDE tiles (item 31).
+                            ForEach(row.pitchIds, id: \.self) { pid in
+                                if let p = store.pitchesFull.first(where: { $0.id == pid }),
+                                   let s = snap.byDir[p.dir] {
+                                    WidePitchCardView(pitch: p, series: s)
+                                }
+                            }
+                        } else {
+                            ForEach(Array(row.cards.enumerated()), id: \.offset) { _, card in
+                                HomeCardView(card: card, siblings: row.cards)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
             }
         }
     }
@@ -1150,9 +1174,7 @@ struct HeroCardView: View {
     /// Names for credit linking (KD creators + the
     /// store's cached credit index).
     private var heroCreatorNames: [String] {
-        var names = Set(store.kdCreators.map { $0.name })
-        for n in store.creatorIndex().keys { names.insert(n) }
-        return Array(names)
+        store.heroCreatorPageNames(for: heroCreditText)
     }
 
     /// Item N: the hero's release label (shared
@@ -1624,12 +1646,6 @@ struct HeroCardView: View {
                     KHHeroCreditText(segments: credSegs)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(white: 0.16),
-                                    in: RoundedRectangle(cornerRadius: 10,
-                                                         style: .continuous))
                 }
         }
         // Build 99, Items 1+2: the text block is a HARD
@@ -2140,6 +2156,7 @@ func khBundledAppIcon() -> UIImage? {
 struct WidePitchCardView: View {
     let pitch: KHPitch
     let series: KHSeriesLite
+    var fullWidth: Bool = false
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
 
@@ -2168,7 +2185,7 @@ struct WidePitchCardView: View {
                                 .foregroundStyle(.green)
                         }
                     }
-                    Text(pitch.name + " · " + pitch.pub)
+                    Text((pitch.name.isEmpty ? series.n : pitch.name) + " · " + pitch.pub)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
@@ -2185,8 +2202,11 @@ struct WidePitchCardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(10)
-            .frame(width: 280, height: 158)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+            .frame(minWidth: fullWidth ? nil : 280, maxWidth: fullWidth ? .infinity : 280,
+                   minHeight: 158, maxHeight: fullWidth ? nil : 158)
+            .background(fullWidth ? Color(red: 28/255, green: 28/255, blue: 30/255)
+                                  : Color.white.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
     }
@@ -2246,9 +2266,7 @@ struct EditionHeroView: View {
     private var isSaved: Bool { store.savedDirs.contains(pitch.dir) }
 
     private var heroCreatorNames: [String] {
-        var names = Set(store.kdCreators.map { $0.name })
-        for n in store.creatorIndex().keys { names.insert(n) }
-        return Array(names)
+        store.heroCreatorPageNames(for: heroCreditText)
     }
 
     private var heroCreditPaths: [String] {
@@ -2538,12 +2556,6 @@ struct EditionHeroView: View {
                         KHHeroCreditText(segments: credSegs)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.65))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(white: 0.16),
-                                        in: RoundedRectangle(cornerRadius: 10,
-                                                             style: .continuous))
                     }
         }
         // Build 99, Items 1+2: hard column frame +
@@ -2570,8 +2582,28 @@ struct EditionHeroView: View {
 struct EditionCardView: View {
     let card: KHEditionCard
     let edition: KHHomeEdition
+    var newSeriesRow: Bool = false
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+
+    private var newSeriesPitch: KHPitch? {
+        if let pid = card.pid {
+            if let p = edition.pitches[pid] ?? store.pitchesFull.first(where: { $0.id == pid }) {
+                return p
+            }
+        }
+        let dir = card.series.map(khFullPath)
+        let path = card.path.map(khFullPath)
+        let candidates = (store.pitchesFull + edition.pitches.values.filter { _ in true })
+            .filter { p in
+                if let dir { return khFullPath(p.dir) == dir }
+                if let path { return khFullPath(p.path) == path }
+                return false
+            }
+        return candidates.first(where: {
+            $0.head.caseInsensitiveCompare(card.t) == .orderedSame && !$0.hook.isEmpty
+        }) ?? candidates.first(where: { !$0.hook.isEmpty }) ?? candidates.first
+    }
 
     private func open() {
         if let dir = card.series ?? (card.pid != nil ? edition.pitches[card.pid ?? ""]?.dir : nil) {
@@ -2613,7 +2645,19 @@ struct EditionCardView: View {
     }
 
     var body: some View {
-        if let pid = card.pid, let pitch = edition.pitches[pid] {
+        if newSeriesRow {
+            let pitch = newSeriesPitch
+            let desc = pitch?.hook.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            Button(action: open) {
+                KHNewSeriesCardContent(
+                    imageURL: khEditionAbsURL(card.img),
+                    title: card.t.isEmpty ? (pitch?.head ?? "") : card.t,
+                    subtitle: card.mt ?? "",
+                    description: desc,
+                    issueBlurbPath: pitch?.path ?? card.path ?? card.series.flatMap { store.byDir[$0]?.f })
+            }
+            .buttonStyle(.plain)
+        } else if let pid = card.pid, let pitch = edition.pitches[pid] {
             Button(action: open) {
                 HStack(alignment: .top, spacing: 10) {
                     KHRemoteImage(urlString: khEditionAbsURL(card.img))
@@ -2666,3 +2710,55 @@ struct EditionCardView: View {
         }
     }
 }
+
+private struct KHNewSeriesCardContent: View {
+    let imageURL: String?
+    let title: String
+    let subtitle: String
+    let description: String
+    let issueBlurbPath: String?
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    private var text: String {
+        if !description.isEmpty { return description }
+        guard let path = issueBlurbPath else { return "" }
+        let rel = path.hasPrefix(khComicsRoot) ? String(path.dropFirst(khComicsRoot.count)) : path
+        return ((store.iss ?? [:])[rel] ?? (store.iss ?? [:])[path])?.blurb?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            KHRemoteImage(urlString: imageURL)
+                .frame(width: 92, height: 138)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(2)
+                        .padding(.top, 2)
+                }
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(4)
+                        .padding(.top, 5)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 158, alignment: .topLeading)
+        .background(Color(red: 28/255, green: 28/255, blue: 30/255),
+                    in: RoundedRectangle(cornerRadius: 14))
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+

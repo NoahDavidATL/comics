@@ -849,6 +849,61 @@ func khSmallCapCreditLabels(_ segments: [KHCredSegment]) -> [KHCredSegment] {
 }
 
 
+/// Creators whose native creator page has real content in the
+/// library. Uses the same tokens as NativeCreatorView's
+/// khCreditMatch lookup, with full paths for relative issue keys.
+func khHeroCreatorPageIndex(iss: [String: KHIssueMeta],
+                            validDirs: Set<String>) -> [String: String] {
+    var result: [String: String] = [:]
+    var seen = Set<String>()
+    let separators = CharacterSet(charactersIn: ",&.;")
+    let roles = ["written by", "drawn by", "art by", "cover by", "story by",
+                 "script by", "pencils by", "inks by", "colors by", "letters by", "by"]
+    for (path, meta) in iss {
+        let dir = khDirOf(khFullPath(path))
+        guard validDirs.contains(dir) else { continue }
+        for field in [meta.w, meta.a, meta.cover] {
+            guard let field, seen.insert(field).inserted else { continue }
+            for raw in field.components(separatedBy: separators) {
+                var name = raw.trimmingCharacters(in: .whitespaces)
+                for role in roles where name.lowercased().hasPrefix(role) {
+                    name = String(name.lowercased().dropFirst(role.count))
+                        .trimmingCharacters(in: .whitespaces)
+                    break
+                }
+                guard name.count >= 4 else { continue }
+                let key = name.lowercased()
+                if result[key] == nil { result[key] = name }
+            }
+        }
+    }
+    return result
+}
+
+/// Only names from the existing creator data become links.
+func khHeroLinkedCreatorNames(cr: String, pages: [String: String]) -> [String] {
+    let credit = khCreditText(cr)
+    var text = credit
+    for label in ["Written By:", "Drawn By:", "Cover By:", "Created By:", "Released:"] {
+        text = text.replacingOccurrences(of: label, with: "\n", options: .caseInsensitive)
+    }
+    text = text.replacingOccurrences(of: " and ", with: ",", options: .caseInsensitive)
+    var found = Set<String>()
+    for raw in text.components(separatedBy: CharacterSet(charactersIn: ",;&\n.")) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let canonical = pages[name.lowercased()] { found.insert(canonical) }
+    }
+    let labeled = ["Written By:", "Drawn By:", "Cover By:", "Created By:"]
+        .contains { credit.range(of: $0, options: .caseInsensitive) != nil }
+    if !labeled {
+        let low = credit.lowercased()
+        for (key, name) in pages where low.contains(key) {
+            found.insert(name)
+        }
+    }
+    return Array(found)
+}
+
 // MARK: - Home hero credits fallback (CB-151)
 
 /// Join person names the way the pitch credits do:

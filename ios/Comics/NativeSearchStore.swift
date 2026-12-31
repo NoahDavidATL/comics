@@ -302,6 +302,35 @@ final class NativeSearchStore: ObservableObject {
         return idx
     }
 
+    private var heroCreatorPagesCache: [String: String]? = nil
+    private var heroCreatorPagesGen = -1
+    private var heroCreatorSelection: [String: [String]] = [:]
+
+    /// Hero links use the same library credits as the native
+    /// creator page, plus the existing curated creator directory.
+    func heroCreatorPageNames(for cr: String) -> [String] {
+        guard !cr.isEmpty else { return [] }
+        if heroCreatorPagesCache == nil || heroCreatorPagesGen != generation {
+            var pages = khHeroCreatorPageIndex(iss: iss ?? [:], validDirs: Set(byDir.keys))
+            func add(_ name: String) {
+                let key = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                if key.count >= 4 && pages[key] == nil { pages[key] = name }
+            }
+            for c in kdCreators { add(c.name) }
+            for n in variantArtists.keys { add(n) }
+            for n in variantArtistData.keys { add(n) }
+            for n in notesCr.keys { add(n) }
+            heroCreatorPagesCache = pages
+            heroCreatorPagesGen = generation
+            heroCreatorSelection = [:]
+        }
+        if let cached = heroCreatorSelection[cr] { return cached }
+        let selected = khHeroLinkedCreatorNames(cr: cr, pages: heroCreatorPagesCache ?? [:])
+        if heroCreatorSelection.count >= 20 { heroCreatorSelection = [:] }
+        heroCreatorSelection[cr] = selected
+        return selected
+    }
+
     private func loadRecentsFromDefaults() {
         recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
     }

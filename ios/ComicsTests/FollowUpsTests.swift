@@ -662,6 +662,24 @@ final class HeroCreditFallbackTests: XCTestCase {
         }
     }
 
+    func testHeroCreatorLinksUseExistingLibraryCredits() {
+        let root = khComicsRoot
+        let iss: [String: KHIssueMeta] = [
+            "Disney/Scrooge McDuck/a.pdf": KHIssueMeta(date: "2023-09-19",
+                w: "Giovan Battista Carpi", a: "Giovan Battista Carpi"),
+            "Unknown/Series/b.pdf": KHIssueMeta(date: "2023-09-19",
+                w: "Missing Creator", a: nil),
+        ]
+        let pages = khHeroCreatorPageIndex(
+            iss: iss, validDirs: [root + "Disney/Scrooge McDuck"])
+        let credit = "Written by giovan battista carpi and Missing Creator, drawn by Giovan Battista Carpi."
+        let names = khHeroLinkedCreatorNames(cr: credit, pages: pages)
+        let segments = khHeroCreditSegments(cr: credit, names: names, release: nil)
+        XCTAssertEqual(segments.compactMap { $0.name },
+                       ["Giovan Battista Carpi", "Giovan Battista Carpi"])
+        XCTAssertNil(pages["missing creator"])
+    }
+
     func testOneShotReleaseUsesMonthAndYear() {
         let iss = ["S/a.pdf": KHIssueMeta(date: "2023-09-19")]
         let r = khHeroShowcaseRelease(
