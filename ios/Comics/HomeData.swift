@@ -814,8 +814,11 @@ private func khDecodeCXSets() -> [(artist: String, sets: [KHCXSet])] {
 final class KHRegexes {
     static let shared = KHRegexes()
     private var cache: [String: NSRegularExpression] = [:]
+    private let cacheLock = NSLock()
 
     func re(_ pattern: String, caseInsensitive: Bool = true) -> NSRegularExpression? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
         let key = (caseInsensitive ? "i:" : "s:") + pattern
         if let hit = cache[key] { return hit }
         let r = try? NSRegularExpression(pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : [])
