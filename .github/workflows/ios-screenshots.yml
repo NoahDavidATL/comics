@@ -20,7 +20,7 @@ permissions:
 jobs:
   screenshots:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
     steps:
@@ -45,13 +45,13 @@ jobs:
           test -s "$ICON"
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Generate the Xcode project
         working-directory: ios
         run: xcodegen generate
 
-      - name: Pick a simulator
+      - name: Pick and boot a simulator
         id: sim
         run: |
           # Prefer an iPhone Duo if this Xcode ships one, otherwise the
@@ -65,29 +65,96 @@ jobs:
           echo "$LIST" | grep "$UDID" || true
           test -n "$UDID"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
-          timeout 120 xcrun simctl bootstatus "$UDID" -b || true
-          echo "----- displays (Duo outer/inner) -----"
-          xcrun simctl io "$UDID" enumerate || true
+          # Boot in the background while the app builds.
+          xcrun simctl boot "$UDID" >/tmp/sim-boot.log 2>&1 &
+
+      - name: Build for UI screenshot tests
+        working-directory: ios
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcodebuild build-for-testing -quiet \
+            -project Comics.xcodeproj \
+            -scheme ComicsScreenshots \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$RUNNER_TEMP/comics-derived" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Wait for simulator and pre-install the app
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b &
+          BOOT=$!
+          for i in $(seq 1 180); do
+            if ! kill -0 "$BOOT" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if kill -0 "$BOOT" 2>/dev/null; then
+            echo "::error::Simulator did not finish booting within 6 minutes"
+            kill "$BOOT" || true
+            exit 1
+          fi
+          wait "$BOOT"
+          APP=$(find "$RUNNER_TEMP/comics-derived/Build/Products" -maxdepth 2 -name Comics.app -type d | head -1)
+          test -n "$APP"
+          xcrun simctl install "$UDID" "$APP"
+          # Warm up the app once so the UI test starts with cached content.
+          for attempt in 1 2; do
+            if xcrun simctl launch "$UDID" "$COMICS_BUNDLE_ID"; then
+              sleep 8
+              break
+            fi
+            sleep 3
+          done
+          xcrun simctl terminate "$UDID" "$COMICS_BUNDLE_ID" 2>/dev/null || true
 
       - name: Run UI screenshot tests (ComicsUITests)
         working-directory: ios
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
         run: |
           rm -rf screenshots.xcresult ../screenshot-output
           mkdir -p ../screenshot-output
+          run_tests() {
+            TEST_RUNNER_SCREENSHOT_DIR="$GITHUB_WORKSPACE/screenshot-output" \
+            xcodebuild test-without-building \
+              -project Comics.xcodeproj \
+              -scheme ComicsScreenshots \
+              -derivedDataPath "$RUNNER_TEMP/comics-derived" \
+              -destination "platform=iOS Simulator,id=$UDID" \
+              "$@" \
+              -parallel-testing-enabled NO \
+              -resultBundlePath screenshots.xcresult \
+              -collect-test-diagnostics never \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 360 \
+              CODE_SIGNING_ALLOWED=NO
+          }
           set +e
-          TEST_RUNNER_SCREENSHOT_DIR="$GITHUB_WORKSPACE/screenshot-output" \
-          xcodebuild test \
-            -project Comics.xcodeproj \
-            -scheme ComicsScreenshots \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -only-testing:ComicsUITests \
-            -resultBundlePath screenshots.xcresult \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 240 \
-            -retry-tests-on-failure -test-iterations 2 \
-            CODE_SIGNING_ALLOWED=NO
-          echo "uitest_status=$?" >> "$GITHUB_ENV"
+          run_tests -only-testing:ComicsUITests
+          STATUS=$?
+          ONLY=()
+          for f in 01-home 02-explore 03-library-az 04-library-downloads 05-search; do
+            if [ ! -s ../screenshot-output/$f.png ]; then
+              ONLY=(-only-testing:ComicsUITests/ScreenshotTests/testA_MainScreens)
+              break
+            fi
+          done
+          if [ ! -s ../screenshot-output/07-explore-characters.png ] || [ ! -s ../screenshot-output/08-character.png ]; then
+            ONLY+=(-only-testing:ComicsUITests/ScreenshotTests/testB_CharacterScreens)
+          fi
+          if [ ${#ONLY[@]} -gt 0 ]; then
+            echo "Some screenshots are missing; restarting the simulator and retrying once."
+            xcrun simctl shutdown "$UDID" 2>/dev/null || true
+            xcrun simctl boot "$UDID" || true
+            xcrun simctl bootstatus "$UDID" -b || true
+            mv screenshots.xcresult screenshots-first.xcresult 2>/dev/null || true
+            run_tests "${ONLY[@]}"
+            STATUS=$?
+          fi
+          echo "uitest_status=$STATUS" >> "$GITHUB_ENV"
           set -e
 
       - name: Collect screenshots
@@ -149,9 +216,8 @@ jobs:
         with:
           name: ios-screenshots
           path: |
-            collected
-            screenshot-output
-            xcresult-attachments
+            collected/[0-9]*.png
+            collected/xcresult-99-accessibility-tree.txt
           if-no-files-found: warn
 
       - name: Upload result bundle
@@ -160,12 +226,16 @@ jobs:
         with:
           name: ios-screenshots-xcresult
           path: ios/screenshots.xcresult
-          if-no-files-found: warn
+          if-no-files-found: ignore
 
       - name: Fail if the UI tests failed or no screenshots were collected
         if: always()
         run: |
-          ls collected/*.png >/dev/null 2>&1 || { echo "::error::No screenshots collected"; exit 1; }
+          missing=0
+          for f in 01-home 02-explore 03-library-az 04-library-downloads 05-search 07-explore-characters 08-character; do
+            [ -s "collected/$f.png" ] || { echo "::error::Missing screenshot $f.png"; missing=1; }
+          done
+          [ "$missing" = "0" ] || exit 1
           if [ "${uitest_status:-1}" != "0" ]; then echo "::error::UI screenshot tests exited ${uitest_status}"; exit 1; fi
 
   unit-tests:
@@ -184,7 +254,7 @@ jobs:
           fi
           test -s "$ICON"
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
       - name: Generate the Xcode project
         working-directory: ios
         run: xcodegen generate

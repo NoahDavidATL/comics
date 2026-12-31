@@ -25,27 +25,22 @@ final class ScreenshotTests: XCTestCase {
         continueAfterFailure = true
         app = XCUIApplication()
         app.launch()
-        // The first launch on a fresh simulator occasionally times out
-        // ("Timed out while launching application via Xcode"); try once more.
-        if app.state != .runningForeground {
-            print("SCREENSHOTS_NOTE: app not in foreground after launch (state \(app.state.rawValue)); relaunching")
-            app.launch()
-        }
     }
 
     override func tearDownWithError() throws {
-        let dump = XCTAttachment(string: app.debugDescription)
-        dump.name = "99-accessibility-tree"
-        dump.lifetime = .keepAlways
-        add(dump)
+        if let run = testRun, run.failureCount > 0 {
+            let dump = XCTAttachment(string: app.debugDescription)
+            dump.name = "99-accessibility-tree"
+            dump.lifetime = .keepAlways
+            add(dump)
+        }
         print("SCREENSHOTS_CAPTURED: \(captured.joined(separator: ", "))")
     }
 
     private func launchToHome() {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "App did not reach the foreground")
-        waitForAny([app.staticTexts["Morning Edition"], app.staticTexts["Evening Edition"],
-                    app.staticTexts["Afternoon Edition"], app.staticTexts["Night Edition"],
-                    app.buttons["Start Reading"]], timeout: 60)
+        let edition = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' Edition'")).firstMatch
+        waitForAny([edition], timeout: 60)
     }
 
     /// Home, Explore Events, Library A-Z, Library Downloads, Search.
