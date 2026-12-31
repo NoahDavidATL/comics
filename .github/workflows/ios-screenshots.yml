@@ -136,6 +136,16 @@ jobs:
                           shutil.copy(os.path.join(dp, f), os.path.join("collected", "xcresult-" + f))
           PY
           fi
+          # Artifact upload rejects names containing " : < > | * ?
+          # (XCTest debug-description attachments). Rename those copies.
+          python3 - <<'PY'
+          import os, re
+          d = "collected"
+          for f in os.listdir(d):
+              safe = re.sub(r'[":<>|*?\\r\\n]', "_", f)
+              if safe != f:
+                  os.replace(os.path.join(d, f), os.path.join(d, safe))
+          PY
           echo "----- collected -----"
           ls -la collected
           for f in collected/*.png; do [ -f "$f" ] && sips -g pixelWidth -g pixelHeight "$f" | tr '\n' ' ' && echo; done || true

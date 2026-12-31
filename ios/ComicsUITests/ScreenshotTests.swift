@@ -86,6 +86,34 @@ final class ScreenshotTests: XCTestCase {
         capture("05-search")
     }
 
+    /// Library A-Z letter rail: drag down the rail to a later letter and
+    /// capture where the grid landed, to check tap-and-drag scrubbing.
+    func testC_LibraryLetterScrub() throws {
+        launchToHome()
+        if tapFirst(app.buttons.matching(identifier: "books.vertical.fill"), fallback: app.buttons["Library"], timeout: 20) {
+            waitForAny([app.staticTexts["A–Z"]], timeout: 40)
+            settle(8)
+        }
+        let rail = app.otherElements["library-letter-rail"].firstMatch
+        if rail.waitForExistence(timeout: 10) {
+            // Drag from near the top (#/A) down to about "M".
+            let start = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04))
+            let end = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            start.press(forDuration: 0.1, thenDragTo: end)
+            settle(3)
+        } else {
+            print("SCREENSHOTS_NOTE: letter rail not found")
+        }
+        capture("06-library-scrub-drag")
+
+        // Then tap near the bottom of the rail ("W").
+        if rail.exists {
+            rail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.86)).tap()
+            settle(3)
+        }
+        capture("06-library-scrub-tap")
+    }
+
     /// Explore > Characters grid and the first character's page header.
     func testB_CharacterScreens() throws {
         launchToHome()
