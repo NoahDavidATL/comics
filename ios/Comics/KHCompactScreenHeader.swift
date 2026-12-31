@@ -155,11 +155,10 @@ final class KHCompactHeaderController: UIViewController {
             frame.size.height = targetHeight
             bar.frame = frame
         }
-        let lift = max(0, naturalBottom - (targetY + targetHeight))
-        if let host = nav.topViewController, abs(host.additionalSafeAreaInsets.top + lift) > 0.5 {
-            host.additionalSafeAreaInsets.top = -lift
-            appliedInset = -lift
-        }
+        // Do not pull the content up separately: the content already
+        // follows the navigation bar, and an extra negative inset slid
+        // the chips and pills underneath the title.
+        _ = naturalBottom
     }
 
     /// Only the root screen of the stack gets the compact header.
