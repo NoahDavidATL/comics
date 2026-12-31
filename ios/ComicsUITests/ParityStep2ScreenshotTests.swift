@@ -65,8 +65,15 @@ final class ParityStep2ScreenshotTests: XCTestCase {
         launch()
         settle(6)
         openTab("Library", icon: "books.vertical.fill")
-        settle(10)
+        let count = app.buttons.matching(NSPredicate(format: "label ENDSWITH ' Comics'")).firstMatch
+        _ = count.waitForExistence(timeout: 60)
+        for _ in 0..<30 {
+            if app.cells.count > 2 || app.buttons.count > 12 { break }
+            settle(3)
+        }
+        settle(8)
         ok = longPressUntilMenu(app.buttons, skip: 0)
+        if !ok { ok = longPressUntilMenu(app.cells) }
         XCTAssertTrue(ok, "Library long-press menu did not appear")
         capture("02-library-long-press")
 
@@ -81,8 +88,12 @@ final class ParityStep2ScreenshotTests: XCTestCase {
             field.tap()
             field.typeText("Amazing Spider-Man")
         }
-        settle(6)
-        ok = longPressUntilMenu(app.buttons)
+        settle(8)
+        // Result rows are buttons; the keyboard and the search field's
+        // buttons are not, so start from rows that show a result title.
+        let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Spider-Man'"))
+        ok = longPressUntilMenu(rows)
+        if !ok { ok = longPressUntilMenu(app.cells) }
         XCTAssertTrue(ok, "Search long-press menu did not appear")
         capture("03-search-long-press")
 
