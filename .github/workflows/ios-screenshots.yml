@@ -65,16 +65,10 @@ jobs:
           echo "$LIST" | grep "$UDID" || true
           test -n "$UDID"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-
-      - name: Run unit tests (ComicsTests)
-        working-directory: ios
-        run: |
-          xcodebuild test \
-            -project Comics.xcodeproj \
-            -scheme Comics \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -only-testing:ComicsTests \
-            CODE_SIGNING_ALLOWED=NO
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b || true
+          echo "----- displays (Duo outer/inner) -----"
+          xcrun simctl io "$UDID" enumerate || true
 
       - name: Run UI screenshot tests (ComicsUITests)
         working-directory: ios
@@ -89,6 +83,8 @@ jobs:
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -only-testing:ComicsUITests \
             -resultBundlePath screenshots.xcresult \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 600 \
             CODE_SIGNING_ALLOWED=NO
           echo "uitest_status=$?" >> "$GITHUB_ENV"
           set -e
@@ -170,3 +166,35 @@ jobs:
         run: |
           ls collected/*.png >/dev/null 2>&1 || { echo "::error::No screenshots collected"; exit 1; }
           if [ "${uitest_status:-1}" != "0" ]; then echo "::error::UI screenshot tests exited ${uitest_status}"; exit 1; fi
+
+  unit-tests:
+    # ComicsTests, kept as its own job so the screenshot job stays short.
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore the app icon from its base64 copy
+        run: |
+          ICON=ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          if [ ! -f "$ICON" ]; then
+            base64 --decode < "$ICON.b64" > "$ICON"
+          fi
+          test -s "$ICON"
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Run unit tests (ComicsTests)
+        working-directory: ios
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -i 'iphone' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()')
+          test -n "$UDID"
+          xcodebuild test \
+            -project Comics.xcodeproj \
+            -scheme Comics \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -only-testing:ComicsTests \
+            CODE_SIGNING_ALLOWED=NO

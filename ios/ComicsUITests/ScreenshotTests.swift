@@ -52,6 +52,21 @@ final class ScreenshotTests: XCTestCase {
         }
         capture("02-explore")
 
+        // 07 Character page header (Explore > Characters > first tile)
+        let characters = app.buttons["Characters"].firstMatch
+        if characters.waitForExistence(timeout: 10) {
+            characters.tap()
+            settle(8)
+            capture("07-explore-characters")
+            // Tiles are NavigationLinks in a grid under the chips and search
+            // field; tap the first tile by position.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.42)).tap()
+            settle(8)
+            capture("08-character")
+        } else {
+            print("SCREENSHOTS_NOTE: Characters chip not found")
+        }
+
         // 03 Library A–Z
         if tapFirst(app.buttons.matching(identifier: "books.vertical.fill"), fallback: app.buttons["Library"], timeout: 20) {
             waitForAny([app.staticTexts["A–Z"]], timeout: 40)
