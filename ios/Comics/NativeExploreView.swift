@@ -1503,7 +1503,21 @@ struct NativeCharView: View {
     private var cpaths: [String] { model?.cpaths ?? [] }
     private var isX: Bool { store.curatedDef(for: name) != nil }
     private var coResult: (chs: [KHCoChapter], items: [KHCoRow]) {
-        sideStories ? (model?.coSide ?? ([], [])) : (model?.coBase ?? ([], []))
+        let result: (chs: [KHCoChapter], items: [KHCoRow]) = sideStories ? (model?.coSide ?? ([], [])) : (model?.coBase ?? ([], []))
+        #if targetEnvironment(simulator) && DEBUG
+        // Visual fixture only; never writes reading progress.
+        if ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotProgress") {
+            var chs = result.chs
+            for i in chs.indices {
+                chs[i].done = i == 0
+                if i == 0 { chs[i].read = chs[i].items.count }
+                else if i == 1 { chs[i].read = chs[i].items.count > 1 ? chs[i].items.count / 2 : 0 }
+                else { chs[i].read = 0 }
+            }
+            return (chs, result.items)
+        }
+        #endif
+        return result
     }
     private func resolveCo(incSide: Bool, lites: [KHSeriesLite],
                            engine eng: KHSearchEngine) -> (chs: [KHCoChapter], items: [KHCoRow]) {
@@ -1534,7 +1548,23 @@ struct NativeCharView: View {
             isDone: { store.readsDone.contains($0) })
     }
     private var cev: [KHEvent] { model?.cev ?? [] }
-    private var charTlData: [KHCharTlItem] { model?.tlData ?? [] }
+    private var charTlData: [KHCharTlItem] {
+        var data = model?.tlData ?? []
+        #if targetEnvironment(simulator) && DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotProgress") {
+            for i in data.indices {
+                let position = tlOrder == "new" ? data.count - 1 - i : i
+                data[i].done = position == 0
+                if position == 0 { data[i].read = max(1, data[i].total); data[i].total = max(1, data[i].total) }
+                else if position == 1 {
+                    data[i].total = max(2, data[i].total)
+                    data[i].read = data[i].total / 2
+                } else { data[i].read = 0 }
+            }
+        }
+        #endif
+        return data
+    }
 
     /// Item M: compute the page model ONCE per data
     /// generation. Mirrors the old computed properties
@@ -1751,6 +1781,21 @@ struct NativeCharView: View {
             .onChange(of: scrollTarget) { _, t in
                 scrollToTarget(proxy, t)
             }
+            #if targetEnvironment(simulator) && DEBUG
+            .task {
+                let args = ProcessInfo.processInfo.arguments
+                guard args.contains("-ComicsScreenshotProgress") else { return }
+                for _ in 0..<40 {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { return }
+                    guard model != nil else { continue }
+                    let order = args.contains("-ComicsScreenshotProgressOrder")
+                    mode = order ? "order" : "events"
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    proxy.scrollTo("kh-progress-screenshot-anchor", anchor: .top)
+                }
+            }
+            #endif
         }
         .background(khBG)
         .navigationTitle(name)
@@ -2265,10 +2310,15 @@ struct NativeCharView: View {
             Text("Reading Order").font(.title3.bold()).foregroundStyle(.white)
             HStack(spacing: 8) {
                 Text("\(rd) of \(paths.count) read")
-                    .font(.caption.bold()).foregroundStyle(.white)
+                    .font(.caption.bold()).foregroundStyle(rd > 0 && rd < paths.count ? KHTimelineColors.goldText : Color.white)
                     .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Color.white.opacity(0.12), in: Capsule())
-                ProgressView(value: paths.isEmpty ? 0 : Double(rd) / Double(paths.count))
+                    .background(rd > 0 && rd < paths.count ? KHTimelineColors.gold.opacity(0.15) : Color.white.opacity(0.12), in: Capsule())
+                if rd > 0 && rd < paths.count {
+                    ProgressView(value: Double(rd) / Double(paths.count))
+                        .tint(KHTimelineColors.gold)
+                } else {
+                    ProgressView(value: paths.isEmpty ? 0 : Double(rd) / Double(paths.count))
+                }
             }
             if gi >= 0, let b = store.orders[gi].b, !b.isEmpty {
                 Text(b).font(.subheadline).foregroundStyle(.white.opacity(0.8))
@@ -2335,6 +2385,7 @@ struct NativeCharView: View {
                 }
             }
             Text("Reading Order").font(.title3.bold()).foregroundStyle(.white)
+                .id("kh-progress-screenshot-anchor")
             Toggle("Include Side Stories", isOn: $sideStories)
                 .foregroundStyle(.white)
             ForEach(Array(res.chs.enumerated()), id: \.element.id) { ci, ch in
@@ -2364,13 +2415,16 @@ struct NativeCharView: View {
             } label: {
                 HStack(spacing: 10) {
                     ZStack {
-                        Circle().fill(ch.done ? Color.green : (ch.read > 0 ? Color.orange : Color.white.opacity(0.25)))
-                            .frame(width: 30, height: 30)
-                        if ch.done {
-                            Text("\u{2713}").font(.caption.bold()).foregroundStyle(.white)
-                        } else {
-                            Text("\(index + 1)").font(.caption.bold()).foregroundStyle(.white)
+                        if ch.read > 0 && !ch.done {
+                            Circle().fill(KHTimelineColors.gold.opacity(0.22))
+                                .frame(width: 44, height: 44)
+                            Circle().fill(KHTimelineColors.dark)
+                                .frame(width: 38, height: 38)
                         }
+                        Circle().fill(ch.done ? KHTimelineColors.green : (ch.read > 0 ? KHTimelineColors.gold : Color.white.opacity(0.25)))
+                            .frame(width: 30, height: 30)
+                        Text("\(index + 1)").font(.caption.bold())
+                            .foregroundStyle(KHTimelineColors.numberColor(done: ch.done, read: ch.read))
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         if !ch.k.isEmpty || !ch.y.isEmpty {
@@ -2391,7 +2445,11 @@ struct NativeCharView: View {
                 Text(ch.b).font(.subheadline).foregroundStyle(.white.opacity(0.8))
             }
             Text(khXoProg(ch.read, ch.items.count).text)
-                .font(.caption).foregroundStyle(.white.opacity(0.65))
+                .font(.caption).foregroundStyle(ch.read > 0 && !ch.done ? KHTimelineColors.goldText : Color.white.opacity(0.65))
+            if ch.read > 0 && !ch.done {
+                ProgressView(value: Double(ch.read) / Double(max(1, ch.items.count)))
+                    .tint(KHTimelineColors.gold)
+            }
             if open {
                 ForEach(Array(arcGroups.enumerated()), id: \.offset) { _, g in
                     if !g.arc.isEmpty && g.rows.contains(where: { visiblePaths.contains($0.path) }) {
@@ -2513,6 +2571,7 @@ struct NativeCharView: View {
                         .padding(.leading, 44)
                         .padding(.bottom, last ? 0 : 18)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .id(index == 0 ? "kh-progress-screenshot-anchor" : "event-card-" + t.id)
                         .background(alignment: .topLeading) {
                             GeometryReader { geo in
                                 // Web .tch::before: 2pt line from the
@@ -2543,11 +2602,11 @@ struct NativeCharView: View {
         let progress = t.read > 0 && !t.done
         return ZStack {
             if progress {
-                Circle().fill(green.opacity(0.22)).frame(width: 46, height: 46)
+                Circle().fill(KHTimelineColors.gold.opacity(0.22)).frame(width: 46, height: 46)
                 Circle().fill(dark).frame(width: 40, height: 40)
             }
             Circle()
-                .fill(t.done || progress ? green : dark)
+                .fill(t.done ? green : (progress ? KHTimelineColors.gold : dark))
                 .frame(width: 32, height: 32)
             if !t.done && !progress {
                 Circle()
@@ -2556,9 +2615,10 @@ struct NativeCharView: View {
             }
             Text(String(number))
                 .font(.system(size: 16, weight: .heavy))
-                .foregroundStyle(t.done || progress
+                .foregroundStyle(t.done
                                  ? Color(red: 6/255, green: 43/255, blue: 18/255)
-                                 : Color(red: 245/255, green: 245/255, blue: 247/255))
+                                 : (progress ? KHTimelineColors.goldNumber
+                                    : Color(red: 245/255, green: 245/255, blue: 247/255)))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .frame(width: 28)
@@ -2600,9 +2660,10 @@ struct NativeCharView: View {
                                 Text(khReadPctLabel(t.read, t.total))
                             }
                         }
-                        .font(.caption2).foregroundStyle(.white.opacity(0.6))
+                        .font(.caption2).foregroundStyle(t.read > 0 && !t.done ? KHTimelineColors.goldText : Color.white.opacity(0.6))
                         if t.read > 0 && !t.done {
                             ProgressView(value: Double(t.read) / Double(max(1, t.total)))
+                                .tint(KHTimelineColors.gold)
                         }
                     }
                     Spacer()
@@ -2774,6 +2835,20 @@ func khCfIssueSuffix(_ name: String) -> String {
     return " #" + name[r].dropFirst().trimmingCharacters(in: .whitespaces)
 }
 
+private enum KHTimelineColors {
+    static let gold = Color(red: 201/255, green: 162/255, blue: 39/255)
+    static let goldText = Color(red: 212/255, green: 175/255, blue: 55/255)
+    static let goldNumber = Color(red: 43/255, green: 33/255, blue: 5/255)
+    static let green = Color(red: 52/255, green: 199/255, blue: 89/255)
+    static let greenNumber = Color(red: 6/255, green: 43/255, blue: 18/255)
+    static let dark = Color(red: 22/255, green: 22/255, blue: 24/255)
+
+    static func numberColor(done: Bool, read: Int) -> Color {
+        if done { return greenNumber }
+        return read > 0 ? goldNumber : .white
+    }
+}
+
 /// One segment of the merged character reading-order timeline
 /// (the order page's segment card, shared shape).
 struct KHCharOrderSegmentView: View {
@@ -2792,11 +2867,16 @@ struct KHCharOrderSegmentView: View {
             } label: {
                 HStack(spacing: 10) {
                     ZStack {
-                        Circle().fill(seg.done ? Color.green : (seg.read > 0 ? Color.orange : Color.white.opacity(0.25)))
+                        Circle().fill(seg.done ? KHTimelineColors.green : (seg.read > 0 ? KHTimelineColors.gold : Color.white.opacity(0.25)))
                             .frame(width: 14, height: 14)
-                        if seg.done {
-                            Image(systemName: "checkmark").font(.system(size: 8).bold()).foregroundStyle(.white)
-                        }
+                            .background {
+                                if seg.read > 0 && !seg.done {
+                                    ZStack {
+                                        Circle().fill(KHTimelineColors.gold.opacity(0.22)).frame(width: 28, height: 28)
+                                        Circle().fill(KHTimelineColors.dark).frame(width: 22, height: 22)
+                                    }
+                                }
+                            }
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text((seg.type == "event" ? "Event" : "Ongoing Run")
@@ -2805,7 +2885,7 @@ struct KHCharOrderSegmentView: View {
                         Text(seg.title).font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white).lineLimit(2)
                         Text(khXoProg(seg.read, seg.total).text)
-                            .font(.caption2).foregroundStyle(.white.opacity(0.6))
+                            .font(.caption2).foregroundStyle(seg.read > 0 && !seg.done ? KHTimelineColors.goldText : Color.white.opacity(0.6))
                     }
                     Spacer()
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
@@ -3736,11 +3816,11 @@ struct NativeOrderView: View {
                              ? khReadPctLabel(readCount, ownFull.count)
                              : khIssueCountLabel(ownFull.count))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(readCount > 0 && readCount < ownFull.count ? KHTimelineColors.goldText : Color.white.opacity(0.85))
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Rectangle().fill(Color.white.opacity(0.2))
-                                Rectangle().fill(Color.white)
+                                Rectangle().fill(readCount > 0 && readCount < ownFull.count ? KHTimelineColors.gold : Color.white)
                                     .frame(width: ownFull.isEmpty ? 0
                                            : geo.size.width * CGFloat(readCount)
                                              / CGFloat(ownFull.count))
@@ -3844,8 +3924,17 @@ struct NativeOrderView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         if seg.done {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            Text(String(i + 1))
+                                .font(.system(size: 10, weight: .heavy))
+                                .foregroundStyle(KHTimelineColors.greenNumber)
+                                .frame(width: 18, height: 18)
+                                .background(KHTimelineColors.green, in: Circle())
+                        } else if seg.read > 0 {
+                            Text(String(i + 1))
+                                .font(.system(size: 10, weight: .heavy))
+                                .foregroundStyle(KHTimelineColors.goldNumber)
+                                .frame(width: 18, height: 18)
+                                .background(KHTimelineColors.gold, in: Circle())
                         }
                         Text((seg.type == "event" ? "Event" : "Ongoing Run")
                              + (seg.years.isEmpty ? "" : " · " + seg.years))
@@ -3870,11 +3959,11 @@ struct NativeOrderView: View {
                     HStack(spacing: 8) {
                         Text(prog.text)
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(seg.read > 0 && !seg.done ? KHTimelineColors.goldText : Color.white.opacity(0.7))
                         if prog.pct > 0 {
                             Text("\(prog.pct)%")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.7))
+                                .foregroundStyle(seg.read > 0 && !seg.done ? KHTimelineColors.goldText : Color.white.opacity(0.7))
                         }
                     }
                 }
@@ -4365,11 +4454,11 @@ struct NativeEventView: View {
                         Text(khEvProgressText(read: readCount, owned: ownPaths.count,
                                               kept: keepIdx.count))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(readCount > 0 && readCount < ownPaths.count ? KHTimelineColors.goldText : Color.white.opacity(0.85))
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Rectangle().fill(Color.white.opacity(0.2))
-                                Rectangle().fill(Color.white)
+                                Rectangle().fill(readCount > 0 && readCount < ownPaths.count ? KHTimelineColors.gold : Color.white)
                                     .frame(width: ownPaths.isEmpty ? 0
                                            : geo.size.width * CGFloat(readCount) / CGFloat(ownPaths.count))
                             }
