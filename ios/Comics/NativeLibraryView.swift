@@ -161,6 +161,7 @@ struct NativeLibraryView: View {
                 .frame(maxWidth: .infinity, minHeight: 36)
                 .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal, 12)
+                .padding(.top, 10)
                 .padding(.bottom, 8)
             }
 
@@ -197,6 +198,7 @@ struct NativeLibraryView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
+        .khCompactScreenHeader()
         // Comic count at the top right, vertically centered with
         // the "Library" title (Noah, Dec 30 2026). Light grey,
         // dashed underline, tap offers "Go to Classic Library"
@@ -1678,11 +1680,12 @@ private struct LibraryDownloadsView: View {
                     } label: {
                         Text("Set Up Smart Downloads")
                             .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            .foregroundStyle(.white)
+                            .padding(12)
+                            .background(Color.white.opacity(0.16), in: Capsule())
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
+                    .buttonStyle(.plain)
                 }
             } else {
                 List {
