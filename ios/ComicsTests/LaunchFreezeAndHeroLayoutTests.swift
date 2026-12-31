@@ -39,21 +39,26 @@ final class LaunchFreezeAndHeroLayoutTests: XCTestCase {
     func testHeroShowcasePathsUsesPreindexedBooksWithoutFullScan() {
         let pitch = KHPitch(
             id: "test-series",
-            dir: "/Documents/Fun & Games/Comics/Marvel/Spider-Man",
-            name: "Spider-Man",
             pub: "Marvel",
-            years: "2024",
-            cr: "",
+            ev: false,
+            name: "Spider-Man",
+            kicker: "",
             head: "",
             hook: "",
-            kicker: "",
+            cr: "",
             cta: "Start Reading",
             path: "",
-            ev: false,
+            dir: "/Documents/Fun & Games/Comics/Marvel/Spider-Man",
+            n: 2,
+            years: "2024",
+            k: "",
+            tag: nil,
             evid: nil,
             evparts: [],
-            n: 2,
-            oneShot: false
+            oneShot: false,
+            sheetOnly: false,
+            new: nil,
+            src: nil
         )
         let preindexed = [
             "Marvel/Spider-Man/Spider-Man #1.pdf",
