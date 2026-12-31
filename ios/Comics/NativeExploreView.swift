@@ -437,6 +437,9 @@ private struct KHExploreTile: View {
     /// The web's evBadges chips (ev.b) under the detail line
     /// (Item H #8); empty for non-event tiles.
     var badges: [String] = []
+    /// Events grid: reserve two title lines (and one badge row) so every
+    /// card in a row is the same height (Noah, Dec 30 2026).
+    var equalizeHeight: Bool = false
     @ObservedObject private var store = NativeSearchStore.shared
 
     var body: some View {
@@ -460,14 +463,14 @@ private struct KHExploreTile: View {
             Text(title)
                 .font(.headline)
                 .foregroundStyle(.white)
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: equalizeHeight)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(detail)
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.6))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if !badges.isEmpty {
+            if !badges.isEmpty || equalizeHeight {
                 // .evb: a wrapping row of small bordered chips.
                 KHFlowLayout(spacing: 4) {
                     ForEach(badges, id: \.self) { b in
@@ -479,6 +482,14 @@ private struct KHExploreTile: View {
                             .overlay {
                                 Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
                             }
+                    }
+                    if badges.isEmpty && equalizeHeight {
+                        // Invisible chip keeps the badge row's height.
+                        Text(" ")
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .hidden()
                     }
                 }
             }
@@ -688,7 +699,8 @@ private struct ExploreEventsView: View {
                                                 store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
                                             },
                                             dimmed: (progress[ev.id]?.owned ?? 0) == 0 && !progress.isEmpty,
-                                            badges: ev.b)
+                                            badges: ev.b,
+                                            equalizeHeight: true)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -716,7 +728,8 @@ private struct ExploreEventsView: View {
                                         fanURLs: topic.fans.map { f in
                                             store.cardCoverURL(k: f.k, v: f.v) ?? ""
                                         },
-                                        dimmed: false)
+                                        dimmed: false,
+                                        equalizeHeight: true)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -926,7 +939,8 @@ private struct ExploreEventsView: View {
                     store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
                 },
                 dimmed: (progress[ev.id]?.owned ?? 0) == 0 && !progress.isEmpty,
-                badges: ev.b)
+                badges: ev.b,
+                                            equalizeHeight: true)
         }
         .buttonStyle(.plain)
     }
@@ -944,7 +958,8 @@ private struct ExploreEventsView: View {
                 fanURLs: topic.fans.map { f in
                     store.cardCoverURL(k: f.k, v: f.v) ?? ""
                 },
-                dimmed: false)
+                dimmed: false,
+                                        equalizeHeight: true)
         }
         .buttonStyle(.plain)
     }

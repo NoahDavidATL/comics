@@ -55,6 +55,8 @@ final class KHCompactHeaderController: UIViewController {
     private var observation: NSKeyValueObservation?
     private var applying = false
     private var appliedInset: CGFloat = 0
+    /// Top safe area before any adjustment, captured once.
+    private var naturalTop: CGFloat?
     private var styledBar: UINavigationBar?
     private var savedStandard: UINavigationBarAppearance?
     private var savedScrollEdge: UINavigationBarAppearance?
@@ -101,8 +103,13 @@ final class KHCompactHeaderController: UIViewController {
 
     /// Closed Duo: the system rail reserves space on the right edge only.
     private func isClosedDuo(_ window: UIWindow) -> Bool {
+        let portrait = window.bounds.height > window.bounds.width
+        let simulatorName = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? ""
+        if simulatorName.localizedCaseInsensitiveContains("duo") {
+            return portrait
+        }
         let insets = window.safeAreaInsets
-        return insets.right >= 24 && insets.left < 20 && window.bounds.height > window.bounds.width
+        return portrait && insets.right >= 24 && insets.left < 20
     }
 
     func apply() {
@@ -125,9 +132,10 @@ final class KHCompactHeaderController: UIViewController {
         applying = true
         defer { applying = false }
 
-        // Natural top safe area, without the adjustment we applied.
-        let naturalTop = window.safeAreaInsets.top - appliedInset
-        let lift = max(0, naturalTop - Self.topGap)
+        if naturalTop == nil {
+            naturalTop = window.safeAreaInsets.top
+        }
+        let lift = max(0, (naturalTop ?? 0) - Self.topGap)
         if abs(nav.additionalSafeAreaInsets.top + lift) > 0.5 {
             nav.additionalSafeAreaInsets.top = -lift
             appliedInset = -lift
@@ -162,7 +170,7 @@ final class KHCompactHeaderController: UIViewController {
         savedTitleAttributes = bar.titleTextAttributes
 
         func styled(_ base: UINavigationBarAppearance?) -> UINavigationBarAppearance {
-            let appearance = (base ?? bar.standardAppearance).copy()
+            let appearance = ((base ?? bar.standardAppearance).copy() as! UINavigationBarAppearance)
             var attrs = appearance.titleTextAttributes
             attrs[.font] = KHScreenTitle.font
             attrs[.foregroundColor] = UIColor.white
