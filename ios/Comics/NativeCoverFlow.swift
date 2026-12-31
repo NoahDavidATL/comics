@@ -497,6 +497,7 @@ struct KHCoverFlowView: View {
                             large: khIsVariantImage(item.imageURL ?? "")
                                 ? khVariantOriginalURL(item.imageURL ?? "")
                                 : (item.path.isEmpty ? nil : khGalleryHiresURL(path: item.path, size: "hi")),
+                            path: item.path,
                             loadLarge: abs(i - index) <= 1)
                             .aspectRatio(2.0 / 3.0, contentMode: .fit)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
