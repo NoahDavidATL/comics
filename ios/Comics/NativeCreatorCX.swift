@@ -183,7 +183,10 @@ func khGalleryHiresURL(path: String, size: String) -> String? {
     guard !path.isEmpty else { return nil }
     let k = khShortHash(path)
     var u = khSiteOrigin + "/api/cover?k=" + k + "&s=" + size
-    if let enc = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+    // .urlQueryAllowed leaves "&" raw, and every library path contains "Fun & Games".
+    var comps = URLComponents()
+    comps.queryItems = [URLQueryItem(name: "path", value: path)]
+    if let enc = comps.percentEncodedQuery?.dropFirst(5) {
         u += "&path=" + enc
     }
     return u
