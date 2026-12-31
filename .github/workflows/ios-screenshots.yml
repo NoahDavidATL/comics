@@ -1,0 +1,267 @@
+name: iOS Screenshots
+
+# Simulator screenshots of the native iOS app, so changes can be
+# checked visually without a TestFlight build. Separate from the
+# TestFlight workflow: no signing, no secrets, its own concurrency
+# group, and it runs only the ComicsUITests target.
+
+on:
+  push:
+    branches: ['cb/character-page']
+  workflow_dispatch:
+
+concurrency:
+  group: ios-screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and simulator device types
+        run: |
+          xcodebuild -version
+          xcrun simctl list devicetypes
+          echo "----- runtimes -----"
+          xcrun simctl list runtimes
+          echo "----- available devices -----"
+          xcrun simctl list devices available
+
+      - name: Restore the app icon from its base64 copy
+        run: |
+          ICON=ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          if [ ! -f "$ICON" ]; then
+            base64 --decode < "$ICON.b64" > "$ICON"
+          fi
+          test -s "$ICON"
+
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Pick and boot a simulator
+        id: sim
+        run: |
+          # Prefer an iPhone Duo if this Xcode ships one, otherwise the
+          # first available iPhone.
+          LIST=$(xcrun simctl list devices available)
+          UDID=$(echo "$LIST" | grep -i 'duo' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()' || true)
+          if [ -z "$UDID" ]; then
+            UDID=$(echo "$LIST" | grep -i 'iphone' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()')
+          fi
+          echo "Simulator: $UDID"
+          echo "$LIST" | grep "$UDID" || true
+          test -n "$UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          # Boot in the background while the app builds.
+          xcrun simctl boot "$UDID" >/tmp/sim-boot.log 2>&1 &
+
+      - name: Build for UI screenshot tests
+        working-directory: ios
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcodebuild build-for-testing -quiet \
+            -project Comics.xcodeproj \
+            -scheme ComicsScreenshots \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$RUNNER_TEMP/comics-derived" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Wait for simulator and pre-install the app
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b &
+          BOOT=$!
+          for i in $(seq 1 180); do
+            if ! kill -0 "$BOOT" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if kill -0 "$BOOT" 2>/dev/null; then
+            echo "::error::Simulator did not finish booting within 6 minutes"
+            kill "$BOOT" || true
+            exit 1
+          fi
+          wait "$BOOT"
+          APP=$(find "$RUNNER_TEMP/comics-derived/Build/Products" -maxdepth 2 -name Comics.app -type d | head -1)
+          test -n "$APP"
+          # Mark the slide-to-type keyboard tutorial as already shown.
+          xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES || true
+          xcrun simctl install "$UDID" "$APP"
+          # Warm up the app once so the UI test starts with cached content.
+          for attempt in 1 2; do
+            if xcrun simctl launch "$UDID" "$COMICS_BUNDLE_ID"; then
+              sleep 8
+              break
+            fi
+            sleep 3
+          done
+          xcrun simctl terminate "$UDID" "$COMICS_BUNDLE_ID" 2>/dev/null || true
+
+      - name: Run UI screenshot tests (ComicsUITests)
+        working-directory: ios
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          rm -rf screenshots.xcresult ../screenshot-output
+          mkdir -p ../screenshot-output
+          run_tests() {
+            TEST_RUNNER_SCREENSHOT_DIR="$GITHUB_WORKSPACE/screenshot-output" \
+            xcodebuild test-without-building \
+              -project Comics.xcodeproj \
+              -scheme ComicsScreenshots \
+              -derivedDataPath "$RUNNER_TEMP/comics-derived" \
+              -destination "platform=iOS Simulator,id=$UDID" \
+              "$@" \
+              -parallel-testing-enabled NO \
+              -resultBundlePath screenshots.xcresult \
+              -collect-test-diagnostics never \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 360 \
+              CODE_SIGNING_ALLOWED=NO
+          }
+          set +e
+          run_tests -only-testing:ComicsUITests
+          STATUS=$?
+          MISSING=0
+          for f in 08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll; do
+            [ -s ../screenshot-output/$f.png ] || MISSING=1
+          done
+          if [ "$MISSING" = "1" ]; then
+            echo "Some screenshots are missing; restarting the simulator and retrying once."
+            xcrun simctl shutdown "$UDID" 2>/dev/null || true
+            xcrun simctl boot "$UDID" || true
+            xcrun simctl bootstatus "$UDID" -b || true
+            mv screenshots.xcresult screenshots-first.xcresult 2>/dev/null || true
+            run_tests -only-testing:ComicsUITests
+            STATUS=$?
+          fi
+          echo "uitest_status=$STATUS" >> "$GITHUB_ENV"
+          set -e
+
+      - name: Collect screenshots
+        if: always()
+        run: |
+          mkdir -p collected
+          # 1. Direct PNG writes from the test.
+          find screenshot-output -name '*.png' -exec cp {} collected/ \; 2>/dev/null || true
+          # 2. PNGs written into the simulator's test-runner container.
+          find ~/Library/Developer/CoreSimulator/Devices -type d -name 'cb-screenshots' -print 2>/dev/null | while read -r d; do
+            find "$d" -name '*.png' -exec cp -n {} collected/ \; || true
+          done
+          # 3. Attachments exported from the result bundle.
+          if [ -d ios/screenshots.xcresult ]; then
+            mkdir -p xcresult-attachments
+            xcrun xcresulttool export attachments --path ios/screenshots.xcresult --output-path xcresult-attachments \
+              || xcrun xcresulttool export attachments --legacy --path ios/screenshots.xcresult --output-path xcresult-attachments \
+              || echo "xcresulttool attachment export failed"
+            ls -la xcresult-attachments || true
+            python3 - <<'PY'
+          import json, os, re, shutil
+          root = "xcresult-attachments"
+          manifest = os.path.join(root, "manifest.json")
+          if os.path.exists(manifest):
+              data = json.load(open(manifest))
+              tests = data if isinstance(data, list) else data.get("tests", [])
+              for t in tests:
+                  for a in t.get("attachments", []):
+                      src = a.get("exportedFileName") or a.get("filename")
+                      name = a.get("suggestedHumanReadableName") or a.get("name") or src
+                      if not src or not os.path.exists(os.path.join(root, src)):
+                          continue
+                      if not src.lower().endswith(".png") and not str(name).lower().endswith(".png"):
+                          # keep text dumps under their own name
+                          pass
+                      base = re.sub(r"_\d+_[0-9A-Fa-f-]{36}(?=\.|$)", "", str(name))
+                      if not os.path.splitext(base)[1]:
+                          base += os.path.splitext(src)[1]
+                      dst = os.path.join("collected", "xcresult-" + base)
+                      if not os.path.exists(os.path.join("collected", base)):
+                          shutil.copy(os.path.join(root, src), dst)
+                      else:
+                          shutil.copy(os.path.join(root, src), dst)
+          else:
+              # No manifest: copy any PNGs found.
+              for dp, _, fs in os.walk(root):
+                  for f in fs:
+                      if f.lower().endswith(".png"):
+                          shutil.copy(os.path.join(dp, f), os.path.join("collected", "xcresult-" + f))
+          PY
+          fi
+          echo "----- collected -----"
+          ls -la collected
+          for f in collected/*.png; do [ -f "$f" ] && sips -g pixelWidth -g pixelHeight "$f" | tr '\n' ' ' && echo; done || true
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots
+          path: |
+            collected/[0-9]*.png
+            collected/xcresult-99-accessibility-tree.txt
+          if-no-files-found: warn
+
+      - name: Upload result bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-screenshots-xcresult
+          path: ios/screenshots.xcresult
+          if-no-files-found: ignore
+
+      - name: Fail if the UI tests failed or no screenshots were collected
+        if: always()
+        run: |
+          missing=0
+          for f in 08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll; do
+            [ -s "collected/$f.png" ] || { echo "::error::Missing screenshot $f.png"; missing=1; }
+          done
+          [ "$missing" = "0" ] || exit 1
+          if [ "${uitest_status:-1}" != "0" ]; then echo "::error::UI screenshot tests exited ${uitest_status}"; exit 1; fi
+
+  unit-tests:
+    # ComicsTests, kept as its own job so the screenshot job stays short.
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore the app icon from its base64 copy
+        run: |
+          ICON=ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          if [ ! -f "$ICON" ]; then
+            base64 --decode < "$ICON.b64" > "$ICON"
+          fi
+          test -s "$ICON"
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Run unit tests (ComicsTests)
+        working-directory: ios
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -i 'iphone' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()')
+          test -n "$UDID"
+          xcodebuild test \
+            -project Comics.xcodeproj \
+            -scheme Comics \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -only-testing:ComicsTests \
+            CODE_SIGNING_ALLOWED=NO

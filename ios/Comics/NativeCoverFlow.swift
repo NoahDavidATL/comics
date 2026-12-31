@@ -106,6 +106,350 @@ struct KHInlineCoverFan: View {
     }
 }
 
+
+// MARK: - Character page Cover Flow (web cfMount, compact)
+//
+// The web character page puts a compact Cover Flow between the
+// First Appearance and Latest Appearance tiles: one flat cover
+// in the center, the neighbors turned away in perspective with
+// a short reflection underneath, then ‹ dots › and a readout of
+// the centered event (title, years · issue count). Sizing
+// follows the web's compact measure(): on a phone the center
+// cover and both side tiles share one cover width.
+
+struct KHCompactCoverFlowGeom: Equatable {
+    var cw: CGFloat
+    var ch: CGFloat
+    var pc: CGFloat
+    var x1: CGFloat
+    var x2: CGFloat
+    var x3: CGFloat
+    var reflH: CGFloat
+    var stageH: CGFloat
+    var pxPerCover: CGFloat
+    var fadeStart: CGFloat
+    var fadeEnd: CGFloat
+    var three: Bool
+}
+
+func khCompactCoverFlowGeom(rowW: CGFloat, hasLeft: Bool, hasRight: Bool) -> KHCompactCoverFlowGeom {
+    let three = rowW < 500
+    let gap: CGFloat = three ? 10 : 7
+    let edge: CGFloat = 2
+    let a1 = 50.0, a2 = 56.0
+    let s1 = 0.87, s2 = 0.8
+    let pcf = 2.6
+    let stageGuess = rowW
+    let cw0 = max(36, min(three ? 150 : 92, floor((stageGuess - 2 * edge - (three ? 2 : 4) * gap) / (three ? 1.75 : 2.3))))
+    let pc = (cw0 * 1.5 * pcf).rounded()
+    func foot(_ w: Double, _ a: Double) -> Double {
+        let t = a * .pi / 180
+        let hw = w / 2
+        let l = (hw * cos(t)) / (1 + (hw * sin(t)) / pc)
+        let rr = (hw * cos(t)) / (1 - (hw * sin(t)) / pc)
+        return (l + rr) * (three ? 1.27 : 1.12)
+    }
+    let unit = three ? foot(1, a1) * s1 : foot(1, a1) * s1 + foot(1, a2) * s2
+    let outerExtra: Double = three ? 0 : 14
+    let sideCount = (hasLeft ? 1 : 0) + (hasRight ? 1 : 0)
+    let rowGap = 6.0
+    var cw = 36.0
+    var w = 36.0
+    while w <= 124 {
+        let stw = Double(rowW) - Double(sideCount) * w - Double(sideCount) * rowGap
+        let need = w * (1 + 2 * unit) + 2 * Double(edge) + (three ? 2 : 4) * Double(gap) + (three ? 0 : 2 * outerExtra)
+        if stw >= need { cw = w } else { break }
+        w += 1
+    }
+    let ch = (cw * 1.5).rounded()
+    let w1 = foot(cw * s1, a1)
+    let w2 = foot(cw * s2, a2)
+    let x1 = cw / 2 + Double(gap) + w1 / 2
+    let x2 = x1 + w1 / 2 + Double(gap) + outerExtra + w2 / 2
+    let x3 = x2 + w2 / 2 + Double(gap) + w2 / 2
+    let reflH = (ch * 0.2).rounded()
+    let stageH = 6 + ch + 2 + reflH + 8
+    return KHCompactCoverFlowGeom(
+        cw: CGFloat(cw), ch: CGFloat(ch), pc: CGFloat(pc),
+        x1: CGFloat(x1), x2: CGFloat(x2), x3: CGFloat(x3),
+        reflH: CGFloat(reflH), stageH: CGFloat(stageH),
+        pxPerCover: CGFloat(max(30, x1)),
+        fadeStart: three ? 1.35 : 2.35,
+        fadeEnd: three ? 1.9 : 2.75,
+        three: three)
+}
+
+struct KHCharCoverFlowItem: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let years: String
+    let total: Int
+    let coverURL: String?
+}
+
+struct KHCharCompactCoverFlow: View {
+    let items: [KHCharCoverFlowItem]
+    let geom: KHCompactCoverFlowGeom
+    let onSelect: (KHCharCoverFlowItem) -> Void
+
+    @State private var pos: Double
+    @State private var dragStart: Double? = nil
+
+    init(items: [KHCharCoverFlowItem], geom: KHCompactCoverFlowGeom,
+         onSelect: @escaping (KHCharCoverFlowItem) -> Void) {
+        self.items = items
+        self.geom = geom
+        self.onSelect = onSelect
+        let n = items.count
+        // The web starts the character Cover Flow on a random
+        // event. Screenshot runs pin the start to the first
+        // event so the end-to-end captures are repeatable.
+        let pinned = ProcessInfo.processInfo.arguments.contains("-ComicsCoverFlowStartFirst")
+        let start = pinned ? 0 : (n > 1 ? Int.random(in: 0..<n) : 0)
+        _pos = State(initialValue: Double(start))
+    }
+
+    private var last: Int { max(0, items.count - 1) }
+    private var active: Int {
+        min(max(0, Int(pos.rounded())), last)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            stage
+            nav
+                .padding(.top, 4)
+            readout
+                .padding(.top, 4)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Events Cover Flow")
+    }
+
+    private var stage: some View {
+        ZStack {
+            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                cover(item, index: i)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: geom.stageH)
+        .clipped()
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 8)
+                .onChanged { v in
+                    if dragStart == nil { dragStart = pos }
+                    guard abs(v.translation.width) > abs(v.translation.height) * 0.8 else { return }
+                    let start = dragStart ?? pos
+                    pos = rubber(start - Double(v.translation.width) / Double(geom.pxPerCover))
+                }
+                .onEnded { v in
+                    dragStart = nil
+                    let flicked = v.predictedEndTranslation.width - v.translation.width
+                    var target = pos.rounded()
+                    if flicked < -40 { target = floor(pos) + 1 }
+                    if flicked > 40 { target = ceil(pos) - 1 }
+                    spring(to: target)
+                }
+        )
+    }
+
+    private func rubber(_ x: Double) -> Double {
+        let end = Double(last)
+        if x < 0 { return -0.55 * sqrt(-x) * 1.4 }
+        if x > end { return end + 0.55 * sqrt(x - end) * 1.4 }
+        return x
+    }
+
+    private func spring(to target: Double) {
+        let t = min(max(0, target.rounded()), Double(last))
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+            pos = t
+        }
+    }
+
+    private func kf(_ ad: Double, _ v0: Double, _ v1: Double, _ v2: Double, _ v3: Double) -> Double {
+        if ad <= 1 {
+            let t = ad * ad * (3 - 2 * ad)
+            return v0 + (v1 - v0) * t
+        }
+        if ad <= 2 { return v1 + (v2 - v1) * (ad - 1) }
+        return v2 + (v3 - v2) * min(1, ad - 2)
+    }
+
+    @ViewBuilder
+    private func cover(_ item: KHCharCoverFlowItem, index i: Int) -> some View {
+        let d = Double(i) - pos
+        let ad = abs(d)
+        if ad <= Double(geom.fadeEnd) + 0.3 {
+            let sign = d < 0 ? -1.0 : 1.0
+            let x = sign * kf(ad, 0, Double(geom.x1), Double(geom.x2), Double(geom.x3))
+            let angle = -sign * kf(ad, 0, 50, 56, 58)
+            let scale = kf(ad, 1, 0.87, 0.8, 0.76)
+            let dim = min(0.5, ad <= 1 ? ad * 0.3 : 0.3 + (ad - 1) * 0.2)
+            let op = ad <= Double(geom.fadeStart) ? 1 : max(0, 1 - (ad - Double(geom.fadeStart)) / Double(geom.fadeEnd - geom.fadeStart))
+            let isCenter = ad < 0.5
+            VStack(spacing: 2) {
+                ZStack {
+                    coverImage(item)
+                    Color.black.opacity(dim)
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.18), Color.white.opacity(0)],
+                        startPoint: .topLeading, endPoint: .center)
+                }
+                .frame(width: geom.cw, height: geom.ch)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(Color.white.opacity(isCenter ? 0.16 : 0.08), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(isCenter ? 0.75 : 0.6), radius: isCenter ? 10 : 6, y: 4)
+
+                coverImage(item)
+                    .frame(width: geom.cw, height: geom.ch)
+                    .clipped()
+                    .scaleEffect(x: 1, y: -1)
+                    .frame(width: geom.cw, height: geom.reflH, alignment: .top)
+                    .clipped()
+                    .mask(
+                        LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0)],
+                                       startPoint: .top, endPoint: .bottom)
+                    )
+                    .opacity(0.32)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            }
+            .scaleEffect(scale)
+            .rotation3DEffect(
+                .degrees(angle),
+                axis: (x: 0, y: 1, z: 0),
+                anchor: .center,
+                perspective: perspectiveAmount
+            )
+            .offset(x: CGFloat(x), y: 6 - (geom.stageH - geom.ch - geom.reflH - 2) / 2)
+            .opacity(op)
+            .zIndex(Double(100 - Int((ad * 10).rounded())))
+            .onTapGesture {
+                let wasCenter = i == Int(pos.rounded()) && abs(pos - pos.rounded()) <= 0.01
+                if !wasCenter { spring(to: Double(i)) }
+                onSelect(item)
+            }
+            .accessibilityLabel(item.title)
+            .accessibilityAddTraits(.isButton)
+        }
+    }
+
+    /// SwiftUI's perspective is relative (0 = none, 1 = default).
+    /// The web uses a pixel perspective of about 2.6× the cover
+    /// height, which is a mild foreshortening; 0.45 lands close.
+    private var perspectiveAmount: CGFloat { 0.45 }
+
+    private func coverImage(_ item: KHCharCoverFlowItem) -> some View {
+        Group {
+            if let url = item.coverURL {
+                KHRemoteImage(urlString: url)
+            } else {
+                ZStack {
+                    LinearGradient(colors: [Color(white: 0.17), Color(white: 0.11)],
+                                   startPoint: .top, endPoint: .bottom)
+                    Text(item.title)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color(white: 0.82))
+                        .multilineTextAlignment(.center)
+                        .padding(6)
+                }
+            }
+        }
+        .frame(width: geom.cw, height: geom.ch)
+        .clipped()
+    }
+
+    private var nav: some View {
+        HStack(spacing: 6) {
+            Button {
+                spring(to: Double(active - 1))
+            } label: {
+                Text("\u{2039}")
+                    .font(.system(size: 20))
+                    .foregroundStyle(active <= 0 ? Color(white: 0.28) : Color(red: 161/255, green: 161/255, blue: 166/255))
+                    .frame(minWidth: 28, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(active <= 0)
+            .accessibilityLabel("Previous Event")
+            .accessibilityIdentifier("cf-prev")
+
+            HStack(spacing: 7) {
+                ForEach(dotIndices, id: \.self) { idx in
+                    let on = idx == active
+                    let edge = isDotEdge(idx)
+                    let sz: CGFloat = on ? 7 : edge ? 4 : 5.5
+                    Button {
+                        spring(to: Double(idx))
+                    } label: {
+                        Circle()
+                            .fill(on ? Color.white : Color.white.opacity(0.28))
+                            .frame(width: sz, height: sz)
+                            .frame(width: 12, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Event \(idx + 1)")
+                }
+            }
+
+            Button {
+                spring(to: Double(active + 1))
+            } label: {
+                Text("\u{203A}")
+                    .font(.system(size: 20))
+                    .foregroundStyle(active >= last ? Color(white: 0.28) : Color(red: 161/255, green: 161/255, blue: 166/255))
+                    .frame(minWidth: 28, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(active >= last)
+            .accessibilityLabel("Next Event")
+            .accessibilityIdentifier("cf-next")
+        }
+    }
+
+    private var dotIndices: [Int] {
+        let n = items.count
+        let count = min(5, n)
+        let start = min(max(0, active - count / 2), max(0, n - count))
+        return Array(start..<(start + count))
+    }
+
+    private func isDotEdge(_ idx: Int) -> Bool {
+        let dots = dotIndices
+        guard let first = dots.first, let lastDot = dots.last else { return false }
+        return (idx == first && first > 0) || (idx == lastDot && lastDot < items.count - 1)
+    }
+
+    private var readout: some View {
+        let cur = items.indices.contains(active) ? items[active] : nil
+        let meta: String = {
+            guard let cur else { return "" }
+            let count = "\(cur.total) \(cur.total == 1 ? "Issue" : "Issues")"
+            return cur.years.isEmpty ? count : "\(cur.years) \u{00b7} \(count)"
+        }()
+        return VStack(spacing: 2) {
+            Text(cur?.title ?? "")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color(red: 245/255, green: 245/255, blue: 247/255))
+                .lineLimit(1)
+            Text(meta)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Color(red: 161/255, green: 161/255, blue: 166/255))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 4)
+    }
+}
+
 struct KHCoverFlowView: View {
     let items: [KHCoverFlowItem]
     let onSelect: (KHCoverFlowItem) -> Void
@@ -250,5 +594,33 @@ struct KHCoverFlowView: View {
                   let img = UIImage(data: data) else { return }
             await MainActor.run { shareItems = [img] }
         }
+    }
+}
+
+/// Measures the appearances row and lays out the web's
+/// First Appearance / Cover Flow / Latest Appearance columns.
+struct KHCharAppearancesRow<FA: View, Latest: View, Flow: View>: View {
+    let hasLeft: Bool
+    let hasRight: Bool
+    @ViewBuilder var fa: (CGFloat) -> FA
+    @ViewBuilder var latest: (CGFloat) -> Latest
+    @ViewBuilder var flow: (KHCompactCoverFlowGeom) -> Flow
+    @State private var rowW: CGFloat = 340
+
+    var body: some View {
+        let geom = khCompactCoverFlowGeom(rowW: rowW, hasLeft: hasLeft, hasRight: hasRight)
+        HStack(alignment: .top, spacing: 6) {
+            if hasLeft { fa(geom.cw) }
+            flow(geom)
+                .frame(maxWidth: .infinity)
+            if hasRight { latest(geom.cw) }
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { rowW = geo.size.width }
+                    .onChange(of: geo.size.width) { _, w in rowW = w }
+            }
+        )
     }
 }
