@@ -1293,6 +1293,10 @@ struct KHIssueMenuItems: View {
 
     private var downloaded: Bool { OfflineComicStore.shared.has(book.path) }
     private var state: KHReadState? { store.readsBooks[book.path] }
+    private var downloadAction: KHIssueMenuDownload {
+        let live = BackgroundDownloadManager.shared.liveStates()[book.path]
+        return khIssueMenuDownload(downloaded: downloaded, liveState: live?.state, pct: live?.pct ?? 0)
+    }
 
     var body: some View {
         Button {
@@ -1305,6 +1309,14 @@ struct KHIssueMenuItems: View {
                 BackgroundDownloadManager.shared.delete(path: book.path)
             } label: {
                 Label("Remove Download", systemImage: "trash")
+            }
+        } else if case .cancel(let pct) = downloadAction {
+            // The web's issue menu while a download is in flight
+            // (openIssueMenuFor): "Cancel Download (N%)".
+            Button {
+                BackgroundDownloadManager.shared.cancel(path: book.path)
+            } label: {
+                Label(KHIssueMenuDownload.cancel(pct: pct).label, systemImage: "xmark")
             }
         } else {
             Button {
