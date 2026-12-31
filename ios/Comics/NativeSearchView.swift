@@ -56,6 +56,7 @@ struct SearchSceneView: View {
             // reader gets the full screen (its own header holds
             // its exit).
             .toolbar(router.searchOnReader ? .hidden : .visible, for: .navigationBar)
+            .khCompactScreenHeader()
         }
         .onAppear {
             // Belt and braces with presentSearch's reset: however

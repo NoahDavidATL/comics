@@ -206,6 +206,7 @@ struct NativeLibraryView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
+        .khCompactScreenHeader()
         // Item E: the info affordance (the app's fa-info
         // glyph, as on the character page) at the top right
         // of the Library, on the title row.
