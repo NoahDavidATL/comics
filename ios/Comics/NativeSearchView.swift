@@ -56,6 +56,10 @@ struct SearchSceneView: View {
             // reader gets the full screen (its own header holds
             // its exit).
             .toolbar(router.searchOnReader ? .hidden : .visible, for: .navigationBar)
+            // Screen title, styled by the shared header like Library and Explore.
+            .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.inline)
+            .khCompactScreenHeader()
         }
         .onAppear {
             // Belt and braces with presentSearch's reset: however
@@ -484,7 +488,7 @@ struct NativeSearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if store.recents.isEmpty {
-                    Text("Search series, issues, events, creators and more.")
+                    Text("Search the library for Series, Publishers, Characters, Events, Writers, Artists, and more…")
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 16)
                         .padding(.top, 8)

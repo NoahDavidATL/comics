@@ -134,6 +134,9 @@ struct NativeExploreView: View {
             .background(Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255),
                         in: RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal, 12)
+            // Breathing room between the category chips and the
+            // filter/search bar (Noah, Dec 30 2026).
+            .padding(.top, 12)
             .padding(.bottom, 8)
 
             Group {
@@ -159,6 +162,7 @@ struct NativeExploreView: View {
         .background(khBG)
         .navigationTitle("Explore")
         .navigationBarTitleDisplayMode(.inline)
+        .khCompactScreenHeader()
         .onChange(of: gsTab) { _, t in
             if !t.isEmpty {
                 tab = t
@@ -416,6 +420,10 @@ private func khExploreLite(_ row: KHSeriesRow, store: NativeSearchStore) -> KHSe
 }
 
 private let khTileColumns = [GridItem(.adaptive(minimum: 158), spacing: 16)]
+/// Events grid columns: cards are top-aligned so a shorter card is
+/// never pushed down beside a neighbour with a longer title
+/// (Noah, Dec 30 2026).
+private let khEventTileColumns = [GridItem(.adaptive(minimum: 158), spacing: 16, alignment: .top)]
 
 /// One big Explore tile: a fan of up to three covers (or one
 /// curated image), the name in bold, and its count line —
@@ -636,7 +644,7 @@ private struct ExploreEventsView: View {
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 28) {
+                        LazyVGrid(columns: khEventTileColumns, alignment: .leading, spacing: 28) {
                             ForEach(pagedShown, id: \.id) { ev in
                                 eventTile(ev)
                             }
@@ -667,7 +675,7 @@ private struct ExploreEventsView: View {
                                 .font(.title3.bold())
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 16)
-                            LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 28) {
+                            LazyVGrid(columns: khEventTileColumns, alignment: .leading, spacing: 28) {
                                 ForEach(Array(section.events.prefix(max(0, budget - before))), id: \.id) { ev in
                                     NavigationLink {
                                         NativeEventView(id: ev.id)
@@ -696,7 +704,7 @@ private struct ExploreEventsView: View {
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                        LazyVGrid(columns: khTileColumns, alignment: .leading, spacing: 28) {
+                        LazyVGrid(columns: khEventTileColumns, alignment: .leading, spacing: 28) {
                             ForEach(moreMatched, id: \.name) { topic in
                                 NavigationLink {
                                     NativeTopicView(name: topic.name, rx: topic.rx)

@@ -7,11 +7,11 @@ name: iOS Screenshots
 
 on:
   push:
-    branches: ['cb/character-page', 'cb/ios-screenshots', 'cb/library-header', 'cb/home-hero-credits']
+    branches: ['cb/character-page', 'cb/ios-screenshots', 'cb/library-header', 'cb/home-hero-credits', 'cb/explore-polish']
   workflow_dispatch:
     inputs:
       suite:
-        description: 'Screenshot suite: main, home-hero-credits, character-page'
+        description: 'Screenshot suite: main, character-page, home-hero-credits, explore-polish'
         required: false
         default: main
         type: string
@@ -142,8 +142,9 @@ jobs:
           }
           REQUESTED="${INPUT_SUITE}"
           case "$REQUESTED" in
-            home-hero-credits) SUITE="ComicsUITests/HomeHeroCreditsScreenshotTests"; REQUIRED="01-home 02-home-credits 03-home-credits-expanded 04-home-new-series" ;;
             character-page) SUITE="ComicsUITests/CharacterPageScreenshotTests"; REQUIRED="08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll" ;;
+            home-hero-credits) SUITE="ComicsUITests/HomeHeroCreditsScreenshotTests"; REQUIRED="01-home 02-home-credits 03-home-credits-expanded 04-home-new-series" ;;
+            explore-polish) SUITE="ComicsUITests/ExplorePolishScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 04-library-downloads 05-search 07-explore-characters 08-character" ;;
             *) SUITE="ComicsUITests/ScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 06-library-scrub-drag 06-library-scrub-tap 04-library-downloads 05-search 07-explore-characters 08-character" ;;
           esac
           echo "SUITE_REQUIRED=$REQUIRED" >> "$GITHUB_ENV"

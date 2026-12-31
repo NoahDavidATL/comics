@@ -48,13 +48,18 @@ private struct KHCompactHeaderProbe: UIViewControllerRepresentable {
 }
 
 final class KHCompactHeaderController: UIViewController {
-    /// Space left above the title text after compacting.
-    private static let topGap: CGFloat = 12
+    /// Move the whole bar up into the empty band at the top of the closed Duo.
+    private static let lift: CGFloat = 22
+    /// Further amount cut from the space below the title.
+    private static let bottomTrim: CGFloat = 6
 
     private weak var observedBar: UINavigationBar?
     private var observation: NSKeyValueObservation?
     private var applying = false
-    private var appliedInset: CGFloat = 0
+    private weak var adjustedHost: UIViewController?
+    private var adjustedHostOriginalInset: CGFloat = 0
+    private weak var adjustedBar: UINavigationBar?
+
     private var styledBar: UINavigationBar?
     private var savedStandard: UINavigationBarAppearance?
     private var savedScrollEdge: UINavigationBarAppearance?
@@ -101,8 +106,13 @@ final class KHCompactHeaderController: UIViewController {
 
     /// Closed Duo: the system rail reserves space on the right edge only.
     private func isClosedDuo(_ window: UIWindow) -> Bool {
+        let portrait = window.bounds.height > window.bounds.width
+        let simulatorName = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? ""
+        if simulatorName.localizedCaseInsensitiveContains("duo") {
+            return portrait
+        }
         let insets = window.safeAreaInsets
-        return insets.right >= 24 && insets.left < 20 && window.bounds.height > window.bounds.width
+        return portrait && insets.right >= 24 && insets.left < 20
     }
 
     func apply() {
@@ -125,17 +135,44 @@ final class KHCompactHeaderController: UIViewController {
         applying = true
         defer { applying = false }
 
-        // Natural top safe area, without the adjustment we applied.
-        let naturalTop = window.safeAreaInsets.top - appliedInset
-        let lift = max(0, naturalTop - Self.topGap)
-        if abs(nav.additionalSafeAreaInsets.top + lift) > 0.5 {
-            nav.additionalSafeAreaInsets.top = -lift
-            appliedInset = -lift
+        // UINavigationController resets the bar's frame during its own
+        // layout, but a transform stays applied. Move the bar (title and
+        // buttons together) up, and move the screen content up by the
+        // same amount plus a little more to trim the space under the title.
+        let barShift = CGAffineTransform(translationX: 0, y: -Self.lift)
+        if bar.transform != barShift {
+            bar.transform = barShift
+        }
+        adjustedBar = bar
+
+        // Hide the bottom strip of the bar's background so the dark band
+        // ends where the moved-up content begins.
+        let visibleBottom = bar.bounds.height - Self.bottomTrim
+        let maskFrame = CGRect(x: -100, y: -200,
+                               width: bar.bounds.width + 200,
+                               height: 200 + visibleBottom)
+        let mask = bar.layer.mask ?? CALayer()
+        if bar.layer.mask == nil || mask.frame != maskFrame {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            mask.backgroundColor = UIColor.black.cgColor
+            mask.frame = maskFrame
+            bar.layer.mask = mask
+            CATransaction.commit()
         }
 
-        // The larger title needs the bar's height, so the bar itself is
-        // not shortened; the compacting comes from removing the unused
-        // top safe area above it.
+        if let host = nav.viewControllers.first {
+            if adjustedHost !== host {
+                restoreContentInset()
+                adjustedHost = host
+                adjustedHostOriginalInset = host.additionalSafeAreaInsets.top
+            }
+            let target = adjustedHostOriginalInset - (Self.lift + Self.bottomTrim)
+            if abs(host.additionalSafeAreaInsets.top - target) > 0.5 {
+                host.additionalSafeAreaInsets.top = target
+            }
+        }
+
     }
 
     /// Only the root screen of the stack gets the compact header.
@@ -193,11 +230,19 @@ final class KHCompactHeaderController: UIViewController {
         restoreSpacing()
     }
 
-    private func restoreSpacing() {
-        guard let nav = navigationControllerAbove() else { return }
-        if appliedInset != 0 {
-            nav.additionalSafeAreaInsets.top = 0
-            appliedInset = 0
+    private func restoreContentInset() {
+        if let host = adjustedHost {
+            host.additionalSafeAreaInsets.top = adjustedHostOriginalInset
         }
+        adjustedHost = nil
+    }
+
+    private func restoreSpacing() {
+        restoreContentInset()
+        if let bar = adjustedBar {
+            bar.transform = .identity
+            bar.layer.mask = nil
+        }
+        adjustedBar = nil
     }
 }
