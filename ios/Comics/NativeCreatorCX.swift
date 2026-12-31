@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 import UIKit
 
@@ -201,10 +202,46 @@ func khIsVariantImage(_ u: String) -> Bool {
     !u.isEmpty && !u.contains("/api/cover") && (u.hasPrefix("http://") || u.hasPrefix("https://"))
 }
 
+
+enum KHGalleryPageRender {
+    static func jpeg(path: String, full: Bool) async -> Data? {
+        guard let url = khGalleryHiresURL(path: path, size: "page") else { return nil }
+        guard let req = NativeSearchStore.shared.imageRequest(url) else { return nil }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req) else { return nil }
+        if let http = resp as? HTTPURLResponse, http.statusCode != 200 { return nil }
+        guard let doc = PDFDocument(data: data), let page = doc.page(at: 0) else { return nil }
+        let box = page.bounds(for: .mediaBox)
+        guard box.height > 1, box.width > 1 else { return nil }
+        var scale = full ? (300.0 / 72.0) : (1600.0 / box.height)
+        if full {
+            let longest = max(box.width, box.height) * scale
+            if longest > 4200 { scale *= 4200 / longest }
+        }
+        let size = CGSize(width: box.width * scale, height: box.height * scale)
+        let image = page.thumbnail(of: size, for: .mediaBox)
+        guard let jpeg = image.jpegData(compressionQuality: 0.9) else { return nil }
+        let rev = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "x-cover-rev") ?? ""
+        Task { await upload(path: path, size: full ? "full" : "hi", rev: rev, jpeg: jpeg) }
+        return jpeg
+    }
+
+    static func upload(path: String, size: String, rev: String, jpeg: Data) async {
+        guard var url = khGalleryHiresURL(path: path, size: size) else { return }
+        if !rev.isEmpty { url += "&rev=" + rev }
+        guard var req = NativeSearchStore.shared.imageRequest(url) else { return }
+        req.httpMethod = "POST"
+        req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jpeg
+        _ = try? await URLSession.shared.data(for: req)
+    }
+}
+
 /// Small cover first, large display version swapped in when it arrives.
 struct KHGalleryCoverImage: View {
     let small: String?
     let large: String?
+    /// Book path, used to render the cached one-page PDF when the large JPEG is unavailable.
+    var path: String = ""
     /// Only the current cover and its neighbours load the large version.
     var loadLarge: Bool = true
     @State private var smallImage: UIImage? = nil
@@ -233,7 +270,11 @@ struct KHGalleryCoverImage: View {
             let hi: UIImage? = await withCheckedContinuation { cont in
                 KHImageLoader.shared.load(large, maxPixelSize: 1800) { cont.resume(returning: $0) }
             }
-            if let hi, !Task.isCancelled { largeImage = hi }
+            if let hi, !Task.isCancelled { largeImage = hi; return }
+            guard !path.isEmpty, !khIsVariantImage(large) else { return }
+            if let data = await KHGalleryPageRender.jpeg(path: path, full: false), let rendered = UIImage(data: data), !Task.isCancelled {
+                largeImage = rendered
+            }
         }
     }
 }
@@ -250,11 +291,19 @@ enum KHGallerySave {
         } else if let full = khGalleryHiresURL(path: path, size: "full") {
             candidates.append(full)
         }
+        var rendered: Data? = nil
         for u in candidates {
             guard let req = store.imageRequest(u) else { continue }
             guard let (data, resp) = try? await URLSession.shared.data(for: req) else { continue }
             if let http = resp as? HTTPURLResponse, http.statusCode != 200 { continue }
             guard UIImage(data: data) != nil else { continue }
+            rendered = data
+            break
+        }
+        if rendered == nil, !khIsVariantImage(variantURL), !path.isEmpty {
+            rendered = await KHGalleryPageRender.jpeg(path: path, full: true)
+        }
+        if let data = rendered {
             let safe = name.replacingOccurrences(of: "/", with: " ")
             let dir = FileManager.default.temporaryDirectory
             let file = dir.appendingPathComponent(safe + " cover.jpg")
@@ -338,7 +387,7 @@ struct KHCXGalleryView: View {
 
                 TabView(selection: $index) {
                     ForEach(Array(entries.enumerated()), id: \.offset) { i, e in
-                        KHGalleryCoverImage(small: imageURL(e), large: largeURL(e), loadLarge: abs(i - index) <= 1)
+                        KHGalleryCoverImage(small: imageURL(e), large: largeURL(e), path: e.path, loadLarge: abs(i - index) <= 1)
                             .aspectRatio(2 / 3, contentMode: .fit)
                             .padding(.horizontal, 28)
                             .tag(i)
