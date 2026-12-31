@@ -45,7 +45,7 @@ final class ScreenshotTests: XCTestCase {
     /// Home only, so this capture stays short.
     func testA_MainScreens() throws {
         launchToHome()
-        settle(10) // let hero art load
+        settle(35) // let hero art and issues.json credits load
         capture("01-home")
     }
 
