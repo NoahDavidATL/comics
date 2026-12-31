@@ -1503,7 +1503,7 @@ struct NativeCharView: View {
     private var cpaths: [String] { model?.cpaths ?? [] }
     private var isX: Bool { store.curatedDef(for: name) != nil }
     private var coResult: (chs: [KHCoChapter], items: [KHCoRow]) {
-        let result = sideStories ? (model?.coSide ?? ([], [])) : (model?.coBase ?? ([], []))
+        let result: (chs: [KHCoChapter], items: [KHCoRow]) = sideStories ? (model?.coSide ?? ([], [])) : (model?.coBase ?? ([], []))
         #if targetEnvironment(simulator) && DEBUG
         // Visual fixture only; never writes reading progress.
         if ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotProgress") {
