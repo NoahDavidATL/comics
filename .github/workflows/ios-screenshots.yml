@@ -7,8 +7,14 @@ name: iOS Screenshots
 
 on:
   push:
-    branches: ['cb/character-page']
+    branches: ['cb/character-page', 'cb/ios-screenshots', 'cb/library-header']
   workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Screenshot suite: main, character-page'
+        required: false
+        default: main
+        type: string
 
 concurrency:
   group: ios-screenshots-${{ github.ref }}
@@ -99,7 +105,6 @@ jobs:
           wait "$BOOT"
           APP=$(find "$RUNNER_TEMP/comics-derived/Build/Products" -maxdepth 2 -name Comics.app -type d | head -1)
           test -n "$APP"
-          # Mark the slide-to-type keyboard tutorial as already shown.
           xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES || true
           xcrun simctl install "$UDID" "$APP"
           # Warm up the app once so the UI test starts with cached content.
@@ -115,6 +120,7 @@ jobs:
       - name: Run UI screenshot tests (ComicsUITests)
         working-directory: ios
         env:
+          INPUT_SUITE: ${{ inputs.suite }}
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
           rm -rf screenshots.xcresult ../screenshot-output
@@ -134,11 +140,17 @@ jobs:
               -default-test-execution-time-allowance 360 \
               CODE_SIGNING_ALLOWED=NO
           }
+          REQUESTED="${INPUT_SUITE}"
+          case "$REQUESTED" in
+            character-page) SUITE="ComicsUITests/CharacterPageScreenshotTests"; REQUIRED="08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll" ;;
+            *) SUITE="ComicsUITests/ScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 06-library-scrub-drag 06-library-scrub-tap 04-library-downloads 05-search 07-explore-characters 08-character" ;;
+          esac
+          echo "SUITE_REQUIRED=$REQUIRED" >> "$GITHUB_ENV"
           set +e
-          run_tests -only-testing:ComicsUITests
+          run_tests -only-testing:"$SUITE"
           STATUS=$?
           MISSING=0
-          for f in 08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll; do
+          for f in $REQUIRED; do
             [ -s ../screenshot-output/$f.png ] || MISSING=1
           done
           if [ "$MISSING" = "1" ]; then
@@ -147,7 +159,7 @@ jobs:
             xcrun simctl boot "$UDID" || true
             xcrun simctl bootstatus "$UDID" -b || true
             mv screenshots.xcresult screenshots-first.xcresult 2>/dev/null || true
-            run_tests -only-testing:ComicsUITests
+            run_tests -only-testing:"$SUITE"
             STATUS=$?
           fi
           echo "uitest_status=$STATUS" >> "$GITHUB_ENV"
@@ -228,7 +240,7 @@ jobs:
         if: always()
         run: |
           missing=0
-          for f in 08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll; do
+          for f in ${SUITE_REQUIRED:-01-home 02-explore 03-library-az 06-library-scrub-drag 06-library-scrub-tap 04-library-downloads 05-search 07-explore-characters 08-character}; do
             [ -s "collected/$f.png" ] || { echo "::error::Missing screenshot $f.png"; missing=1; }
           done
           [ "$missing" = "0" ] || exit 1

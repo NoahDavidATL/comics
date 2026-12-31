@@ -726,6 +726,17 @@ final class AppRouter: ObservableObject {
         openInTab(.library, relativeURL: "#classic")
     }
 
+    /// Guest "Sign in with Kody" on the native Library: the same
+    /// login URL the web Library's guest bar uses
+    /// (/-/auth/login?app=comics&return_to=…), opened in the
+    /// Library tab's web layer, which keeps the Kody sign-in flow
+    /// in-app and returns to the Library afterwards.
+    func openKodySignIn() {
+        setLibraryWebVisible(true)
+        let ret = "/library".addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "/library"
+        openInTab(.library, relativeURL: "/-/auth/login?app=comics&return_to=\(ret)")
+    }
+
     func setLibraryWebVisible(_ visible: Bool) {
         if libraryWebVisible != visible {
             libraryWebVisible = visible

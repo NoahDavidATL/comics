@@ -30,6 +30,30 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(sections[0].rows.map { $0.n }, ["Aquaman"])
     }
 
+    func testAZSectionsSortMonthsInCalendarOrder() {
+        let months = ["January", "February", "March", "April", "May", "June",
+                      "July", "August", "September", "October", "November", "December"]
+        let expected = months.map { "A Year Of Marvels: \($0) Infinite Comic (2016)" }
+        let shuffled = expected.sorted { $0 > $1 }
+        let sections = khAZSections(shuffled.map { lite($0) })
+        XCTAssertEqual(sections.map { $0.letter }, ["A"])
+        XCTAssertEqual(sections.first?.rows.map { $0.n }, expected)
+
+        // Years are ignored when matching month titles, as on the web.
+        let years = khAZSections([
+            lite("A Year Of Marvels: April Infinite Comic (2016)"),
+            lite("A Year Of Marvels: February Infinite Comic (2017)")
+        ])
+        XCTAssertEqual(years.first?.rows.map { $0.n }, [
+            "A Year Of Marvels: February Infinite Comic (2017)",
+            "A Year Of Marvels: April Infinite Comic (2016)"
+        ])
+
+        // Titles that do not differ only by month keep alphabetical order.
+        let other = khAZSections([lite("Aquaman"), lite("Ant-Man"), lite("April Showers"), lite("April Rain")])
+        XCTAssertEqual(other.first?.rows.map { $0.n }, ["Ant-Man", "April Rain", "April Showers", "Aquaman"])
+    }
+
     func testPublisherGroupsFormatFilter() {
         let pool = [lite("A"), lite("B"), lite("Mag A", p: "Zine", m: true), lite("C", p: "DC")]
         let comics = khPublisherGroups(pool, format: .comics)

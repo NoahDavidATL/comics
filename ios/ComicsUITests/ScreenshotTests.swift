@@ -13,7 +13,6 @@ final class ScreenshotTests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = true
         app = XCUIApplication()
-        app.launchArguments += ["-ComicsCoverFlowStartFirst"]
         app.launch()
     }
 
@@ -25,76 +24,98 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
         let edition = text("label ENDSWITH ' Edition'")
         XCTAssertTrue(edition.waitForExistence(timeout: 60), "Home did not load")
+        waitForHeroArt(timeout: 45)
+        settle(3)
+        capture("01-home")
 
-        // Character page only: Explore → Characters → first tile (X-Men).
+        // Explore Events and Characters share one visit.
         openTab("Explore", icon: "safari.fill")
+        XCTAssertTrue(text("label CONTAINS ' Events)' OR label CONTAINS ' Event)'").waitForExistence(timeout: 45),
+                      "Explore Events did not load")
+        settle(6)
+        capture("02-explore")
+
         let characters = app.buttons["Characters"].firstMatch
-        XCTAssertTrue(characters.waitForExistence(timeout: 45), "Characters tab not found")
-        characters.tap()
-        let tile = app.buttons.matching(NSPredicate(format: "label CONTAINS ' series'")).firstMatch
-        XCTAssertTrue(tile.waitForExistence(timeout: 60), "Characters did not load")
-        settle(4)
-        tile.tap()
-        XCTAssertTrue(app.staticTexts["Created By"].firstMatch.waitForExistence(timeout: 30)
-                      || app.staticTexts["CREATED BY"].firstMatch.exists
-                      || app.staticTexts["Latest Appearance"].firstMatch.exists
-                      || app.staticTexts["LATEST APPEARANCE"].firstMatch.exists,
-                      "Character page did not load")
-        settle(8)
-        capture("08-character")
+        if characters.waitForExistence(timeout: 10) {
+            characters.tap()
+            let tile = app.buttons.matching(NSPredicate(format: "label CONTAINS ' series'")).firstMatch
+            XCTAssertTrue(tile.waitForExistence(timeout: 60), "Characters did not load")
+            settle(6)
+            capture("07-explore-characters")
 
-        let next = app.buttons["cf-next"].firstMatch
-        let prev = app.buttons["cf-prev"].firstMatch
-        XCTAssertTrue(next.waitForExistence(timeout: 15), "Cover Flow next button missing")
-
-        // Start is pinned to the first event.
-        capture("09-coverflow-first")
-
-        if next.exists && next.isEnabled {
-            next.tap()
-            settle(1)
-            capture("10-coverflow-mid-1")
-            next.tap()
-            settle(1)
-            capture("11-coverflow-mid-2")
-        }
-
-        // Walk to the last event.
-        var guardCount = 0
-        while next.exists && next.isEnabled && guardCount < 80 {
-            next.tap()
-            settle(0.35)
-            guardCount += 1
-        }
-        settle(1)
-        capture("12-coverflow-last")
-
-        // Return toward a middle event, show Events before the tap,
-        // then tap the centered cover and capture the scrolled list.
-        if prev.exists {
-            for _ in 0..<3 where prev.isEnabled {
-                prev.tap()
-                settle(0.4)
+            if tile.exists {
+                tile.tap()
+                XCTAssertTrue(app.staticTexts["Created By"].firstMatch.waitForExistence(timeout: 30)
+                              || app.staticTexts["Latest Appearance"].firstMatch.exists,
+                              "Character page did not load")
+                settle(6)
+                capture("08-character")
             }
-        }
-        let eventsTab = app.buttons["Events"].firstMatch
-        if eventsTab.waitForExistence(timeout: 8) {
-            eventsTab.tap()
-            settle(2)
-        }
-        // Scroll back up so the before shot is the top of Events.
-        app.swipeDown()
-        settle(1)
-        capture("13-events-before-tap")
-
-        let flow = app.otherElements["Events Cover Flow"].firstMatch
-        if flow.waitForExistence(timeout: 8) {
-            flow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
         } else {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.48)).tap()
+            XCTFail("Characters tab not found")
+        }
+
+        openTab("Library", icon: "books.vertical.fill")
+        let pill = app.staticTexts.matching(NSPredicate(format: "label == 'Downloads'")).firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 30), "Library did not load")
+        settle(8)
+        capture("03-library-az")
+
+        // A–Z index: drag to the middle, then tap near the bottom.
+        let rail = app.otherElements["library-letter-rail"].firstMatch
+        XCTAssertTrue(rail.waitForExistence(timeout: 10), "Library letter rail not found")
+        if rail.exists {
+            let start = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04))
+            let end = rail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            start.press(forDuration: 0.1, thenDragTo: end)
+            settle(3)
+            capture("06-library-scrub-drag")
+
+            // "W" shows covers with different image proportions.
+            rail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.86)).tap()
+            settle(3)
+            capture("06-library-scrub-tap")
+        }
+
+        // 04 Downloads. For guests, a long press on a Library pill opens
+        // the info sheet, so use a short coordinate tap and verify it.
+        let empty = app.staticTexts["No Downloads"].firstMatch
+        let info = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Press and hold a tab pill'")).firstMatch
+        for attempt in 0..<3 {
+            if pill.exists {
+                let f = pill.frame
+                let point = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                    .withOffset(CGVector(dx: f.midX, dy: f.midY))
+                point.tap()
+            }
+            settle(3)
+            if info.exists {
+                app.buttons["Done"].firstMatch.tap()
+                settle(2)
+            }
+            if empty.exists || (pill.exists && pill.isSelected) { break }
+            print("SCREENSHOTS_NOTE: Downloads did not open on attempt \(attempt + 1)")
+        }
+
+        if !(empty.exists || (pill.exists && pill.isSelected)) {
+            // Use the app's existing Downloads Quick Action equivalent.
+            app.terminate()
+            app.launchArguments += ["-ComicsScreenshotDownloads"]
+            app.launch()
+            XCTAssertTrue(empty.waitForExistence(timeout: 45), "Downloads did not open after relaunch")
         }
         settle(3)
-        capture("14-events-after-scroll")
+        capture("04-library-downloads")
+
+        // 05 Search
+        if info.exists { app.buttons["Done"].firstMatch.tap(); settle(1) }
+        let search = app.buttons.matching(NSPredicate(format: "identifier == 'magnifyingglass' OR label == 'Search'")).firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 15), "Search button not found")
+        search.tap()
+        let hint = text("label BEGINSWITH 'Search series, issues'")
+        XCTAssertTrue(hint.waitForExistence(timeout: 20), "Search did not open")
+        settle(2)
+        capture("05-search")
     }
 
     private func text(_ format: String) -> XCUIElement {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Native Library (Phase 4, Dec 30 2026)
 //
@@ -55,7 +56,6 @@ struct NativeLibraryView: View {
     /// permutation), and the info sheet.
     @State private var userTouchedTab = false
     @State private var dragOrder: [KHLibraryTab]? = nil
-    @State private var showInfo = false
 
     /// The server section key for each tab (prefs.libOrder).
     static func key(of tab: KHLibraryTab) -> String {
@@ -100,6 +100,9 @@ struct NativeLibraryView: View {
     /// opens it instead (handled in the pill row).
     private var canReorder: Bool { store.signedIn }
 
+    /// Total comics in the library (sum of every series' issue count).
+    private var totalIssues: Int { store.series.reduce(0) { $0 + $1.c } }
+
     private func applyLanding() {
         guard !userTouchedTab else { return }
         let visible = tabs.map { Self.key(of: $0) }
@@ -124,7 +127,6 @@ struct NativeLibraryView: View {
                 selection: $tab,
                 canReorder: canReorder,
                 onPick: { userTouchedTab = true },
-                onGuestHold: { showInfo = true },
                 onReorder: { newTabs in
                     dragOrder = newTabs
                 },
@@ -135,30 +137,32 @@ struct NativeLibraryView: View {
                 },
                 onCancelDrag: { dragOrder = nil })
 
-            // Item H #17: the web Library header carries the
-            // total count (libCount: "N Comics", the sum of
-            // every series' issue count) and, for guests, the
-            // guest bar ("Viewing as Guest" + sign-in). Both
-            // were missing natively. Native sign-in happens
-            // through the app's Kody session, so the bar is
-            // the label only — no web login link.
-            let totalIssues = store.series.reduce(0) { $0 + $1.c }
-            if totalIssues > 0 || (store.readsSettled && !store.signedIn) {
+            // Guest bar (Noah, Dec 30 2026): under the tab pills,
+            // a full-width dark grey rounded bar — "Viewing as Guest"
+            // on the left, "Sign in with Kody" on the right. Hidden
+            // once signed in. The comic count moved to the title row.
+            if store.readsSettled && !store.signedIn {
                 HStack(spacing: 10) {
-                    if totalIssues > 0 {
-                        Text("\(totalIssues.formatted()) Comics")
+                    Text("Viewing as Guest")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Spacer(minLength: 8)
+                    Button {
+                        router.openKodySignIn()
+                    } label: {
+                        Text("Sign in with Kody")
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255))
                     }
-                    Spacer()
-                    if store.readsSettled && !store.signedIn {
-                        Text("Viewing as Guest")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Sign in with Kody")
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 6)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
             }
 
             Group {
@@ -171,23 +175,8 @@ struct NativeLibraryView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
 
-            // The web Library's footer link. The Classic
-            // Library itself stays a web surface (see the §3
-            // note in the batch report): the link hands over
-            // to this tab's web layer, whose Library page
-            // carries the same link into Classic.
-            Button {
-                router.openClassicLibrary()
-            } label: {
-                Text("Go to Classic Library")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white.opacity(0.85))
-            .padding(.horizontal, 12)
             // The web Library's version footer (the audit
             // flagged it missing): native shows its own
             // app version + build — the same "which build am
@@ -196,7 +185,10 @@ struct NativeLibraryView: View {
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.4))
                 .frame(maxWidth: .infinity)
+                .padding(.top, 12)
                 .padding(.bottom, 10)
+                .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+                .zIndex(1)
         }
         .onChange(of: store.savedList) { _, next in
             if next.isEmpty && tab == .myList { tab = .az }
@@ -206,22 +198,35 @@ struct NativeLibraryView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle("Library")
         .navigationBarTitleDisplayMode(.inline)
-        // Item E: the info affordance (the app's fa-info
-        // glyph, as on the character page) at the top right
-        // of the Library, on the title row.
+        .khCompactScreenHeader()
+        // Comic count at the top right, vertically centered with
+        // the "Library" title (Noah, Dec 30 2026). Light grey,
+        // dashed underline, tap offers "Go to Classic Library"
+        // (the web version). Replaces the info button.
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showInfo = true } label: {
-                    KHFAIcon(def: KHFA.info, height: 20)
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                if totalIssues > 0 {
+                    Menu {
+                        Button("Go to Classic Library") {
+                            router.openClassicLibrary()
+                        }
+                    } label: {
+                        Text("\(totalIssues.formatted()) Comics")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .overlay(alignment: .bottom) {
+                                KHDashedUnderline()
+                                    .stroke(Color.white.opacity(0.55),
+                                            style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [1.2, 3.2]))
+                                    .frame(height: 1)
+                                    .offset(y: 3)
+                            }
+                    }
+                    .accessibilityLabel("\(totalIssues.formatted()) Comics")
+                    .accessibilityHint("Go to Classic Library")
                 }
-                .accessibilityLabel("About the Library")
             }
-        }
-        .sheet(isPresented: $showInfo) {
-            KHLibraryInfoView(signedIn: store.signedIn)
+            .khHideToolbarGlass()
         }
         // The Home Screen Downloads Quick Action lands here.
         .onChange(of: router.downloadsShortcutToken) { _, _ in
@@ -236,6 +241,31 @@ struct NativeLibraryView: View {
                 applyLanding()
             }
         }
+    }
+}
+
+
+
+private extension ToolbarContent {
+    /// iOS 26 draws a glass capsule behind toolbar items. The comic
+    /// count should read as plain light-grey text, as in the mockup.
+    @ToolbarContentBuilder
+    func khHideToolbarGlass() -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+    }
+}
+
+/// Dashed underline under the Library comic count, signalling it is tappable.
+private struct KHDashedUnderline: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return p
     }
 }
 
@@ -255,7 +285,6 @@ struct KHLibraryPillRow: View {
     @Binding var selection: KHLibraryTab
     let canReorder: Bool
     let onPick: () -> Void
-    let onGuestHold: () -> Void
     let onReorder: ([KHLibraryTab]) -> Void
     let onCommit: ([KHLibraryTab]) -> Void
     let onCancelDrag: () -> Void
@@ -263,7 +292,6 @@ struct KHLibraryPillRow: View {
     @State private var dragging: KHLibraryTab? = nil
     @State private var dragX: CGFloat = 0
     @State private var frames: [KHLibraryTab: CGRect] = [:]
-    @State private var guestHoldFired = false
 
     private struct FrameKey: PreferenceKey {
         static var defaultValue: [KHLibraryTab: CGRect] = [:]
@@ -328,22 +356,13 @@ struct KHLibraryPillRow: View {
         LongPressGesture(minimumDuration: 0.5)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("libPills")))
             .onEnded { _ in
-                guestHoldFired = false
                 if dragging == t {
                     dragging = nil
                     onCommit(tabs)
                 }
             }
             .onChanged { value in
-                guard canReorder else {
-                    if case .first(true) = value, !guestHoldFired {
-                        // A guest's hold: surface the info
-                        // sheet (Item E) rather than arming.
-                        guestHoldFired = true
-                        onGuestHold()
-                    }
-                    return
-                }
+                guard canReorder else { return }
                 switch value {
                 case .first(true):
                     if dragging == nil {
@@ -377,41 +396,6 @@ struct KHLibraryPillRow: View {
             next.insert(t, at: target)
             onReorder(next)
         }
-    }
-}
-
-/// Item E's info sheet: the Library's gestures in plain
-/// language, web-parity tone, plus the guest line.
-struct KHLibraryInfoView: View {
-    let signedIn: Bool
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Press and hold a tab pill, then drag to reorder the tabs. The Library opens on whichever tab is first.")
-                Text("Tap the icon beside All / Books / Issues to switch between list and cover views.")
-                Text("Use the letter rail on the right edge of the A–Z cover view to jump straight to a letter.")
-                if !signedIn {
-                    Text("Reordering is saved to your account, so it needs sign-in.")
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-                Spacer()
-            }
-            .font(.body)
-            .foregroundStyle(.white)
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
-            .navigationTitle("Using the Library")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -519,6 +503,9 @@ extension KHLibraryModeHost {
 /// series page as List mode.
 struct KHLibraryCoverTile: View {
     let lite: KHSeriesLite
+    /// Set by the A–Z grid so covers of any image shape stay inside
+    /// their column with the normal gaps between them.
+    var fixedCoverWidth: CGFloat? = nil
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
 
@@ -529,11 +516,18 @@ struct KHLibraryCoverTile: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
-                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                if let w = fixedCoverWidth {
+                    KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                        .frame(width: w, height: w * 1.5)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                        .aspectRatio(2.0 / 3.0, contentMode: .fill)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
                 Text(lite.n)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
@@ -551,86 +545,397 @@ struct KHLibraryCoverTile: View {
 }
 
 /// A cover grid over A–Z sections: same section data as the
-/// indexed list, covers side by side, several per row. Item E
-/// (Dec 30): the COVER view gets the letter rail the list
-/// view's UITableView index always had — a right-edge A–Z
-/// rail (iOS section-index style); tapping or scrubbing a
-/// letter jumps straight to that letter's section header.
-/// Letters with no section render dimmed and inert.
-struct KHLibraryCoverGrid: View {
+/// indexed list, covers side by side. Three covers per row on
+/// a closed Duo / narrow width, more when the grid is wider
+/// (unfolded Duo). The right-edge # A–Z rail jumps the grid
+/// to a letter on tap and follows the finger while dragging.
+///
+/// Backed by UICollectionView: SwiftUI's ScrollViewReader
+/// cannot scroll to a LazyVStack section that has not been
+/// realised yet, which is why tapping a distant letter did
+/// nothing. UICollectionView can scroll to any section.
+struct KHLibraryCoverGrid: UIViewRepresentable {
     let sections: [KHAZSection]
 
-    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
-    @State private var railLetter: String? = nil
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    /// Rail order: any non-A–Z section key first (e.g. "#"),
-    /// then A–Z. Every A–Z letter shows, present or not.
-    private var railLetters: [String] {
-        let present = sections.map(\.letter)
-        let extras = present.filter { !("A"..."Z").contains($0) }
-        return extras + (65...90).map { String(UnicodeScalar($0)) }
+    func makeUIView(context: Context) -> KHLibraryAZGridContainer {
+        let view = KHLibraryAZGridContainer()
+        context.coordinator.attach(view)
+        view.apply(sections: sections)
+        return view
     }
 
-    var body: some View {
-        ScrollViewReader { proxy in
-            ZStack(alignment: .trailing) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(sections, id: \.letter) { section in
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(section.letter)
-                                    .font(.title3.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 16)
-                                LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-                                    ForEach(section.rows, id: \.d) { lite in
-                                        KHLibraryCoverTile(lite: lite)
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                            }
-                            .id("azsec-" + section.letter)
-                        }
-                    }
-                    .padding(.vertical, 12)
-                    .padding(.trailing, 18)
-                }
-                // The letter rail: a narrow right-edge column.
-                // One drag gesture handles tap and scrub; the
-                // letter under the finger maps by position.
-                GeometryReader { geo in
-                    let letters = railLetters
-                    VStack(spacing: 0) {
-                        ForEach(letters, id: \.self) { letter in
-                            Text(letter)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(sections.contains { $0.letter == letter }
-                                                 ? Color.white : Color.white.opacity(0.25))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
-                    .frame(width: 16, height: geo.size.height)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { v in
-                                guard !letters.isEmpty else { return }
-                                let idx = min(max(0, Int(v.location.y / max(1, geo.size.height) * CGFloat(letters.count))), letters.count - 1)
-                                let letter = letters[idx]
-                                if letter != railLetter {
-                                    railLetter = letter
-                                    if sections.contains(where: { $0.letter == letter }) {
-                                        proxy.scrollTo("azsec-" + letter, anchor: .top)
-                                    }
-                                }
-                            }
-                            .onEnded { _ in railLetter = nil }
-                    )
-                }
-                .frame(width: 16)
-                .padding(.vertical, 8)
+    func updateUIView(_ view: KHLibraryAZGridContainer, context: Context) {
+        view.apply(sections: sections)
+    }
+
+    final class Coordinator {
+        func attach(_ view: KHLibraryAZGridContainer) {}
+    }
+}
+
+/// Column count for the A–Z cover grid. Narrow (closed Duo,
+/// phones): 3. Wider containers add columns, never fewer than 3.
+func khLibraryAZColumnCount(width: CGFloat) -> Int {
+    if width < 560 { return 3 }
+    let spacing: CGFloat = 12
+    let minCover: CGFloat = 118
+    let usable = max(0, width - 32 - 22)
+    let n = Int((usable + spacing) / (minCover + spacing))
+    return max(4, n)
+}
+
+private func khLibraryAZCoverWidth(_ width: CGFloat) -> CGFloat {
+    let cols = CGFloat(khLibraryAZColumnCount(width: width))
+    let available = width - 16 - 28 - (cols - 1) * 12
+    return max(1, floor(available / cols))
+}
+
+/// Deterministic grid: every section and every row starts at the same
+/// 16pt leading inset. Loaded cover images never change cell positions.
+private final class KHLibraryAZLayout: UICollectionViewLayout {
+    private var items: [[UICollectionViewLayoutAttributes]] = []
+    private var headers: [UICollectionViewLayoutAttributes] = []
+    private var contentSize: CGSize = .zero
+    private var dirty = true
+    private var cachedWidth: CGFloat = -1
+
+    override func invalidateLayout() {
+        dirty = true
+        super.invalidateLayout()
+    }
+
+    override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
+        dirty = true
+        super.invalidateLayout(with: context)
+    }
+
+    override func prepare() {
+        super.prepare()
+        guard let cv = collectionView else { return }
+        let width = cv.bounds.width
+        guard dirty || width != cachedWidth || items.count != cv.numberOfSections else { return }
+        dirty = false
+        cachedWidth = width
+
+        let cols = khLibraryAZColumnCount(width: width)
+        let w = khLibraryAZCoverWidth(width)
+        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: cv.traitCollection)
+        let count = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: cv.traitCollection)
+        let height = ceil(w * 1.5 + 5 + caption.lineHeight * 2 + 5 + count.lineHeight + 4)
+
+        items = []
+        headers = []
+        var y: CGFloat = 0
+        for section in 0..<cv.numberOfSections {
+            let kind = UICollectionView.elementKindSectionHeader
+            let header = UICollectionViewLayoutAttributes(
+                forSupplementaryViewOfKind: kind,
+                with: IndexPath(item: 0, section: section))
+            header.frame = CGRect(x: 0, y: y, width: width, height: 34)
+            headers.append(header)
+            y += 44
+
+            let n = cv.numberOfItems(inSection: section)
+            var row: [UICollectionViewLayoutAttributes] = []
+            row.reserveCapacity(n)
+            for item in 0..<n {
+                let col = item % cols
+                let line = item / cols
+                let attr = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: item, section: section))
+                attr.frame = CGRect(x: 16 + CGFloat(col) * (w + 12),
+                                    y: y + CGFloat(line) * (height + 14),
+                                    width: w, height: height)
+                row.append(attr)
+            }
+            items.append(row)
+            let lines = (n + cols - 1) / cols
+            if lines > 0 {
+                y += CGFloat(lines) * height + CGFloat(lines - 1) * 14
+            }
+            y += 18
+        }
+        contentSize = CGSize(width: width, height: y)
+    }
+
+    override var collectionViewContentSize: CGSize { contentSize }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard indexPath.section < items.count, indexPath.item < items[indexPath.section].count else { return nil }
+        return items[indexPath.section][indexPath.item]
+    }
+
+    override func layoutAttributesForSupplementaryView(ofKind elementKind: String, at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard elementKind == UICollectionView.elementKindSectionHeader,
+              indexPath.section < headers.count else { return nil }
+        return headers[indexPath.section]
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        var result: [UICollectionViewLayoutAttributes] = []
+        for section in items.indices {
+            let header = headers[section]
+            let end = section + 1 < headers.count ? headers[section + 1].frame.minY : contentSize.height
+            if end < rect.minY { continue }
+            if header.frame.minY > rect.maxY { break }
+            if header.frame.intersects(rect) { result.append(header) }
+            let row = items[section]
+            guard let first = row.first else { continue }
+            let cols = khLibraryAZColumnCount(width: cachedWidth)
+            let stride = first.frame.height + 14
+            let startLine = max(0, Int(floor((rect.minY - first.frame.minY - first.frame.height) / stride)))
+            var i = startLine * cols
+            while i < row.count {
+                let attr = row[i]
+                if attr.frame.minY > rect.maxY { break }
+                if attr.frame.intersects(rect) { result.append(attr) }
+                i += 1
             }
         }
+        return result
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        newBounds.width != collectionView?.bounds.width
+    }
+
+    override func targetContentOffset(forProposedContentOffset proposedContentOffset: CGPoint) -> CGPoint {
+        CGPoint(x: 0, y: proposedContentOffset.y)
+    }
+}
+
+/// UIKit container: the sectioned cover collection plus the
+/// letter rail overlaid on its trailing edge.
+final class KHLibraryAZGridContainer: UIView {
+    private var sections: [KHAZSection] = []
+    private let collection: UICollectionView
+    private let rail = KHLibraryLetterRail()
+    private var dataSource: UICollectionViewDiffableDataSource<String, String>!
+    private var rowsByID: [String: KHSeriesLite] = [:]
+
+    override init(frame: CGRect) {
+        let layout = KHLibraryAZLayout()
+        collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        super.init(frame: frame)
+        backgroundColor = .clear
+        collection.backgroundColor = .clear
+        clipsToBounds = true
+        collection.clipsToBounds = true
+        collection.alwaysBounceVertical = true
+        collection.alwaysBounceHorizontal = false
+        collection.showsHorizontalScrollIndicator = false
+        collection.isDirectionalLockEnabled = true
+        collection.contentInsetAdjustmentBehavior = .automatic
+        collection.translatesAutoresizingMaskIntoConstraints = false
+        rail.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(collection)
+        addSubview(rail)
+        NSLayoutConstraint.activate([
+            collection.topAnchor.constraint(equalTo: topAnchor),
+            collection.bottomAnchor.constraint(equalTo: bottomAnchor),
+            collection.leadingAnchor.constraint(equalTo: leadingAnchor),
+            collection.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rail.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            rail.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            rail.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rail.widthAnchor.constraint(equalToConstant: 22),
+        ])
+        configureDataSource()
+        rail.onLetter = { [weak self] letter in
+            self?.scroll(toRailLetter: letter)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private var lastWidth: CGFloat = 0
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if abs(bounds.width - lastWidth) > 0.5 {
+            lastWidth = bounds.width
+            collection.collectionViewLayout.invalidateLayout()
+            // Update visible tiles to the new column width (folding/unfolding).
+            if dataSource != nil {
+                var snap = dataSource.snapshot()
+                let visible = collection.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
+                snap.reconfigureItems(visible)
+                dataSource.apply(snap, animatingDifferences: false)
+            }
+        }
+    }
+
+    func apply(sections newSections: [KHAZSection]) {
+        // Tiles observe the store themselves, so an unchanged list
+        // needs no reload (the Library re-renders often while loading).
+        if !sections.isEmpty && newSections == sections { return }
+        let same = newSections.map(\.letter) == sections.map(\.letter)
+            && zip(newSections, sections).allSatisfy { $0.rows.map(\.d) == $1.rows.map(\.d) }
+        sections = newSections
+        rail.letters = railLetters()
+        rail.present = Set(newSections.map(\.letter))
+        guard !same || dataSource.snapshot().numberOfSections == 0 else {
+            // Still refresh cells in case covers changed.
+            var snap = dataSource.snapshot()
+            snap.reconfigureItems(snap.itemIdentifiers)
+            dataSource.apply(snap, animatingDifferences: false)
+            return
+        }
+        rowsByID.removeAll()
+        var snap = NSDiffableDataSourceSnapshot<String, String>()
+        for section in newSections {
+            snap.appendSections([section.letter])
+            var ids: [String] = []
+            for row in section.rows {
+                let id = section.letter + "|" + row.d
+                rowsByID[id] = row
+                ids.append(id)
+            }
+            snap.appendItems(ids, toSection: section.letter)
+        }
+        dataSource.apply(snap, animatingDifferences: false)
+    }
+
+    private func railLetters() -> [String] {
+        let present = sections.map(\.letter)
+        let extras = present.filter { !("A"..."Z").contains($0) }
+        return extras + (65...90).map { String(UnicodeScalar($0)!) }
+    }
+
+    private func configureDataSource() {
+        let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, id in
+            guard let self, let lite = self.rowsByID[id] else { return }
+            let w = khLibraryAZCoverWidth(self.collection.bounds.width)
+            cell.contentConfiguration = UIHostingConfiguration {
+                KHLibraryCoverTile(lite: lite, fixedCoverWidth: w)
+                    .frame(width: w, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .margins(.all, 0)
+            cell.backgroundConfiguration = .clear()
+            cell.clipsToBounds = true
+        }
+        dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collection) { cv, indexPath, id in
+            cv.dequeueConfiguredReusableCell(using: cellReg, for: indexPath, item: id)
+        }
+        let headerReg = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(
+            elementKind: UICollectionView.elementKindSectionHeader
+        ) { [weak self] cell, _, indexPath in
+            let letter = self?.sections.indices.contains(indexPath.section) == true
+                ? self!.sections[indexPath.section].letter : ""
+            cell.contentConfiguration = UIHostingConfiguration {
+                Text(letter)
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+            }
+            .margins(.all, 0)
+            cell.backgroundConfiguration = .clear()
+        }
+        dataSource.supplementaryViewProvider = { cv, kind, indexPath in
+            cv.dequeueConfiguredReusableSupplementary(using: headerReg, for: indexPath)
+        }
+    }
+
+    /// Jump so the chosen letter's section header sits at the top.
+    /// A letter with no section jumps to the next letter that has one,
+    /// so dragging across the rail moves continuously.
+    private func scroll(toRailLetter letter: String) {
+        guard !sections.isEmpty else { return }
+        let order = railLetters()
+        guard let want = order.firstIndex(of: letter) else { return }
+        var target: Int? = nil
+        for (i, section) in sections.enumerated() {
+            if let pos = order.firstIndex(of: section.letter), pos >= want {
+                target = i
+                break
+            }
+        }
+        if target == nil { target = sections.count - 1 }
+        guard let section = target else { return }
+        collection.layoutIfNeeded()
+        let indexPath = IndexPath(item: 0, section: section)
+        if let attrs = collection.collectionViewLayout.layoutAttributesForSupplementaryView(
+            ofKind: UICollectionView.elementKindSectionHeader, at: indexPath) {
+            let y = attrs.frame.minY - collection.adjustedContentInset.top
+            let minY = -collection.adjustedContentInset.top
+            let maxY = max(minY, collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
+            collection.setContentOffset(CGPoint(x: 0, y: min(max(y, minY), maxY)), animated: false)
+        } else if collection.numberOfItems(inSection: section) > 0 {
+            collection.scrollToItem(at: indexPath, at: .top, animated: false)
+        }
+    }
+}
+
+/// The vertical # A–Z index. Tracks touches directly so both a
+/// tap and a drag scrub jump the grid as the finger moves.
+final class KHLibraryLetterRail: UIView {
+    var letters: [String] = [] { didSet { if letters != oldValue { rebuild() } } }
+    var present: Set<String> = [] { didSet { if present != oldValue { rebuild() } } }
+    var onLetter: ((String) -> Void)?
+    private let stack = UIStackView()
+    private var lastLetter: String?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = false
+        stack.axis = .vertical
+        stack.distribution = .fillEqually
+        stack.alignment = .fill
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        accessibilityIdentifier = "library-letter-rail"
+        isAccessibilityElement = true
+        accessibilityLabel = "Letter index"
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func rebuild() {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for letter in letters {
+            let label = UILabel()
+            label.text = letter
+            label.textAlignment = .center
+            label.font = .systemFont(ofSize: 10, weight: .semibold)
+            label.textColor = present.contains(letter) ? .white : UIColor.white.withAlphaComponent(0.25)
+            stack.addArrangedSubview(label)
+        }
+    }
+
+    private func letter(at y: CGFloat) -> String? {
+        guard !letters.isEmpty, bounds.height > 0 else { return nil }
+        let idx = min(max(0, Int(y / bounds.height * CGFloat(letters.count))), letters.count - 1)
+        return letters[idx]
+    }
+
+    private func handle(_ touch: UITouch) {
+        guard let letter = letter(at: touch.location(in: self).y) else { return }
+        if letter != lastLetter {
+            lastLetter = letter
+            onLetter?(letter)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let t = touches.first { handle(t) }
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let t = touches.first { handle(t) }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        lastLetter = nil
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        lastLetter = nil
     }
 }
 
@@ -1459,11 +1764,12 @@ private struct LibraryDownloadsView: View {
                     } label: {
                         Text("Set Up Smart Downloads")
                             .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            .foregroundStyle(.white)
+                            .padding(12)
+                            .background(Color.white.opacity(0.16), in: Capsule())
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
+                    .buttonStyle(.plain)
                 }
             } else {
                 List {
