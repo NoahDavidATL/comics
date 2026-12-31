@@ -115,12 +115,30 @@ final class CharacterPageScreenshotTests: XCTestCase {
         }
         XCTAssertTrue(event.waitForExistence(timeout: 8), "Selected event did not appear")
         capture("14-events-after-scroll")
+        capture("15-events-after-change")
         if event.exists {
             print("SCREENSHOTS_EVENT: \(selectedTitle) frame=\(event.frame)")
             XCTAssertLessThan(event.frame.minY, app.frame.height * 0.30,
                               "Selected event did not scroll to the top")
             XCTAssertGreaterThan(event.frame.maxY, 0)
         }
+
+        // Capture the beginning of the timeline, where numbering starts.
+        let first = app.descendants(matching: .any).matching(identifier: "event-title-DNX").firstMatch
+        for _ in 0..<6 {
+            if first.exists && first.frame.minY > 100 && first.frame.minY < 260 { break }
+            let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            let delta: CGFloat = first.exists ? 160 - first.frame.minY : 300
+            let distance = max(-320, min(320, delta))
+            let startY: CGFloat = distance > 0 ? 200 : 520
+            let start = origin.withOffset(CGVector(dx: 180, dy: startY))
+            let end = origin.withOffset(CGVector(dx: 180, dy: startY + distance))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            settle(1)
+        }
+        settle(1)
+        capture("15-events-timeline-start")
+
     }
 
     private func text(_ format: String) -> XCUIElement {
