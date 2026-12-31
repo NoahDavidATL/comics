@@ -18,10 +18,19 @@ import UIKit
 // regular iPhones keep the system layout.
 
 extension View {
-    /// Compact the system navigation bar header on the closed iPhone Duo.
+    /// Shared screen-title header for Library, Search and Explore:
+    /// larger bold title (Noah, Dec 30 2026: "noticeably larger and
+    /// bold, similar in weight to Evening Edition on Home but a bit
+    /// smaller"), and a more compact header area on the closed Duo.
     func khCompactScreenHeader() -> some View {
         background(KHCompactHeaderProbe().frame(width: 0, height: 0).allowsHitTesting(false))
     }
+}
+
+/// Title font shared by the Library, Search and Explore headers.
+/// Home's "Evening Edition" is largeTitle bold (34pt); this is a bit smaller.
+enum KHScreenTitle {
+    static let font = UIFont.systemFont(ofSize: 28, weight: .bold)
 }
 
 private struct KHCompactHeaderProbe: UIViewControllerRepresentable {
@@ -41,15 +50,17 @@ private struct KHCompactHeaderProbe: UIViewControllerRepresentable {
 final class KHCompactHeaderController: UIViewController {
     /// Space left above the title text after compacting.
     private static let topGap: CGFloat = 12
-    /// How much shorter the bar becomes (split above and below the title).
-    private static let barShrink: CGFloat = 12
 
     private weak var observedBar: UINavigationBar?
     private var observation: NSKeyValueObservation?
     private var applying = false
-    private var originalBarHeight: CGFloat?
     private var appliedInset: CGFloat = 0
-    private var link: CADisplayLink?
+    private var styledBar: UINavigationBar?
+    private var savedStandard: UINavigationBarAppearance?
+    private var savedScrollEdge: UINavigationBarAppearance?
+    private var savedCompact: UINavigationBarAppearance?
+    private var savedCompactScrollEdge: UINavigationBarAppearance?
+    private var savedTitleAttributes: [NSAttributedString.Key: Any]?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -100,8 +111,14 @@ final class KHCompactHeaderController: UIViewController {
         let bar = nav.navigationBar
         observe(bar)
 
-        guard isClosedDuo(window), isRootScreen(nav) else {
+        guard isRootScreen(nav) else {
             restore()
+            return
+        }
+        applyTitleStyle(bar)
+
+        guard isClosedDuo(window) else {
+            restoreSpacing()
             return
         }
 
@@ -116,20 +133,9 @@ final class KHCompactHeaderController: UIViewController {
             appliedInset = -lift
         }
 
-        // Shorten the bar itself so there is less space under the title.
-        var frame = bar.frame
-        let currentHeight = frame.height
-        if originalBarHeight == nil || currentHeight > (originalBarHeight ?? 0) + 0.5 {
-            originalBarHeight = currentHeight
-        }
-        if let natural = originalBarHeight {
-            let target = max(32, natural - Self.barShrink)
-            if abs(currentHeight - target) > 0.5 {
-                frame.size.height = target
-                bar.frame = frame
-                bar.setNeedsLayout()
-            }
-        }
+        // The larger title needs the bar's height, so the bar itself is
+        // not shortened; the compacting comes from removing the unused
+        // top safe area above it.
     }
 
     /// Only the root screen of the stack gets the compact header.
@@ -145,16 +151,53 @@ final class KHCompactHeaderController: UIViewController {
         }
     }
 
+    private func applyTitleStyle(_ bar: UINavigationBar) {
+        guard styledBar !== bar else { return }
+        restoreTitleStyle()
+        styledBar = bar
+        savedStandard = bar.standardAppearance
+        savedScrollEdge = bar.scrollEdgeAppearance
+        savedCompact = bar.compactAppearance
+        savedCompactScrollEdge = bar.compactScrollEdgeAppearance
+        savedTitleAttributes = bar.titleTextAttributes
+
+        func styled(_ base: UINavigationBarAppearance?) -> UINavigationBarAppearance {
+            let appearance = (base ?? bar.standardAppearance).copy()
+            var attrs = appearance.titleTextAttributes
+            attrs[.font] = KHScreenTitle.font
+            attrs[.foregroundColor] = UIColor.white
+            appearance.titleTextAttributes = attrs
+            return appearance
+        }
+        bar.standardAppearance = styled(bar.standardAppearance)
+        bar.scrollEdgeAppearance = styled(bar.scrollEdgeAppearance ?? bar.standardAppearance)
+        if let compact = bar.compactAppearance { bar.compactAppearance = styled(compact) }
+        var attrs = bar.titleTextAttributes ?? [:]
+        attrs[.font] = KHScreenTitle.font
+        attrs[.foregroundColor] = UIColor.white
+        bar.titleTextAttributes = attrs
+    }
+
+    private func restoreTitleStyle() {
+        guard let bar = styledBar else { return }
+        if let savedStandard { bar.standardAppearance = savedStandard }
+        bar.scrollEdgeAppearance = savedScrollEdge
+        bar.compactAppearance = savedCompact
+        bar.compactScrollEdgeAppearance = savedCompactScrollEdge
+        bar.titleTextAttributes = savedTitleAttributes
+        styledBar = nil
+    }
+
     func restore() {
+        restoreTitleStyle()
+        restoreSpacing()
+    }
+
+    private func restoreSpacing() {
         guard let nav = navigationControllerAbove() else { return }
         if appliedInset != 0 {
             nav.additionalSafeAreaInsets.top = 0
             appliedInset = 0
-        }
-        if let natural = originalBarHeight, let bar = observedBar, abs(bar.frame.height - natural) > 0.5 {
-            var frame = bar.frame
-            frame.size.height = natural
-            bar.frame = frame
         }
     }
 }
