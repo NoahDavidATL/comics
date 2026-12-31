@@ -44,54 +44,53 @@ final class HomeHeroCreditsScreenshotTests: XCTestCase {
 
     /// Home only, so this capture stays short.
     func testA_MainScreens() throws {
+        let launchStart = Date()
         launchToHome()
-        settle(10) // let hero art load
-        let creditPredicate = NSPredicate(format:
-            "label CONTAINS[c] 'Written By:' OR label CONTAINS[c] 'Drawn By:' OR label CONTAINS[c] 'Created By:'")
-        let creditText = app.staticTexts.matching(creditPredicate).firstMatch
-        let creator = app.buttons["Giovan Battista Carpi"].firstMatch
-        waitForAny([creditText, creator], timeout: 25)
+        let launchSeconds = Date().timeIntervalSince(launchStart)
+        print("LAUNCH_TO_HOME_SECONDS: \(String(format: "%.2f", launchSeconds))")
+        XCTAssertLessThan(launchSeconds, 30.0, "Home took too long to become responsive on launch")
+        settle(8) // let hero art load
+
+        // Verify hero art container fills within the screen width and never overflows.
+        let heroArt = app.otherElements["hero-art-block"].firstMatch
+        if heroArt.waitForExistence(timeout: 5) {
+            let winW = app.frame.width
+            let artFrame = heroArt.frame
+            print("HERO_ART_FRAME: x=\(artFrame.minX) w=\(artFrame.width) maxX=\(artFrame.maxX) winW=\(winW)")
+            XCTAssertLessThanOrEqual(artFrame.width, winW + 1.0, "Hero art overflows screen width")
+            XCTAssertLessThanOrEqual(artFrame.maxX, app.frame.maxX + 1.0, "Hero art extends past right screen edge")
+        }
+        // 1. Default collapsed state: description truncated, NO credits box visible.
+        let creditsEl = app.staticTexts["hero-credits-text"].firstMatch
+        XCTAssertFalse(creditsEl.exists, "Credits box should be hidden by default before expanding hero info")
+        let infoBtn = app.buttons["hero-info-button"].firstMatch
+        XCTAssertTrue(infoBtn.waitForExistence(timeout: 10), "Hero Info (i) button should exist")
         capture("01-home")
 
-        // Scroll slightly so a multi-line credit block is fully visible
-        // on the same Home screen.
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.80))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.35))
-        start.press(forDuration: 0.05, thenDragTo: end)
+        // 2. Tap Info (i) button to expand description and reveal creator credits.
+        infoBtn.tap()
         settle(2)
+        // Wait for issue credits if still streaming in.
+        _ = creditsEl.waitForExistence(timeout: 20)
+        if creditsEl.exists {
+            let cf = creditsEl.frame
+            print("HERO_CREDITS_FRAME: x=\(cf.minX) w=\(cf.width) maxX=\(cf.maxX) winW=\(app.frame.width)")
+            XCTAssertLessThanOrEqual(cf.maxX, app.frame.maxX + 1.0, "Hero credits box extends past right screen edge")
+        }
         capture("02-home-credits")
-        print("SCREENSHOTS_CREDITS: text=\(creditText.exists) creator=\(creator.exists)")
 
-        let toggle = app.buttons["hero-credits-toggle"].firstMatch
-        let expandedExists = toggle.waitForExistence(timeout: 10)
-        XCTAssertTrue(expandedExists, "The credits box has no expansion control")
-        if expandedExists {
-            toggle.tap()
+        // Scroll slightly so the full expanded description + credits box are clearly framed.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.80))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.45))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        settle(1)
+        capture("03-home-credits-expanded")
+
+        // 3. Tap Info (i) again to collapse description and hide credits box.
+        if infoBtn.exists && infoBtn.isHittable {
+            infoBtn.tap()
             settle(1)
-            XCTAssertEqual(toggle.label, "Collapse credits")
-
-            // Keep the expanded credits in view if their height grew.
-            let credits = app.staticTexts["hero-credits-text"].firstMatch
-            if credits.exists && credits.frame.maxY > app.frame.maxY - 20 {
-                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.70))
-                let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.48))
-                from.press(forDuration: 0.05, thenDragTo: to)
-                settle(1)
-            }
-            capture("03-home-credits-expanded")
-            for name in ["Giovan Battista Carpi", "Alessandro Sisti", "Andrea Freccero",
-                         "Giuseppe Zironi", "Guido Scala", "Manuela Razzi",
-                         "Marco Forcelloni", "Nicola Tosolini", "Stefano Turconi",
-                         "Graziano Barbaro"] {
-                let linked = app.links.matching(NSPredicate(format: "label == %@", name)).count > 0
-                print("SCREENSHOTS_CREATOR_LINK: \(name)=\(linked)")
-            }
-
-            if toggle.exists && toggle.isHittable {
-                toggle.tap()
-                settle(1)
-                XCTAssertEqual(toggle.label, "Expand credits")
-            }
+            XCTAssertFalse(creditsEl.exists, "Credits box should hide again when collapsed")
         }
 
         let newSeries = app.staticTexts["New Series"].firstMatch

@@ -7,7 +7,7 @@ name: iOS Screenshots
 
 on:
   push:
-    branches: ['cb/home-new-series-row', 'cb/parity-step2', 'cb/character-page', 'cb/ios-screenshots', 'cb/library-header', 'cb/home-hero-credits', 'cb/explore-polish', 'cb/gold-progress']
+    branches: ['cb/home-new-series-row', 'cb/parity-step2', 'cb/character-page', 'cb/ios-screenshots', 'cb/library-header', 'cb/home-hero-credits', 'cb/explore-polish', 'cb/gold-progress', 'cb/fix-launch-freeze']
   workflow_dispatch:
     inputs:
       suite:
@@ -152,6 +152,9 @@ jobs:
           fi
           if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/home-new-series-row" ]; then
             REQUESTED="home-new-series-row"
+          fi
+          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/fix-launch-freeze" ]; then
+            REQUESTED="home-hero-credits"
           fi
           case "$REQUESTED" in
             home-new-series-row) SUITE="ComicsUITests/HomeNewSeriesRowScreenshotTests"; REQUIRED="01-home-new-series-row 02-home-new-series-scrolled" ;;

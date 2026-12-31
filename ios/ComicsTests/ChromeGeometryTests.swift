@@ -373,7 +373,7 @@ final class ChromeGeometryTests: XCTestCase {
                           "\(marker): card top corners not square for full-bleed art")
             XCTAssertTrue(slice.contains("khHeroMetaText"),
                           "\(marker): tag line not using the shared meta text")
-            XCTAssertTrue(slice.contains("KHHeroCreditText(segments: credSegs)"),
+            XCTAssertTrue(slice.contains("KHHeroCreditText(segments: credSegs"),
                           "\(marker): credit container missing")
             XCTAssertTrue(slice.contains(".padding(.horizontal, 12)"),
                           "\(marker): text block lost its 12pt inset")

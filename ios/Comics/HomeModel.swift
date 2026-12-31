@@ -3602,6 +3602,23 @@ func khHeroLogoMaxWidth(cardWidth: Double, railSide: KHBarSide?,
                      railStrip: railStrip).width
 }
 
+/// Bounds a measured hero card width to the active window width so
+/// neither a stale pre-fold measurement nor an unconstrained child
+/// can push the hero art or text column past the screen edge.
+func khHeroConstrainedWidth(measured: Double, windowWidth: Double) -> Double {
+    let win = max(0, windowWidth)
+    if measured > 0 {
+        return win > 0 ? min(measured, win) : measured
+    }
+    return win
+}
+
+/// Exact width for the hero artwork container: fills the available
+/// container width up to the window width, never overflowing beyond it.
+func khHeroArtFrameWidth(containerWidth: Double, windowWidth: Double) -> Double {
+    khHeroConstrainedWidth(measured: containerWidth, windowWidth: windowWidth)
+}
+
 // MARK: - Item K: wide-row spacing (Noah's Home rhythm rule)
 //
 // Wide-card sections (rows rendered as wide pitch cards:

@@ -160,12 +160,13 @@ enum KHOfflineLaunch {
     static func probe() async -> Bool {
         let t = Int(Date().timeIntervalSince1970 * 1000)
         guard let url = URL(string: khSiteOrigin + "/api/connection?t=\(t)") else { return true }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
         req.httpMethod = "GET"
         do {
             let (_, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { return false }
-            return http.statusCode < 500
+            // Any HTTP response means the device is online; transient 5xx
+            // server errors must not bounce an online launch to Downloads.
+            return resp is HTTPURLResponse
         } catch {
             return false
         }
