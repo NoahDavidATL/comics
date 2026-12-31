@@ -2426,7 +2426,7 @@ struct NativeCharView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Step \(row.n)" + (row.tie != 0 ? " \u{00B7} Side Story" : ""))
                         .font(.caption2.bold()).foregroundStyle(.white.opacity(0.55))
-                    Text(khBookName(row.path))
+                    Text(store.r9CoTitles[row.path.hasPrefix(khComicsRoot) ? String(row.path.dropFirst(khComicsRoot.count)) : row.path] ?? khBookName(row.path))
                         .font(.subheadline).foregroundStyle(.white).lineLimit(2)
                     if !row.lab.isEmpty {
                         Text(row.lab).font(.caption2).foregroundStyle(.white.opacity(0.6))
