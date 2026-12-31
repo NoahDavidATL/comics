@@ -1099,6 +1099,10 @@ struct HeroCardView: View {
     /// Build 101: the card's measured width (for the text
     /// column), captured by onGeometryChange on the card.
     @State private var cardWidth: Double = 0
+    /// Distance from the hero card's trailing edge to the
+    /// window's trailing edge (0 when the card is full-bleed).
+    @State private var cardTrailingGap: Double = 0
+    @State private var trailingSafeInset: Double = 0
 
     /// heroCta's inputs: the series' books from the issue
     /// index (quickBooks) and the /api/last recent list.
@@ -1154,10 +1158,31 @@ struct HeroCardView: View {
     /// Item N: the hero's release label (shared
     /// formatter): the series' books, or the event's
     /// parts for an event hero.
+    /// Books the showcase credit and release describe:
+    /// an event's parts (pitch evparts, else the r10 event's
+    /// explicit paths), or the series' own books.
+    private var heroCreditPaths: [String] {
+        khHeroShowcasePaths(
+            pitch: pitch,
+            events: store.events,
+            iss: store.iss ?? [:],
+            seriesBooks: books)
+    }
+
+    private var heroCreditText: String {
+        khHeroCreditSource(cr: pitch.cr, paths: heroCreditPaths, iss: store.iss ?? [:])
+    }
+
+    /// Item N: the hero's release label. An issue / one-shot
+    /// shows its month and year; a series or event shows the
+    /// years it ran.
     private var heroRelease: (label: String, year: Int)? {
-        let paths = pitch.ev ? pitch.evparts.map(khFullPath)
-            : (books ?? [pitch.path])
-        return khReleaseLabel(iss: store.iss ?? [:], paths: paths)
+        khHeroShowcaseRelease(
+            isEvent: pitch.ev,
+            oneShot: pitch.oneShot,
+            years: pitch.years,
+            paths: heroCreditPaths,
+            iss: store.iss ?? [:])
     }
 
     private var artURL: String? {
@@ -1223,6 +1248,24 @@ struct HeroCardView: View {
                 cardWidth = newWidth
             }
         }
+        .onGeometryChange(for: Double.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            let windowWidth = Double(UIScreen.main.bounds.width)
+            return max(0, windowWidth - Double(frame.maxX))
+        } action: { gap in
+            if abs(gap - cardTrailingGap) > 0.5 {
+                cardTrailingGap = gap
+            }
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { trailingSafeInset = Double(proxy.safeAreaInsets.trailing) }
+                    .onChange(of: proxy.safeAreaInsets.trailing) { _, newValue in
+                        trailingSafeInset = Double(newValue)
+                    }
+            }
+        )
     }
 
     /// The art block's height: the art stands alone now,
@@ -1251,10 +1294,35 @@ struct HeroCardView: View {
     /// reading. Build 101: the column frames the text
     /// block BELOW the art instead of the overlay stack.
     private var column: (leading: Double, trailing: Double, width: Double) {
-        khHeroTextColumn(
+        var side = router.systemBarReading?.side
+        var strip = Double(router.systemBarReading?.occupiedStrip ?? 0)
+        // The closed Duo's rail is on the trailing edge. If the
+        // bar reading has not classified the rail yet, a large
+        // trailing safe-area inset is the same strip.
+        if side == nil && trailingSafeInset >= 44 {
+            side = .trailing
+            strip = max(strip, trailingSafeInset)
+        }
+        var col = khHeroTextColumn(
             cardWidth: textAreaWidth,
-            railSide: router.systemBarReading?.side,
-            railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
+            railSide: side,
+            railStrip: strip)
+        if side == .trailing && strip > 0 {
+            // The text block already adds 12pt outside the
+            // column. Clear the rail from the window's trailing
+            // edge, including when the card itself is flush
+            // with that edge.
+            let need = khHeroRailTrailingInset(
+                strip: strip,
+                outerTrailing: 12,
+                cardTrailingGap: cardTrailingGap)
+            if need > col.trailing {
+                let extra = need - col.trailing
+                col.trailing = need
+                col.width = max(0, col.width - extra)
+            }
+        }
+        return col
     }
 
     /// The hero's open action (web's data-hseries on the
@@ -1537,7 +1605,7 @@ struct HeroCardView: View {
                 // white + underlined like the web's links
                 // (Item 11).
                 let credSegs = khHeroCreditSegments(
-                    cr: pitch.cr, names: heroCreatorNames,
+                    cr: heroCreditText, names: heroCreatorNames,
                     release: heroRelease)
                 if !credSegs.isEmpty {
                     // Build 105, Item 25 (Noah): the credit
@@ -2149,6 +2217,10 @@ struct EditionHeroView: View {
     /// Build 101: the card's measured width (for the text
     /// column), captured by onGeometryChange on the card.
     @State private var cardWidth: Double = 0
+    /// Distance from the hero card's trailing edge to the
+    /// window's trailing edge (0 when the card is full-bleed).
+    @State private var cardTrailingGap: Double = 0
+    @State private var trailingSafeInset: Double = 0
 
     private var artURL: String? {
         if let u = khEditionAbsURL(art) { return u }
@@ -2172,9 +2244,25 @@ struct EditionHeroView: View {
         return Array(names)
     }
 
+    private var heroCreditPaths: [String] {
+        khHeroShowcasePaths(
+            pitch: pitch,
+            events: store.events,
+            iss: store.iss ?? [:],
+            seriesBooks: nil)
+    }
+
+    private var heroCreditText: String {
+        khHeroCreditSource(cr: pitch.cr, paths: heroCreditPaths, iss: store.iss ?? [:])
+    }
+
     private var heroRelease: (label: String, year: Int)? {
-        let paths = pitch.ev ? pitch.evparts.map(khFullPath) : [pitch.path]
-        return khReleaseLabel(iss: store.iss ?? [:], paths: paths)
+        khHeroShowcaseRelease(
+            isEvent: pitch.ev,
+            oneShot: pitch.oneShot,
+            years: pitch.years,
+            paths: heroCreditPaths,
+            iss: store.iss ?? [:])
     }
 
     /// Build 101, Item 19: same restructure as
@@ -2202,6 +2290,24 @@ struct EditionHeroView: View {
                 cardWidth = newWidth
             }
         }
+        .onGeometryChange(for: Double.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            let windowWidth = Double(UIScreen.main.bounds.width)
+            return max(0, windowWidth - Double(frame.maxX))
+        } action: { gap in
+            if abs(gap - cardTrailingGap) > 0.5 {
+                cardTrailingGap = gap
+            }
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { trailingSafeInset = Double(proxy.safeAreaInsets.trailing) }
+                    .onChange(of: proxy.safeAreaInsets.trailing) { _, newValue in
+                        trailingSafeInset = Double(newValue)
+                    }
+            }
+        )
     }
 
     /// The art block's height (see HeroCardView).
@@ -2220,10 +2326,35 @@ struct EditionHeroView: View {
     /// local hero (khHeroTextColumn), now framing the
     /// text block below the art.
     private var column: (leading: Double, trailing: Double, width: Double) {
-        khHeroTextColumn(
+        var side = router.systemBarReading?.side
+        var strip = Double(router.systemBarReading?.occupiedStrip ?? 0)
+        // The closed Duo's rail is on the trailing edge. If the
+        // bar reading has not classified the rail yet, a large
+        // trailing safe-area inset is the same strip.
+        if side == nil && trailingSafeInset >= 44 {
+            side = .trailing
+            strip = max(strip, trailingSafeInset)
+        }
+        var col = khHeroTextColumn(
             cardWidth: textAreaWidth,
-            railSide: router.systemBarReading?.side,
-            railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
+            railSide: side,
+            railStrip: strip)
+        if side == .trailing && strip > 0 {
+            // The text block already adds 12pt outside the
+            // column. Clear the rail from the window's trailing
+            // edge, including when the card itself is flush
+            // with that edge.
+            let need = khHeroRailTrailingInset(
+                strip: strip,
+                outerTrailing: 12,
+                cardTrailingGap: cardTrailingGap)
+            if need > col.trailing {
+                let extra = need - col.trailing
+                col.trailing = need
+                col.width = max(0, col.width - extra)
+            }
+        }
+        return col
     }
 
     /// Build 105, Item 24 (Noah: "The word one shot is
@@ -2384,7 +2515,7 @@ struct EditionHeroView: View {
                     // (This hero previously showed the raw
                     // credit sentence ABOVE the buttons.)
                     let credSegs = khHeroCreditSegments(
-                        cr: pitch.cr, names: heroCreatorNames,
+                        cr: heroCreditText, names: heroCreatorNames,
                         release: heroRelease)
                     if !credSegs.isEmpty {
                         // Build 105, Items 25+26: the

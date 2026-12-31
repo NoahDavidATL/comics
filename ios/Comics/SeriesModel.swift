@@ -847,3 +847,148 @@ func khSmallCapCreditLabels(_ segments: [KHCredSegment]) -> [KHCredSegment] {
     }
     return out
 }
+
+
+// MARK: - Home hero credits fallback (CB-151)
+
+/// Join person names the way the pitch credits do:
+/// "A", "A and B", "A, B and C".
+func khJoinCreditNames(_ names: [String]) -> String {
+    if names.isEmpty { return "" }
+    if names.count == 1 { return names[0] }
+    if names.count == 2 { return names[0] + " and " + names[1] }
+    return names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
+}
+
+/// When the showcase pitch has no credit sentence, build one
+/// from the real issues.json writer/artist fields of the
+/// books involved. Never invents names: books with no credit
+/// are skipped, and an empty result stays empty.
+func khHeroCreditsFromIssues(paths: [String], iss: [String: KHIssueMeta]) -> String {
+    var writers: [String] = []
+    var artists: [String] = []
+    var seenW = Set<String>()
+    var seenA = Set<String>()
+    for p in paths {
+        let rel = p.hasPrefix(khComicsRoot) ? String(p.dropFirst(khComicsRoot.count)) : p
+        guard let meta = iss[rel] ?? iss[p] else { continue }
+        for n in khSplitCreditNames(meta.w) {
+            let key = n.lowercased()
+            if seenW.insert(key).inserted { writers.append(n) }
+        }
+        for n in khSplitCreditNames(meta.a) {
+            let key = n.lowercased()
+            if seenA.insert(key).inserted { artists.append(n) }
+        }
+    }
+    var parts: [String] = []
+    if !writers.isEmpty { parts.append("Written by " + khJoinCreditNames(writers)) }
+    if !artists.isEmpty { parts.append("drawn by " + khJoinCreditNames(artists)) }
+    if parts.isEmpty { return "" }
+    return parts.joined(separator: ", ") + "."
+}
+
+/// Pitch credit if present; otherwise the issues.json credits
+/// of the showcase books.
+func khHeroCreditSource(cr: String, paths: [String], iss: [String: KHIssueMeta]) -> String {
+    let trimmed = cr.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty { return trimmed }
+    return khHeroCreditsFromIssues(paths: paths, iss: iss)
+}
+
+/// Books of one series directory, from issues.json keys.
+func khSeriesIssuePaths(dir: String, iss: [String: KHIssueMeta]) -> [String] {
+    let relDir = dir.hasPrefix(khComicsRoot) ? String(dir.dropFirst(khComicsRoot.count)) : dir
+    let prefix = relDir.hasSuffix("/") ? relDir : relDir + "/"
+    return iss.keys.filter { $0.hasPrefix(prefix) && !$0.dropFirst(prefix.count).contains("/") }.sorted()
+}
+
+/// Release label for the showcase credit.
+/// An issue / one-shot: month and year ("Sep 2023").
+/// A series or event: the years it ran ("2023–2024"),
+/// preferring the pitch's own years when present.
+func khHeroShowcaseRelease(
+    isEvent: Bool,
+    oneShot: Bool,
+    years: String,
+    paths: [String],
+    iss: [String: KHIssueMeta]
+) -> (label: String, year: Int)? {
+    let span = years.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isRun = isEvent || (!oneShot && paths.count > 1)
+    if isRun && !span.isEmpty {
+        let digits = span.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        if let first = digits.first {
+            let label = span.replacingOccurrences(of: "-", with: "–")
+            return (label, first)
+        }
+    }
+    guard let computed = khReleaseLabel(iss: iss, paths: paths) else {
+        if isRun, let y = paths.compactMap({ p -> Int? in
+            let rel = p.hasPrefix(khComicsRoot) ? String(p.dropFirst(khComicsRoot.count)) : p
+            guard let d = iss[rel]?.date, d.count >= 4 else { return nil }
+            return Int(d.prefix(4))
+        }).min() {
+            return ("\(y)", y)
+        }
+        return nil
+    }
+    if isRun {
+        // Expand the abbreviated span "2025-26" to "2025–2026".
+        let label = computed.label
+        if let dash = label.firstIndex(of: "-"),
+           label[..<dash].count == 4,
+           let start = Int(label[..<dash]),
+           let endShort = Int(label[label.index(after: dash)...]),
+           endShort < 100 {
+            let end = (start / 100) * 100 + endShort
+            let fullEnd = end < start ? end + 100 : end
+            return ("\(start)–\(fullEnd)", start)
+        }
+        return computed
+    }
+    return computed
+}
+
+/// Trailing inset, inside the hero text area, that keeps text
+/// clear of a trailing rail. `outerTrailing` is padding already
+/// applied outside the column (the text block's 12pt inset).
+/// `cardTrailingGap` is the distance from the card's trailing
+/// edge to the window's trailing edge.
+func khHeroRailTrailingInset(
+    strip: Double,
+    outerTrailing: Double,
+    cardTrailingGap: Double,
+    gap: Double = 8
+) -> Double {
+    max(0, strip + gap - outerTrailing - cardTrailingGap)
+}
+
+/// Paths whose issues.json records supply the showcase
+/// credits and release dates.
+func khHeroShowcasePaths(
+    pitch: KHPitch,
+    events: [KHEvent],
+    iss: [String: KHIssueMeta],
+    seriesBooks: [String]?
+) -> [String] {
+    if pitch.ev {
+        if !pitch.evparts.isEmpty {
+            return pitch.evparts.map(khFullPath)
+        }
+        let eid = pitch.evid ?? pitch.id
+        if let ev = events.first(where: { $0.id == eid || $0.id == pitch.id }) {
+            let paths = ev.o.compactMap { part -> String? in
+                guard let rel = part.explicit, !rel.isEmpty else { return nil }
+                return khFullPath(rel)
+            }
+            if !paths.isEmpty { return paths }
+        }
+        if !pitch.path.isEmpty { return [khFullPath(pitch.path)] }
+        return []
+    }
+    if let seriesBooks, !seriesBooks.isEmpty { return seriesBooks }
+    let series = khSeriesIssuePaths(dir: pitch.dir, iss: iss)
+    if !series.isEmpty { return series }
+    return pitch.path.isEmpty ? [] : [khFullPath(pitch.path)]
+}
