@@ -86,7 +86,7 @@ final class ScreenshotTests: XCTestCase {
         capture("04-library-downloads")
 
         // 05 Search (toolbar magnifier presents the native search scene)
-        if tapFirst(app.buttons["Search"], fallback: nil, timeout: 15) {
+        if tapFirst(app.buttons.matching(NSPredicate(format: "label == %@", "Search")), fallback: nil, timeout: 15) {
             _ = app.textFields.firstMatch.waitForExistence(timeout: 20)
             settle(3)
         }
