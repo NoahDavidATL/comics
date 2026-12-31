@@ -48,18 +48,18 @@ private struct KHCompactHeaderProbe: UIViewControllerRepresentable {
 }
 
 final class KHCompactHeaderController: UIViewController {
-    /// Space left above the title text after compacting.
-    private static let lift: CGFloat = 24
-    /// Points trimmed from the bottom of the header band.
-    private static let bottomTrim: CGFloat = 10
+    /// Move the whole bar up into the empty band at the top of the closed Duo.
+    private static let lift: CGFloat = 22
+    /// Further amount cut from the space below the title.
+    private static let bottomTrim: CGFloat = 6
 
     private weak var observedBar: UINavigationBar?
     private var observation: NSKeyValueObservation?
     private var applying = false
-    private var appliedInset: CGFloat = 0
-    /// Top safe area before any adjustment, captured once.
-    private var naturalBarY: CGFloat?
-    private var naturalBarHeight: CGFloat?
+    private weak var adjustedHost: UIViewController?
+    private var adjustedHostOriginalInset: CGFloat = 0
+    private weak var adjustedBar: UINavigationBar?
+
     private var styledBar: UINavigationBar?
     private var savedStandard: UINavigationBarAppearance?
     private var savedScrollEdge: UINavigationBarAppearance?
@@ -135,30 +135,44 @@ final class KHCompactHeaderController: UIViewController {
         applying = true
         defer { applying = false }
 
-        // The closed Duo keeps a tall empty band above the inline title,
-        // and the bar extends well below it. Pull the bar up and shorten
-        // it, then lift the screen content by the same amount so it stays
-        // just under the bar.
-        if naturalBarY == nil {
-            naturalBarY = bar.frame.minY
-            naturalBarHeight = bar.frame.height
+        // UINavigationController resets the bar's frame during its own
+        // layout, but a transform stays applied. Move the bar (title and
+        // buttons together) up, and move the screen content up by the
+        // same amount plus a little more to trim the space under the title.
+        let barShift = CGAffineTransform(translationX: 0, y: -Self.lift)
+        if bar.transform != barShift {
+            bar.transform = barShift
         }
-        let naturalBottom = (naturalBarY ?? 0) + (naturalBarHeight ?? bar.frame.height)
-        // The bar starts at the top of the screen; the empty band is
-        // inside it. Slide the whole bar up so the title sits near the
-        // top, and shorten it so less space remains under the title.
-        let targetY = (naturalBarY ?? 0) - Self.lift
-        let targetHeight = max(44, (naturalBarHeight ?? bar.frame.height) - Self.bottomTrim)
-        var frame = bar.frame
-        if abs(frame.minY - targetY) > 0.5 || abs(frame.height - targetHeight) > 0.5 {
-            frame.origin.y = targetY
-            frame.size.height = targetHeight
-            bar.frame = frame
+        adjustedBar = bar
+
+        // Hide the bottom strip of the bar's background so the dark band
+        // ends where the moved-up content begins.
+        let visibleBottom = bar.bounds.height - Self.bottomTrim
+        let maskFrame = CGRect(x: -100, y: -200,
+                               width: bar.bounds.width + 200,
+                               height: 200 + visibleBottom)
+        let mask = bar.layer.mask ?? CALayer()
+        if bar.layer.mask == nil || mask.frame != maskFrame {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            mask.backgroundColor = UIColor.black.cgColor
+            mask.frame = maskFrame
+            bar.layer.mask = mask
+            CATransaction.commit()
         }
-        // Do not pull the content up separately: the content already
-        // follows the navigation bar, and an extra negative inset slid
-        // the chips and pills underneath the title.
-        _ = naturalBottom
+
+        if let host = nav.viewControllers.first {
+            if adjustedHost !== host {
+                restoreContentInset()
+                adjustedHost = host
+                adjustedHostOriginalInset = host.additionalSafeAreaInsets.top
+            }
+            let target = adjustedHostOriginalInset - (Self.lift + Self.bottomTrim)
+            if abs(host.additionalSafeAreaInsets.top - target) > 0.5 {
+                host.additionalSafeAreaInsets.top = target
+            }
+        }
+
     }
 
     /// Only the root screen of the stack gets the compact header.
@@ -185,7 +199,7 @@ final class KHCompactHeaderController: UIViewController {
         savedTitleAttributes = bar.titleTextAttributes
 
         func styled(_ base: UINavigationBarAppearance?) -> UINavigationBarAppearance {
-            let appearance = ((base ?? bar.standardAppearance).copy() as! UINavigationBarAppearance)
+            let appearance = (base ?? bar.standardAppearance).copy()
             var attrs = appearance.titleTextAttributes
             attrs[.font] = KHScreenTitle.font
             attrs[.foregroundColor] = UIColor.white
@@ -216,19 +230,19 @@ final class KHCompactHeaderController: UIViewController {
         restoreSpacing()
     }
 
+    private func restoreContentInset() {
+        if let host = adjustedHost {
+            host.additionalSafeAreaInsets.top = adjustedHostOriginalInset
+        }
+        adjustedHost = nil
+    }
+
     private func restoreSpacing() {
-        guard let nav = navigationControllerAbove() else { return }
-        if appliedInset != 0 {
-            nav.topViewController?.additionalSafeAreaInsets.top = 0
-            appliedInset = 0
+        restoreContentInset()
+        if let bar = adjustedBar {
+            bar.transform = .identity
+            bar.layer.mask = nil
         }
-        if let y = naturalBarY, let h = naturalBarHeight, let bar = observedBar {
-            var frame = bar.frame
-            if abs(frame.minY - y) > 0.5 || abs(frame.height - h) > 0.5 {
-                frame.origin.y = y
-                frame.size.height = h
-                bar.frame = frame
-            }
-        }
+        adjustedBar = nil
     }
 }
