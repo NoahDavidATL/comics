@@ -135,23 +135,17 @@ jobs:
           set +e
           run_tests -only-testing:ComicsUITests
           STATUS=$?
-          ONLY=()
-          for f in 01-home 02-explore 03-library-az 04-library-downloads 05-search; do
-            if [ ! -s ../screenshot-output/$f.png ]; then
-              ONLY=(-only-testing:ComicsUITests/ScreenshotTests/testA_MainScreens)
-              break
-            fi
+          MISSING=0
+          for f in 01-home 02-explore 03-library-az 04-library-downloads 05-search 07-explore-characters 08-character; do
+            [ -s ../screenshot-output/$f.png ] || MISSING=1
           done
-          if [ ! -s ../screenshot-output/07-explore-characters.png ] || [ ! -s ../screenshot-output/08-character.png ]; then
-            ONLY+=(-only-testing:ComicsUITests/ScreenshotTests/testB_CharacterScreens)
-          fi
-          if [ ${#ONLY[@]} -gt 0 ]; then
+          if [ "$MISSING" = "1" ]; then
             echo "Some screenshots are missing; restarting the simulator and retrying once."
             xcrun simctl shutdown "$UDID" 2>/dev/null || true
             xcrun simctl boot "$UDID" || true
             xcrun simctl bootstatus "$UDID" -b || true
             mv screenshots.xcresult screenshots-first.xcresult 2>/dev/null || true
-            run_tests "${ONLY[@]}"
+            run_tests -only-testing:ComicsUITests
             STATUS=$?
           fi
           echo "uitest_status=$STATUS" >> "$GITHUB_ENV"

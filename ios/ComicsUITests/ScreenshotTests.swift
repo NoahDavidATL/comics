@@ -1,23 +1,12 @@
 import XCTest
+import UIKit
 
-/// Captures PNG screenshots of the native app's main screens in the
-/// iOS Simulator. Run only from the ComicsScreenshots scheme /
-/// .github/workflows/ios-screenshots.yml (-only-testing:ComicsUITests),
-/// never from the TestFlight workflow, which runs ComicsTests only.
-///
-/// Each screenshot is kept twice:
-///  1. as an XCTAttachment (.keepAlways) inside the .xcresult bundle, and
-///  2. as a PNG written straight to SCREENSHOT_DIR (passed through as
-///     TEST_RUNNER_SCREENSHOT_DIR), falling back to the runner's Documents
-///     folder, so the workflow can collect the files even if xcresulttool
-///     attachment export changes between Xcode versions.
-///
-/// Query discipline: the app keeps web views (with very large accessibility
-/// trees) underneath the native screens, so every lookup here uses a typed,
-/// label-based firstMatch query. Never enumerate allElementsBoundByIndex or
-/// query descendants(matching: .any) — those time out on this app.
+/// Captures the native app's main screens in one launch.
+/// Run from the ComicsScreenshots scheme; the Comics scheme and the
+/// TestFlight workflow continue to run only ComicsTests.
+/// Use typed firstMatch queries: the hidden web views have large
+/// accessibility trees.
 final class ScreenshotTests: XCTestCase {
-
     private var app: XCUIApplication!
     private var captured: [String] = []
 
@@ -28,146 +17,141 @@ final class ScreenshotTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        if let run = testRun, run.failureCount > 0 {
-            let dump = XCTAttachment(string: app.debugDescription)
-            dump.name = "99-accessibility-tree"
-            dump.lifetime = .keepAlways
-            add(dump)
-        }
         print("SCREENSHOTS_CAPTURED: \(captured.joined(separator: ", "))")
     }
 
-    private func launchToHome() {
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "App did not reach the foreground")
-        let edition = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' Edition'")).firstMatch
-        waitForAny([edition], timeout: 60)
-    }
-
-    /// Home, Explore Events, Library A-Z, Library Downloads, Search.
-    /// Runs first; the character screens are a separate test so a slow
-    /// character load can never cost these screenshots.
     func testA_MainScreens() throws {
-        launchToHome()
-        settle(10) // let hero art load
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+        let edition = text("label ENDSWITH ' Edition'")
+        XCTAssertTrue(edition.waitForExistence(timeout: 60), "Home did not load")
+        waitForHeroArt(timeout: 45)
+        settle(3)
         capture("01-home")
 
-        // 02 Explore Events grid
-        if tapFirst(app.buttons.matching(identifier: "safari.fill"), fallback: app.buttons["Explore"], timeout: 20) {
-            waitForAny([app.staticTexts["Events"], app.buttons["Events"]], timeout: 40)
-            // Wait for the decade heading ("2020s (80 Events)") so the grid is populated.
-            let decade = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' Events)'")).firstMatch
-            _ = decade.waitForExistence(timeout: 30)
-            settle(6)
-        }
+        // Explore Events and Characters share one visit.
+        openTab("Explore", icon: "safari.fill")
+        XCTAssertTrue(text("label CONTAINS ' Events)' OR label CONTAINS ' Event)'").waitForExistence(timeout: 45),
+                      "Explore Events did not load")
+        settle(6)
         capture("02-explore")
 
-        // 03 Library A-Z
-        if tapFirst(app.buttons.matching(identifier: "books.vertical.fill"), fallback: app.buttons["Library"], timeout: 20) {
-            waitForAny([app.staticTexts["A–Z"]], timeout: 40)
-            settle(8)
+        let characters = app.buttons["Characters"].firstMatch
+        if characters.waitForExistence(timeout: 10) {
+            characters.tap()
+            let tile = app.buttons.matching(NSPredicate(format: "label CONTAINS ' series'")).firstMatch
+            XCTAssertTrue(tile.waitForExistence(timeout: 60), "Characters did not load")
+            settle(6)
+            capture("07-explore-characters")
+
+            if tile.exists {
+                tile.tap()
+                XCTAssertTrue(app.staticTexts["Created By"].firstMatch.waitForExistence(timeout: 30)
+                              || app.staticTexts["Latest Appearance"].firstMatch.exists,
+                              "Character page did not load")
+                settle(6)
+                capture("08-character")
+            }
+        } else {
+            XCTFail("Characters tab not found")
         }
+
+        openTab("Library", icon: "books.vertical.fill")
+        let pill = app.staticTexts.matching(NSPredicate(format: "label == 'Downloads'")).firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 30), "Library did not load")
+        settle(8)
         capture("03-library-az")
 
-        // 04 Library Downloads. The native pill is a StaticText; a "Downloads"
-        // Button also exists inside the web layer underneath and does nothing.
-        let pill = app.staticTexts["Downloads"].firstMatch
-        if pill.waitForExistence(timeout: 15) {
-            pill.tap()
-            settle(6)
-        } else {
-            print("SCREENSHOTS_NOTE: Downloads pill not found")
+        // 04 Downloads. For guests, a long press on a Library pill opens
+        // the info sheet, so use a short coordinate tap and verify it.
+        let empty = app.staticTexts["No Downloads"].firstMatch
+        let info = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Press and hold a tab pill'")).firstMatch
+        for attempt in 0..<3 {
+            if pill.exists {
+                let f = pill.frame
+                let point = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                    .withOffset(CGVector(dx: f.midX, dy: f.midY))
+                point.tap()
+            }
+            settle(3)
+            if info.exists {
+                app.buttons["Done"].firstMatch.tap()
+                settle(2)
+            }
+            if empty.exists || (pill.exists && pill.isSelected) { break }
+            print("SCREENSHOTS_NOTE: Downloads did not open on attempt \(attempt + 1)")
         }
+
+        if !(empty.exists || (pill.exists && pill.isSelected)) {
+            // Use the app's existing Downloads Quick Action equivalent.
+            app.terminate()
+            app.launchArguments += ["-ComicsScreenshotDownloads"]
+            app.launch()
+            XCTAssertTrue(empty.waitForExistence(timeout: 45), "Downloads did not open after relaunch")
+        }
+        settle(3)
         capture("04-library-downloads")
 
-        // 05 Search (toolbar magnifier presents the native search scene)
-        if tapFirst(app.buttons.matching(NSPredicate(format: "label == %@", "Search")), fallback: nil, timeout: 15) {
-            _ = app.textFields.firstMatch.waitForExistence(timeout: 20)
-            settle(3)
-        }
+        // 05 Search
+        if info.exists { app.buttons["Done"].firstMatch.tap(); settle(1) }
+        let search = app.buttons.matching(NSPredicate(format: "identifier == 'magnifyingglass' OR label == 'Search'")).firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 15), "Search button not found")
+        search.tap()
+        let hint = text("label BEGINSWITH 'Search series, issues'")
+        XCTAssertTrue(hint.waitForExistence(timeout: 20), "Search did not open")
+        settle(2)
         capture("05-search")
     }
 
-    /// Explore > Characters grid and the first character's page header.
-    func testB_CharacterScreens() throws {
-        launchToHome()
-        guard tapFirst(app.buttons.matching(identifier: "safari.fill"), fallback: app.buttons["Explore"], timeout: 20) else { return }
-        let characters = app.buttons["Characters"].firstMatch
-        guard characters.waitForExistence(timeout: 15) else {
-            print("SCREENSHOTS_NOTE: Characters chip not found")
-            return
-        }
-        characters.tap()
-        let loading = app.staticTexts["Loading characters…"].firstMatch
-        let deadline = Date().addingTimeInterval(60)
-        settle(3)
-        while loading.exists && Date() < deadline { usleep(500_000) }
-        settle(6)
-        capture("07-explore-characters")
+    private func text(_ format: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: format)).firstMatch
+    }
 
-        // Tiles are NavigationLinks; open the first one below the filter field.
-        let links = app.buttons.matching(NSPredicate(format: "label CONTAINS ' series'"))
-        let tile = links.firstMatch
-        if tile.waitForExistence(timeout: 10) {
-            tile.tap()
+    private func openTab(_ label: String, icon: String) {
+        let predicate = NSPredicate(format: "label == %@ OR identifier == %@", label, icon)
+        let button = app.buttons.matching(predicate).firstMatch
+        if button.waitForExistence(timeout: 20) {
+            // Tab buttons sit on the right rail of the closed Duo.
+            button.tap()
         } else {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.42)).tap()
+            XCTFail("Could not find tab \(label)")
         }
-        _ = app.buttons["Start Reading #1"].firstMatch.waitForExistence(timeout: 20)
-        settle(6)
-        capture("08-character")
     }
 
-    // MARK: - Navigation helpers
-
-    @discardableResult
-    private func tapFirst(_ query: XCUIElementQuery, fallback: XCUIElement?, timeout: TimeInterval) -> Bool {
-        let first = query.firstMatch
-        if first.waitForExistence(timeout: timeout) {
-            first.tap()
-            return true
-        }
-        if let fallback, fallback.waitForExistence(timeout: 3) {
-            fallback.tap()
-            return true
-        }
-        print("SCREENSHOTS_NOTE: could not tap \(query)")
-        return false
-    }
-
-    /// Scroll Home down to the Eisner Winner row and tap its "Open Series"
-    /// button, which presents the native series page.
-    private func openSeriesFromHome() -> Bool {
-        let open = app.buttons["Open Series"].firstMatch
-        for _ in 0..<8 {
-            if open.exists && open.isHittable {
-                open.tap()
-                return waitForSeries()
-            }
-            app.swipeUp()
-            settle(1.5)
-        }
-        return false
-    }
-
-    private func waitForSeries() -> Bool {
-        let deadline = Date().addingTimeInterval(15)
-        repeat {
-            if app.buttons["More Actions"].exists || app.buttons["View Cover Full Screen"].exists { return true }
-            usleep(500_000)
-        } while Date() < deadline
-        return false
-    }
-
-    private func waitForAny(_ elements: [XCUIElement], timeout: TimeInterval) {
+    /// The hero starts as a flat gray placeholder. Wait until the hero
+    /// region contains varied image pixels.
+    private func waitForHeroArt(timeout: TimeInterval) {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
-            for e in elements where e.exists { return }
-            usleep(500_000)
+            if let cg = XCUIScreen.main.screenshot().image.cgImage {
+                let w = 40, h = 40
+                var pixels = [UInt8](repeating: 0, count: w * h * 4)
+                let rendered: Bool = pixels.withUnsafeMutableBytes { buf in
+                    guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h,
+                                              bitsPerComponent: 8, bytesPerRow: w * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                    let crop = CGRect(x: Double(cg.width) * 0.18, y: Double(cg.height) * 0.18,
+                                      width: Double(cg.width) * 0.55, height: Double(cg.height) * 0.35)
+                    guard let part = cg.cropping(to: crop) else { return false }
+                    ctx.draw(part, in: CGRect(x: 0, y: 0, width: w, height: h))
+                    return true
+                }
+                if rendered {
+                    var colorful = 0
+                    for i in stride(from: 0, to: pixels.count, by: 4) {
+                        let r = Int(pixels[i]), g = Int(pixels[i+1]), b = Int(pixels[i+2])
+                        if max(r, max(g, b)) - min(r, min(g, b)) > 24 || max(r, max(g, b)) > 110 {
+                            colorful += 1
+                        }
+                    }
+                    if colorful > w * h / 5 { return }
+                }
+            }
+            settle(3)
         } while Date() < deadline
-        print("SCREENSHOTS_NOTE: expected content did not appear within \(timeout)s")
+        print("SCREENSHOTS_NOTE: hero art did not become visible within \(timeout)s")
     }
 
-    /// Lets network images and animations finish.
     private func settle(_ seconds: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
