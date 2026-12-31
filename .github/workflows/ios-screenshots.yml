@@ -7,7 +7,7 @@ name: iOS Screenshots
 
 on:
   push:
-    branches: ['cb/ios-screenshots']
+    branches: ['cb/ios-screenshots', 'cb/library-header']
   workflow_dispatch:
 
 concurrency:
