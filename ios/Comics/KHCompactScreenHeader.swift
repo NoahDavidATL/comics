@@ -22,8 +22,28 @@ extension View {
     /// larger bold title (Noah, Dec 30 2026: "noticeably larger and
     /// bold, similar in weight to Evening Edition on Home but a bit
     /// smaller"), and a more compact header area on the closed Duo.
-    func khCompactScreenHeader() -> some View {
-        background(KHCompactHeaderProbe().frame(width: 0, height: 0).allowsHitTesting(false))
+    /// contentInset is the space already inside the screen above its
+    /// first control. The resulting black gap to that control is 11 pt.
+    func khCompactScreenHeader(contentInset: CGFloat = 3) -> some View {
+        modifier(KHCompactHeaderSpacing(contentInset: contentInset))
+    }
+}
+
+private struct KHCompactHeaderSpacing: ViewModifier {
+    let contentInset: CGFloat
+    @State private var topPadding: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.top, topPadding)
+            .background {
+                KHCompactHeaderProbe(contentInset: contentInset) { value in
+                    if abs(topPadding - value) > 0.5 {
+                        topPadding = value
+                    }
+                }
+                .allowsHitTesting(false)
+            }
     }
 }
 
@@ -34,11 +54,19 @@ enum KHScreenTitle {
 }
 
 private struct KHCompactHeaderProbe: UIViewControllerRepresentable {
+    let contentInset: CGFloat
+    let onPadding: (CGFloat) -> Void
+
     func makeUIViewController(context: Context) -> KHCompactHeaderController {
-        KHCompactHeaderController()
+        let controller = KHCompactHeaderController()
+        controller.contentInset = contentInset
+        controller.onPadding = onPadding
+        return controller
     }
 
     func updateUIViewController(_ controller: KHCompactHeaderController, context: Context) {
+        controller.contentInset = contentInset
+        controller.onPadding = onPadding
         controller.scheduleApply()
     }
 
@@ -52,9 +80,10 @@ final class KHCompactHeaderController: UIViewController {
     private static let lift: CGFloat = 26
     /// Further amount cut from the space below the title.
     private static let bottomTrim: CGFloat = 12
-    /// Black space below the header band. With the pill rows' own
-    /// 3–4 pt inset, Library and Explore pills sit 11–12 pt below it.
-    private static let contentGap: CGFloat = 8
+    /// Black space between the header band and the first control.
+    private static let contentGap: CGFloat = 11
+    /// Visible lower strip removed from the header band.
+    private static let visibleBottomTrim: CGFloat = 8
 
     private weak var observedBar: UINavigationBar?
     private var observation: NSKeyValueObservation?
@@ -62,6 +91,9 @@ final class KHCompactHeaderController: UIViewController {
     private weak var adjustedHost: UIViewController?
     private var adjustedHostOriginalInset: CGFloat = 0
     private weak var adjustedBar: UINavigationBar?
+    private var bottomCover: UIView?
+    var contentInset: CGFloat = 3
+    var onPadding: ((CGFloat) -> Void)?
 
     private var styledBar: UINavigationBar?
     private var savedStandard: UINavigationBarAppearance?
@@ -132,6 +164,7 @@ final class KHCompactHeaderController: UIViewController {
 
         guard isClosedDuo(window) else {
             restoreSpacing()
+            onPadding?(0)
             return
         }
 
@@ -148,21 +181,24 @@ final class KHCompactHeaderController: UIViewController {
         }
         adjustedBar = bar
 
-        // Hide the bottom strip of the bar's background so the dark band
-        // ends closer to the title, leaving a black gap above the content.
-        let visibleBottom = bar.bounds.height - Self.bottomTrim
-        let maskFrame = CGRect(x: -100, y: -200,
-                               width: bar.bounds.width + 200,
-                               height: 200 + visibleBottom)
-        let mask = bar.layer.mask ?? CALayer()
-        if bar.layer.mask == nil || mask.frame != maskFrame {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            mask.backgroundColor = UIColor.black.cgColor
-            mask.frame = maskFrame
-            bar.layer.mask = mask
-            CATransaction.commit()
+        // Cover the unused lower strip of the bar with the screen's
+        // background, shortening the visible grey band.
+        let cover = bottomCover ?? UIView()
+        bottomCover = cover
+        cover.isUserInteractionEnabled = false
+        cover.accessibilityElementsHidden = true
+        let isSearch = bar.topItem?.title == "Search"
+        cover.backgroundColor = isSearch ? .black
+            : UIColor(red: 11 / 255, green: 11 / 255, blue: 15 / 255, alpha: 1)
+        cover.layer.zPosition = bar.layer.zPosition + 1
+        if cover.superview !== nav.view {
+            nav.view.addSubview(cover)
         }
+        let navRect = bar.convert(bar.bounds, to: nav.view)
+        let trim = min(Self.visibleBottomTrim, max(0, navRect.height - 40))
+        let coverFrame = CGRect(x: navRect.minX, y: navRect.maxY - trim,
+                                width: navRect.width, height: trim)
+        if cover.frame != coverFrame { cover.frame = coverFrame }
 
         if let host = nav.viewControllers.first {
             if adjustedHost !== host {
@@ -176,6 +212,15 @@ final class KHCompactHeaderController: UIViewController {
             }
         }
 
+        // Measure the actual positions: the host's additional safe area
+        // alone did not move Library, Explore and Search below the bar.
+        if isViewLoaded, view.window != nil, view.bounds.height > 0 {
+            let contentTop = view.convert(view.bounds, to: window).minY
+            let visibleBottom = bar.convert(bar.bounds, to: window).maxY - trim
+            let desiredTop = visibleBottom + Self.contentGap - contentInset
+            let padding = max(0, min(80, desiredTop - contentTop))
+            onPadding?((padding * window.screen.scale).rounded() / window.screen.scale)
+        }
     }
 
     /// Only the root screen of the stack gets the compact header.
@@ -242,6 +287,8 @@ final class KHCompactHeaderController: UIViewController {
 
     private func restoreSpacing() {
         restoreContentInset()
+        bottomCover?.removeFromSuperview()
+        bottomCover = nil
         if let bar = adjustedBar {
             bar.transform = .identity
             bar.layer.mask = nil
