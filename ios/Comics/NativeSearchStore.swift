@@ -251,7 +251,12 @@ final class NativeSearchStore: ObservableObject {
         assetVersion = UserDefaults.standard.string(forKey: "kh.assetVersion")
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
-            Task { @MainActor in self?.isOnline = online }
+            Task { @MainActor in
+                guard let self else { return }
+                let reconnected = online && !self.isOnline
+                self.isOnline = online
+                if reconnected && self.started { await self.syncPendingProgress() }
+            }
         }
         pathMonitor.start(queue: DispatchQueue(label: "kh.pathmonitor"))
     }
@@ -1578,13 +1583,15 @@ final class NativeSearchStore: ObservableObject {
         // Durable outbox, like the web reader's 'pending': the save
         // is kept on disk until the server accepts it.
         let body = save.body
+        let savedAt = Date().timeIntervalSince1970 * 1000
         KHProgressQueueStore.shared.update { q in
-            q = khProgressQueuePut(q, body: body, at: Date().timeIntervalSince1970 * 1000)
+            q = khProgressQueuePut(q, body: body, at: savedAt)
         }
         let status = await postJSONStatus(khSiteOrigin + "/api/progress", body)
         if khProgressPostSettled(status: status) {
+            let sent = khProgressQueuePut([:], body: body, at: savedAt)[path]
             KHProgressQueueStore.shared.update { q in
-                q = khProgressQueueClear(q, path: path, seq: save.seq)
+                if let sent { q = khProgressQueueRemoveExact(q, entry: sent) }
             }
         }
     }
@@ -1600,6 +1607,7 @@ final class NativeSearchStore: ObservableObject {
         guard !list.isEmpty else { return }
         syncingProgress = true
         defer { syncingProgress = false }
+        await refreshCookies()
         for e in list {
             let path = e.path
             guard !path.isEmpty else { continue }
@@ -1609,7 +1617,7 @@ final class NativeSearchStore: ObservableObject {
                                            serverFinished: server.finished,
                                            serverUpdatedAt: server.updatedAt) {
                 KHProgressQueueStore.shared.update { q in
-                    q = khProgressQueueClear(q, path: path, seq: e.seq)
+                    q = khProgressQueueRemoveExact(q, entry: e)
                 }
                 continue
             }
@@ -1618,7 +1626,7 @@ final class NativeSearchStore: ObservableObject {
             if status == nil { break }   // still offline; try again later
             if khProgressPostSettled(status: status) {
                 KHProgressQueueStore.shared.update { q in
-                    q = khProgressQueueClear(q, path: path, seq: e.seq)
+                    q = khProgressQueueRemoveExact(q, entry: e)
                 }
             }
         }

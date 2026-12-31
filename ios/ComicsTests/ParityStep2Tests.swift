@@ -101,17 +101,26 @@ final class ParityStep2Tests: XCTestCase {
         // No server copy: send.
         XCTAssertTrue(khQueuedProgressShouldSend(queuedPage: 3, queuedAt: 100, serverPage: nil,
                                                  serverFinished: false, serverUpdatedAt: nil))
-        // Server written later and further: skip (furthest wins).
+        // Server copy is newer: the server wins, whether further or earlier.
         XCTAssertFalse(khQueuedProgressShouldSend(queuedPage: 3, queuedAt: 100, serverPage: 9,
                                                   serverFinished: false, serverUpdatedAt: 200))
-        // Server written later but behind: send (queued is further).
-        XCTAssertTrue(khQueuedProgressShouldSend(queuedPage: 9, queuedAt: 100, serverPage: 3,
-                                                 serverFinished: false, serverUpdatedAt: 200))
+        XCTAssertFalse(khQueuedProgressShouldSend(queuedPage: 9, queuedAt: 100, serverPage: 3,
+                                                  serverFinished: false, serverUpdatedAt: 200))
         // Queued save is newer than the server copy: latest wins, even if earlier page.
         XCTAssertTrue(khQueuedProgressShouldSend(queuedPage: 2, queuedAt: 300, serverPage: 9,
                                                  serverFinished: false, serverUpdatedAt: 200))
-        // Server finished later: skip.
-        XCTAssertFalse(khQueuedProgressShouldSend(queuedPage: 20, queuedAt: 100, serverPage: 20,
+        // A tie keeps the server copy, as on the web.
+        XCTAssertFalse(khQueuedProgressShouldSend(queuedPage: 20, queuedAt: 200, serverPage: 20,
                                                   serverFinished: true, serverUpdatedAt: 200))
+    }
+
+    func testQueueDoesNotClearNewSessionSaveWithLowerSequence() throws {
+        var q = khProgressQueuePut([:], body: body("a", page: 5, seq: 20), at: 1000)
+        let old = try XCTUnwrap(q["a"])
+        q = khProgressQueuePut(q, body: body("a", page: 6, seq: 1), at: 2000)
+        let kept = khProgressQueueRemoveExact(q, entry: old)
+        XCTAssertEqual(kept["a"]?.page, 6)
+        let current = try XCTUnwrap(q["a"])
+        XCTAssertTrue(khProgressQueueRemoveExact(q, entry: current).isEmpty)
     }
 }

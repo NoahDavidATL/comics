@@ -111,20 +111,25 @@ func khProgressPostSettled(status: Int?) -> Bool {
     return s >= 400 && s < 500 && s != 403 && s != 408 && s != 429
 }
 
-/// Conflict rule when a queued save is replayed later. The server
-/// keeps the last write it receives, and the web/native resume
-/// rule takes the furthest page (khResumeIndex: max of local and
-/// server). A save made offline and replayed after another device
-/// moved further would drag that device back, so a replay is
-/// skipped when the server copy was written after the queued save
-/// and sits further along (or is finished). Otherwise the queued
-/// save is the latest word and is sent.
+/// Conflict rule when a queued save is replayed later: the web's
+/// latest-wins rule (src/client/reader.js). If the server copy is as
+/// new as or newer than the queued save, the server copy stays;
+/// otherwise the queued save is sent.
 func khQueuedProgressShouldSend(queuedPage: Int, queuedAt: Double,
                                serverPage: Int?, serverFinished: Bool,
                                serverUpdatedAt: Double?) -> Bool {
-    guard let serverPage, let serverUpdatedAt, serverUpdatedAt > queuedAt else { return true }
-    if serverFinished && serverPage >= queuedPage { return false }
-    return serverPage <= queuedPage
+    guard serverPage != nil, let serverUpdatedAt else { return true }
+    return queuedAt > serverUpdatedAt
+}
+
+/// Remove a replayed entry only if the queue still holds exactly
+/// that entry. Sequence numbers restart with each app run, so
+/// compare the whole save.
+func khProgressQueueRemoveExact(_ queue: [String: KHPendingProgress],
+                                entry: KHPendingProgress) -> [String: KHPendingProgress] {
+    var out = queue
+    if out[entry.path] == entry { out[entry.path] = nil }
+    return out
 }
 
 /// File-backed store for the queue.
@@ -150,12 +155,14 @@ final class KHProgressQueueStore {
     }
 
     func update(_ f: (inout [String: KHPendingProgress]) -> Void) {
-        var q = load()
+        _ = load()
         lock.lock()
+        defer { lock.unlock() }
+        var q = cache ?? [:]
         f(&q)
         cache = q
-        let data = try? JSONEncoder().encode(q)
-        lock.unlock()
-        if let data { try? data.write(to: url, options: .atomic) }
+        if let data = try? JSONEncoder().encode(q) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }

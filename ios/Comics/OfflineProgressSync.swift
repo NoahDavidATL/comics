@@ -40,9 +40,10 @@ enum KHOfflineProgressSync {
         reader.onProgressChange = { idx, total in
             save(idx, total, 0, nil, "page", nil)
         }
-        reader.onReaderClose = { [weak reader] in
+        // The reader calls this only when it is already closing.
+        reader.onReaderClose = {
             states[key] = nil
-            reader?.dismiss(animated: true)
+            Task { await NativeSearchStore.shared.syncPendingProgress() }
         }
     }
 
