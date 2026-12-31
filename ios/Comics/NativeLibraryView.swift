@@ -212,7 +212,7 @@ struct NativeLibraryView: View {
                         }
                     } label: {
                         Text("\(totalIssues.formatted()) Comics")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.55))
                             .overlay(alignment: .bottom) {
                                 KHDashedUnderline()
@@ -221,7 +221,6 @@ struct NativeLibraryView: View {
                                     .frame(height: 1)
                                     .offset(y: 3)
                             }
-                            .padding(.bottom, 3)
                     }
                     .accessibilityLabel("\(totalIssues.formatted()) Comics")
                     .accessibilityHint("Go to Classic Library")
@@ -593,6 +592,119 @@ private func khLibraryAZCoverWidth(_ width: CGFloat) -> CGFloat {
     return max(1, floor(available / cols))
 }
 
+/// Deterministic grid: every section and every row starts at the same
+/// 16pt leading inset. Loaded cover images never change cell positions.
+private final class KHLibraryAZLayout: UICollectionViewLayout {
+    private var items: [[UICollectionViewLayoutAttributes]] = []
+    private var headers: [UICollectionViewLayoutAttributes] = []
+    private var contentSize: CGSize = .zero
+    private var dirty = true
+    private var cachedWidth: CGFloat = -1
+
+    override func invalidateLayout() {
+        dirty = true
+        super.invalidateLayout()
+    }
+
+    override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
+        dirty = true
+        super.invalidateLayout(with: context)
+    }
+
+    override func prepare() {
+        super.prepare()
+        guard let cv = collectionView else { return }
+        let width = cv.bounds.width
+        guard dirty || width != cachedWidth || items.count != cv.numberOfSections else { return }
+        dirty = false
+        cachedWidth = width
+
+        let cols = khLibraryAZColumnCount(width: width)
+        let w = khLibraryAZCoverWidth(width)
+        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: cv.traitCollection)
+        let count = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: cv.traitCollection)
+        let height = ceil(w * 1.5 + 5 + caption.lineHeight * 2 + 5 + count.lineHeight + 4)
+
+        items = []
+        headers = []
+        var y: CGFloat = 0
+        for section in 0..<cv.numberOfSections {
+            let kind = UICollectionView.elementKindSectionHeader
+            let header = UICollectionViewLayoutAttributes(
+                forSupplementaryViewOfKind: kind,
+                with: IndexPath(item: 0, section: section))
+            header.frame = CGRect(x: 0, y: y, width: width, height: 34)
+            headers.append(header)
+            y += 44
+
+            let n = cv.numberOfItems(inSection: section)
+            var row: [UICollectionViewLayoutAttributes] = []
+            row.reserveCapacity(n)
+            for item in 0..<n {
+                let col = item % cols
+                let line = item / cols
+                let attr = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: item, section: section))
+                attr.frame = CGRect(x: 16 + CGFloat(col) * (w + 12),
+                                    y: y + CGFloat(line) * (height + 14),
+                                    width: w, height: height)
+                row.append(attr)
+            }
+            items.append(row)
+            let lines = (n + cols - 1) / cols
+            if lines > 0 {
+                y += CGFloat(lines) * height + CGFloat(lines - 1) * 14
+            }
+            y += 18
+        }
+        contentSize = CGSize(width: width, height: y)
+    }
+
+    override var collectionViewContentSize: CGSize { contentSize }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard indexPath.section < items.count, indexPath.item < items[indexPath.section].count else { return nil }
+        return items[indexPath.section][indexPath.item]
+    }
+
+    override func layoutAttributesForSupplementaryView(ofKind elementKind: String, at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard elementKind == UICollectionView.elementKindSectionHeader,
+              indexPath.section < headers.count else { return nil }
+        return headers[indexPath.section]
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        var result: [UICollectionViewLayoutAttributes] = []
+        for section in items.indices {
+            let header = headers[section]
+            let end = section + 1 < headers.count ? headers[section + 1].frame.minY : contentSize.height
+            if end < rect.minY { continue }
+            if header.frame.minY > rect.maxY { break }
+            if header.frame.intersects(rect) { result.append(header) }
+            let row = items[section]
+            guard let first = row.first else { continue }
+            let cols = khLibraryAZColumnCount(width: cachedWidth)
+            let stride = first.frame.height + 14
+            let startLine = max(0, Int(floor((rect.minY - first.frame.minY - first.frame.height) / stride)))
+            var i = startLine * cols
+            while i < row.count {
+                let attr = row[i]
+                if attr.frame.minY > rect.maxY { break }
+                if attr.frame.intersects(rect) { result.append(attr) }
+                i += 1
+            }
+        }
+        return result
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        newBounds.width != collectionView?.bounds.width
+    }
+
+    override func targetContentOffset(forProposedContentOffset proposedContentOffset: CGPoint) -> CGPoint {
+        CGPoint(x: 0, y: proposedContentOffset.y)
+    }
+}
+
 /// UIKit container: the sectioned cover collection plus the
 /// letter rail overlaid on its trailing edge.
 final class KHLibraryAZGridContainer: UIView {
@@ -603,38 +715,7 @@ final class KHLibraryAZGridContainer: UIView {
     private var rowsByID: [String: KHSeriesLite] = [:]
 
     override init(frame: CGRect) {
-        let layout = UICollectionViewCompositionalLayout { sectionIndex, env in
-            let width = env.container.effectiveContentSize.width
-            let cols = khLibraryAZColumnCount(width: width)
-            let w = khLibraryAZCoverWidth(width)
-            let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: env.traitCollection)
-            let count = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: env.traitCollection)
-            // Fixed sizes keep every tile in its own column, regardless
-            // of the loaded image's proportions.
-            let height = ceil(w * 1.5 + 5 + caption.lineHeight * 2 + 5 + count.lineHeight + 4)
-            let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
-                widthDimension: .absolute(max(1, w)),
-                heightDimension: .absolute(height)))
-            let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: NSCollectionLayoutSize(
-                    widthDimension: .fractionalWidth(1),
-                    heightDimension: .absolute(height)),
-                repeatingSubitem: item,
-                count: cols)
-            group.interItemSpacing = .fixed(12)
-            let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = 14
-            section.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 18, trailing: 28)
-            let header = NSCollectionLayoutBoundarySupplementaryItem(
-                layoutSize: NSCollectionLayoutSize(
-                    widthDimension: .fractionalWidth(1),
-                    heightDimension: .absolute(34)),
-                elementKind: UICollectionView.elementKindSectionHeader,
-                alignment: .top)
-            header.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
-            section.boundarySupplementaryItems = [header]
-            return section
-        }
+        let layout = KHLibraryAZLayout()
         collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
         super.init(frame: frame)
         backgroundColor = .clear
@@ -642,6 +723,9 @@ final class KHLibraryAZGridContainer: UIView {
         clipsToBounds = true
         collection.clipsToBounds = true
         collection.alwaysBounceVertical = true
+        collection.alwaysBounceHorizontal = false
+        collection.showsHorizontalScrollIndicator = false
+        collection.isDirectionalLockEnabled = true
         collection.contentInsetAdjustmentBehavior = .automatic
         collection.translatesAutoresizingMaskIntoConstraints = false
         rail.translatesAutoresizingMaskIntoConstraints = false
@@ -725,7 +809,7 @@ final class KHLibraryAZGridContainer: UIView {
             cell.contentConfiguration = UIHostingConfiguration {
                 KHLibraryCoverTile(lite: lite, fixedCoverWidth: w)
                     .frame(width: w, alignment: .topLeading)
-                    .frame(maxHeight: .infinity, alignment: .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             .margins(.all, 0)
             cell.backgroundConfiguration = .clear()
