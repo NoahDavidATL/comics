@@ -130,6 +130,7 @@ final class NativeSearchStore: ObservableObject {
     private(set) var r9Curated: [String: KHCuratedDef] = [:]
     private(set) var r9XO: [String: KHCuratedChapter] = [:]
     private(set) var r9Teams: [String: [(String, [String])]] = [:]
+    private(set) var r9TeamRx: [String: [String: String]] = [:]
     /// years.json "l" entries: [dir: (latest date, latest path)].
     private(set) var yrsLatest: [String: (date: String, path: String)] = [:]
     private(set) var readsDone: Set<String> = []
@@ -797,6 +798,17 @@ final class NativeSearchStore: ObservableObject {
                 parsed[name] = groups
             }
             r9Teams = parsed
+            var rxParsed: [String: [String: String]] = [:]
+            for (name, raw) in teams {
+                var map: [String: String] = [:]
+                if let rx = khJDict(raw)["rx"] as? [String: Any] {
+                    for (mem, val) in rx {
+                        if let s = khJStr(val), !s.isEmpty { map[mem] = s }
+                    }
+                }
+                rxParsed[name] = map
+            }
+            r9TeamRx = rxParsed
         }
         if let c = obj["C"] as? [String: Any] {
             var imgs: [String: String] = [:]

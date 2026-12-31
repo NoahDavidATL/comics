@@ -2628,44 +2628,68 @@ struct NativeCharView: View {
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private struct TeamMemberBlock: Identifiable {
+        var id: String { member }
+        let member: String
+        let rx: String
+        let series: [KHSeriesLite]
+    }
+
+    private func teamMemberBlocks() -> [TeamMemberBlock] {
+        guard let groups = store.r9Teams[name] else { return [] }
+        var seen = Set<String>()
+        var blocks: [TeamMemberBlock] = []
+        let extra = store.r9TeamRx[name] ?? [:]
+        for g in groups {
+            for member in g.1 {
+                let rx = store.kdChars.first(where: { $0.name == member })?.rx
+                    ?? store.r9New.first(where: { $0.name == member })?.rx
+                    ?? extra[member]
+                guard let rx, !rx.isEmpty else { continue }
+                let mm = KHNameMatch.matchAll(rx: rx, nameByRegex: nameByRegex, series: lites)
+                    .filter { !seen.contains($0.d) }
+                    .sorted { $0.n.localizedStandardCompare($1.n) == .orderedAscending }
+                mm.forEach { seen.insert($0.d) }
+                if !mm.isEmpty {
+                    blocks.append(TeamMemberBlock(member: member, rx: rx, series: mm))
+                }
+            }
+        }
+        return blocks.sorted { $0.series.count > $1.series.count }
+    }
+
     @ViewBuilder private var teamSections: some View {
-        if let groups = store.r9Teams[name] {
-            let seen = Set(m.map { $0.d })
+        let blocks = teamMemberBlocks()
+        if !blocks.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text("From the Team").font(.title3.bold()).foregroundStyle(.white)
-                ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
-                    ForEach(g.1, id: \.self) { member in
-                        if let entry = store.kdChars.first(where: { $0.name == member }) {
-                            let mm = KHNameMatch.matchAll(rx: entry.rx, nameByRegex: nameByRegex, series: lites)
-                                .filter { !seen.contains($0.d) }
-                            if !mm.isEmpty {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    NavigationLink {
-                                        NativeCharView(name: member, rx: entry.rx)
-                                    } label: {
-                                        // Build 99, Item 11:
-                                        // white + underlined —
-                                        // no blue links.
-                                        Text(member).font(.headline)
-                                            .foregroundStyle(.white)
-                                            .underline()
-                                    }
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 10) {
-                                            ForEach(mm, id: \.d) { lite in
-                                                Button {
-                                                    if !router.presentNativeSeries(lite.d) {
-                                                        router.openFromNativeExplore(["kind": "series", "dir": lite.d]) { _ in }
-                                                    }
-                                                } label: {
-                                                    KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
-                                                        .frame(width: 62, height: 93)
-                                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
+                Text("Solo & Member Series").font(.title3.bold()).foregroundStyle(.white)
+                ForEach(blocks) { block in
+                    VStack(alignment: .leading, spacing: 8) {
+                        NavigationLink {
+                            NativeCharView(name: block.member, rx: block.rx)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(block.member).font(.headline)
+                                    .foregroundStyle(.white)
+                                    .underline()
+                                Text("\(block.series.count) series")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.55))
+                            }
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(block.series, id: \.d) { lite in
+                                    Button {
+                                        if !router.presentNativeSeries(lite.d) {
+                                            router.openFromNativeExplore(["kind": "series", "dir": lite.d]) { _ in }
                                         }
+                                    } label: {
+                                        KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                                            .frame(width: 62, height: 93)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
                                     }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
