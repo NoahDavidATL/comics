@@ -3688,3 +3688,19 @@ func khSpotlightTitle(name: String, credit: KHCreatorCredit?) -> String {
     }
     return "Creator Spotlight: " + name
 }
+
+// MARK: - Home New Series horizontal row (home.css .rs and .pc)
+
+enum KHNewSeriesLayout {
+    static let cardWidth: Double = 280
+    static let spacing: Double = 12
+    static let inset: Double = 16
+
+    /// Width of a card's text that stays clear of the right rail.
+    static func visibleTextWidth(textMinX: Double, textWidth: Double,
+                                 windowWidth: Double, rail: Double) -> Double {
+        guard rail > 0 else { return textWidth }
+        let limit = windowWidth - rail - 4
+        return min(textWidth, max(0, limit - textMinX))
+    }
+}
