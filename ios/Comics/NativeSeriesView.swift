@@ -1237,15 +1237,19 @@ struct KHHeroCreditText: View {
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                                fullHeight = $0
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                                if abs(newHeight - fullHeight) > 0.5 {
+                                    fullHeight = newHeight
+                                }
                             }
                         Text(text)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                                collapsedHeight = $0
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                                if abs(newHeight - collapsedHeight) > 0.5 {
+                                    collapsedHeight = newHeight
+                                }
                             }
                     }
                     .hidden()
@@ -1267,9 +1271,10 @@ struct KHHeroCreditText: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .background(Color(white: 0.16),
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onTapGesture { toggle() }
         .accessibilityAction(named: Text(expanded ? "Collapse credits" : "Expand credits")) {

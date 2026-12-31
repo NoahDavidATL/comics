@@ -44,13 +44,33 @@ final class HomeHeroCreditsScreenshotTests: XCTestCase {
 
     /// Home only, so this capture stays short.
     func testA_MainScreens() throws {
+        let launchStart = Date()
         launchToHome()
-        settle(10) // let hero art load
+        let launchSeconds = Date().timeIntervalSince(launchStart)
+        print("LAUNCH_TO_HOME_SECONDS: \(String(format: "%.2f", launchSeconds))")
+        XCTAssertLessThan(launchSeconds, 30.0, "Home took too long to become responsive on launch")
+        settle(8) // let hero art load
+
+        // Verify hero art container fills within the screen width and never overflows.
+        let heroArt = app.otherElements["hero-art-block"].firstMatch
+        if heroArt.waitForExistence(timeout: 5) {
+            let winW = app.frame.width
+            let artFrame = heroArt.frame
+            print("HERO_ART_FRAME: x=\(artFrame.minX) w=\(artFrame.width) maxX=\(artFrame.maxX) winW=\(winW)")
+            XCTAssertLessThanOrEqual(artFrame.width, winW + 1.0, "Hero art overflows screen width")
+            XCTAssertLessThanOrEqual(artFrame.maxX, app.frame.maxX + 1.0, "Hero art extends past right screen edge")
+        }
         let creditPredicate = NSPredicate(format:
             "label CONTAINS[c] 'Written By:' OR label CONTAINS[c] 'Drawn By:' OR label CONTAINS[c] 'Created By:'")
         let creditText = app.staticTexts.matching(creditPredicate).firstMatch
         let creator = app.buttons["Giovan Battista Carpi"].firstMatch
         waitForAny([creditText, creator], timeout: 25)
+        let creditsEl = app.staticTexts["hero-credits-text"].firstMatch
+        if creditsEl.exists {
+            let cf = creditsEl.frame
+            print("HERO_CREDITS_FRAME: x=\(cf.minX) w=\(cf.width) maxX=\(cf.maxX) winW=\(app.frame.width)")
+            XCTAssertLessThanOrEqual(cf.maxX, app.frame.maxX + 1.0, "Hero credits box extends past right screen edge")
+        }
         capture("01-home")
 
         // Scroll slightly so a multi-line credit block is fully visible

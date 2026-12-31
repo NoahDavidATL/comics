@@ -91,6 +91,7 @@ struct NativeHomeView: View {
     @ObservedObject private var router = AppRouter.shared
     @State private var snapshot: KHHomeSnapshot? = nil
     @State private var snapshotGeneration = -1
+    @State private var snapshotTask: Task<Void, Never>? = nil
     /// Item A: which Three Picks deal the edition's reroll
     /// button is showing (0 = the edition's own picks).
     @State private var picksDeal = 0
@@ -667,8 +668,102 @@ struct NativeHomeView: View {
 
     private func rebuildIfNeeded() {
         guard store.coreLoaded, snapshotGeneration != store.generation else { return }
-        snapshotGeneration = store.generation
-        snapshot = buildSnapshot()
+        let gen = store.generation
+        snapshotGeneration = gen
+        let editionOnly = store.homeEdition != nil
+        snapshotTask?.cancel()
+        snapshotTask = Task.detached(priority: .userInitiated) { [self] in
+            let built: KHHomeSnapshot
+            if editionOnly {
+                built = await MainActor.run { self.buildPersonalSnapshot() }
+            } else {
+                built = self.buildSnapshot()
+            }
+            if Task.isCancelled { return }
+            await MainActor.run {
+                if self.snapshotGeneration == gen {
+                    self.snapshot = built
+                }
+            }
+        }
+    }
+
+    /// Fast snapshot when the precomputed Home Edition is active:
+    /// editionContent only renders personal rows (Continue, Downloads,
+    /// My List, Followed) from the snapshot, so we skip copying 20k+
+    /// issues, KHRatingsEngine, the 120-day hero walk, and the 25+
+    /// rotating row generators.
+    private func buildPersonalSnapshot() -> KHHomeSnapshot {
+        let edition = khEdition(at: Date())
+        let liteSeries = store.series.map { lite($0) }
+        var byDir: [String: KHSeriesLite] = [:]
+        byDir.reserveCapacity(store.byDir.count)
+        for row in store.byDir.values { byDir[row.d] = lite(row) }
+        let downloads = OfflineComicStore.shared.entries().sorted { $0.savedAt > $1.savedAt }
+
+        var followedRow: KHHomeRow? = nil
+        if !store.follows.isEmpty {
+            let cards = store.follows.map { f -> KHHomeCard in
+                let ownedF = liteSeries.contains { s in
+                    var name = s.n.lowercased()
+                    var year = ""
+                    if let range = name.range(of: #"\(\d{4}[^)]*\)\s*$"#, options: .regularExpression) {
+                        year = String(name[range.lowerBound...].dropFirst().prefix(4))
+                        name = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                    }
+                    return name == f.t.lowercased() && (f.y.isEmpty || year == f.y)
+                }
+                return KHHomeCard(
+                    seriesDir: "", title: f.t + (f.y.isEmpty ? "" : " (\(f.y))") + (f.no.isEmpty ? "" : " " + f.no),
+                    subtitle: khFollowStatus(owned: ownedF, fri: f.fri, today: Date()),
+                    badge: khInDays(fri: f.fri), coverKey: "", coverVersion: nil,
+                    hasLargeCover: false, done: false,
+                    imageURL: f.img.isEmpty ? nil : f.img,
+                    dropId: Int(f.id), follow: f)
+            }
+            followedRow = KHHomeRow(title: "Followed Issues",
+                                    subtitle: "\(store.follows.count) followed", cards: cards)
+        }
+
+        var savedRow: KHHomeRow? = nil
+        if !store.savedList.isEmpty {
+            let emptyEngine = KHRatingsEngine(ratings: [:], series: [], chars: [], events: [], issues: [:])
+            let minimalComposer = KHHomeComposer(
+                series: liteSeries, byDir: byDir, reads: store.readsBooks, pitches: [],
+                chars: [], creators: [], eventsNamed: [],
+                ratings: emptyEngine, edition: edition, heroDir: nil, nameByRegex: [:],
+                iss: [:], eisner: [], r9CharNames: [], charIntros: [:],
+                creatorIndex: [:], issuePaths: [], coverPaths: [],
+                yrs: [:], events: [], eventOwned: [:], locations: [])
+            var upsMap = Dictionary(uniqueKeysWithValues:
+                (store.dropsLatest + store.dropsSoon).flatMap { w in
+                    w.issues.map { (id: $0.id, hit: (issue: $0, fri: w.fri)) }
+                }.map { ($0.id, $0.hit) })
+            for entry in store.savedList where entry.hasPrefix("up:") {
+                let key = String(entry.dropFirst(3))
+                if let n = Int(key), upsMap[n] == nil,
+                   let m = store.upMeta(id: key) {
+                    upsMap[n] = (issue: KHDropIssue(
+                        id: n, t: m.t, y: nil, no: m.no, print: "",
+                        avail: "", img: m.img, readable: nil,
+                        available: nil, inLibrary: nil,
+                        hasPathKey: false, pathEmpty: true),
+                                 fri: m.fri)
+                }
+            }
+            savedRow = minimalComposer.savedRow(savedList: store.savedList, ups: upsMap)
+        }
+
+        return KHHomeSnapshot(
+            edition: edition, hero: nil, hero2: nil, three: [], threeN: 0,
+            continueItems: KHContinue.items(recent: store.lastItems, last: store.lastSingle),
+            rows: [], newSeries: [], downloads: downloads, byDir: byDir,
+            eventNames: [],
+            savedRow: savedRow,
+            newSeriesRow: nil, millerRow: nil, milestonesRow: nil,
+            dropsRows: [], followedRow: followedRow,
+            eisnerEntry: nil, eisnerSeries: nil,
+            spotlightRows: [], themeRows: [], feed: [])
     }
 
     private func lite(_ row: KHSeriesRow) -> KHSeriesLite {
@@ -1184,11 +1279,12 @@ struct HeroCardView: View {
     /// an event's parts (pitch evparts, else the r10 event's
     /// explicit paths), or the series' own books.
     private var heroCreditPaths: [String] {
-        khHeroShowcasePaths(
+        let preindexed = books ?? (pitch.ev ? nil : store.issuePaths(forDir: pitch.dir))
+        return khHeroShowcasePaths(
             pitch: pitch,
             events: store.events,
             iss: store.iss ?? [:],
-            seriesBooks: books)
+            seriesBooks: preindexed)
     }
 
     private var heroCreditText: String {
@@ -1255,8 +1351,8 @@ struct HeroCardView: View {
                 heroMore
             }
         }
+        .frame(maxWidth: .infinity)
         .background(Color(white: 0.07))
-        .coordinateSpace(.named("khHeroCard"))
         // Build 105, Item 21: full-bleed — the art reaches
         // the screen's edges, so the card's TOP corners are
         // square; only the bottom corners keep the radius.
@@ -1304,7 +1400,7 @@ struct HeroCardView: View {
     /// width itself — build 105 (Item 21) made the card
     /// full-bleed, so there is no inset to subtract.
     private var measuredCardWidth: Double {
-        cardWidth > 0 ? cardWidth : Double(UIScreen.main.bounds.width)
+        khHeroConstrainedWidth(measured: cardWidth, windowWidth: Double(UIScreen.main.bounds.width))
     }
 
     /// The text area inside the card: the text block
@@ -1376,68 +1472,43 @@ struct HeroCardView: View {
     /// #12: fanImg/fillFan — center = the CTA book, sides
     /// = the series' next books), centered in the block;
     /// a lone book shows its art full-bleed instead.
-    private func heroArtWidth(_ geo: GeometryProxy) -> CGFloat {
-        max(geo.size.width, CGFloat(cardWidth))
-    }
-
     private var heroArtBlock: some View {
-        // Build 105, Item 21: the art is sized from a
-        // GeometryReader so the image gets a DEFINITE
-        // width. KHRemoteImage's .fill aspect ratio sizes
-        // against the proposal, and the old
-        // .frame(maxWidth: .infinity) proposal is
-        // indefinite — the image sized fit-like by height
-        // alone (the near-square hero art came out ~306pt
-        // wide in a ~366pt block) and sat centered with
-        // dark bands on both sides, on top of the card's
-        // own 12pt inset. With a definite (width × height)
-        // frame the fill truly covers, edge to edge.
-        GeometryReader { geo in
-            ZStack(alignment: .bottomLeading) {
+        let logoW = min(CGFloat(measuredCardWidth) * 0.54, 340)
+        return Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.artHeight)
+            .overlay {
                 if isCustom {
-                    KHRemoteImage(urlString: artURL, fillsContainer: true)
-                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
-                        .clipped()
+                    KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200)
                 } else {
-                    KHRemoteImage(urlString: artURL, fillsContainer: true)
-                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
-                        .clipped()
-                        .blur(radius: 28)
-                        .opacity(0.55)
-                    let fanPaths = fanBookPaths
-                    if fanPaths.count > 1 {
-                        HStack(spacing: -22) {
-                            ForEach(Array(fanPaths.enumerated()), id: \.offset) { i, p in
-                                KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
-                                    .frame(width: i == fanCenter ? 118 : 100,
-                                           height: i == fanCenter ? 177 : 150)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .rotationEffect(.degrees(Double(i - fanCenter) * 9))
-                                    .zIndex(i == fanCenter ? 2 : 1)
-                                    .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 4)
+                    ZStack {
+                        KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 900)
+                            .blur(radius: 28)
+                            .opacity(0.55)
+                        let fanPaths = fanBookPaths
+                        if fanPaths.count > 1 {
+                            HStack(spacing: -22) {
+                                ForEach(Array(fanPaths.enumerated()), id: \.offset) { i, p in
+                                    KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p),
+                                                  maxPixelSize: 600)
+                                        .frame(width: i == fanCenter ? 118 : 100,
+                                               height: i == fanCenter ? 177 : 150)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .rotationEffect(.degrees(Double(i - fanCenter) * 9))
+                                        .zIndex(i == fanCenter ? 2 : 1)
+                                        .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 4)
+                                }
                             }
+                        } else {
+                            KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200)
                         }
-                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
-                    } else {
-                        KHRemoteImage(urlString: artURL, fillsContainer: true)
-                            .frame(width: heroArtWidth(geo), height: Self.artHeight)
-                            .clipped()
                     }
                 }
+            }
+            .overlay(alignment: .bottomLeading) {
                 if isCustom, let logoURL {
-                    // Build 105, Item 22 (Noah: "The logo
-                    // should move down into the left, more
-                    // towards the corner, but with a little
-                    // bit of padding"): the ZStack's
-                    // .bottomLeading alignment anchors the
-                    // logo to the block's bottom-left corner,
-                    // inset by the padding. The box still
-                    // follows web's artwrap rule — width
-                    // min(54% of the ART width, 340), at
-                    // most 48% of the block tall, .fit so
-                    // the whole mark stays inside (Item 1).
-                    KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                        .frame(width: min(heroArtWidth(geo) * 0.54, 340),
+                    KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
+                        .frame(width: logoW,
                                height: Self.artHeight * 0.48,
                                alignment: .bottomLeading)
                         .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
@@ -1445,16 +1516,10 @@ struct HeroCardView: View {
                         .padding(.bottom, 10)
                 }
             }
-            // Anchor the artwork to the full card, including the
-            // area under the closed Duo's right-hand rail.
-            .frame(width: heroArtWidth(geo), height: Self.artHeight,
-                   alignment: .bottomLeading)
             .clipped()
-            .offset(x: -geo.frame(in: .named("khHeroCard")).minX)
-        }
-        .frame(height: Self.artHeight)
-        .contentShape(Rectangle())
-        .onTapGesture { openHero() }
+            .contentShape(Rectangle())
+            .accessibilityIdentifier("hero-art-block")
+            .onTapGesture { openHero() }
     }
 
     /// The text block: below the art, on the card's
@@ -2300,11 +2365,12 @@ struct EditionHeroView: View {
     }
 
     private var heroCreditPaths: [String] {
-        khHeroShowcasePaths(
+        let preindexed = pitch.ev ? nil : store.issuePaths(forDir: pitch.dir)
+        return khHeroShowcasePaths(
             pitch: pitch,
             events: store.events,
             iss: store.iss ?? [:],
-            seriesBooks: nil)
+            seriesBooks: preindexed)
     }
 
     private var heroCreditText: String {
@@ -2330,8 +2396,8 @@ struct EditionHeroView: View {
             heroArtBlock
             heroTextBlock
         }
+        .frame(maxWidth: .infinity)
         .background(Color(white: 0.07))
-        .coordinateSpace(.named("khHeroCard"))
         // Build 105, Item 21: full-bleed like the local
         // hero — square top corners, radius only at the
         // bottom.
@@ -2373,7 +2439,7 @@ struct EditionHeroView: View {
     private static let artHeight: CGFloat = 300
 
     private var measuredCardWidth: Double {
-        cardWidth > 0 ? cardWidth : Double(UIScreen.main.bounds.width)
+        khHeroConstrainedWidth(measured: cardWidth, windowWidth: Double(UIScreen.main.bounds.width))
     }
 
     /// The text area inside the full-bleed card (see
@@ -2440,25 +2506,18 @@ struct EditionHeroView: View {
     /// most 48% of the block tall, .fit — Item 1's
     /// no-clip rule applied to the art block). No text
     /// anywhere on the art.
-    private func heroArtWidth(_ geo: GeometryProxy) -> CGFloat {
-        max(geo.size.width, CGFloat(cardWidth))
-    }
-
     private var heroArtBlock: some View {
-        // Build 105, Items 21+22: same as HeroCardView —
-        // a definite (width × height) frame from a
-        // GeometryReader so the .fill art truly covers
-        // edge to edge, and the logo anchored to the
-        // block's bottom-left corner by the ZStack's
-        // alignment with a small padding inset.
-        GeometryReader { geo in
-            ZStack(alignment: .bottomLeading) {
-                KHRemoteImage(urlString: artURL, fillsContainer: true)
-                    .frame(width: heroArtWidth(geo), height: Self.artHeight)
-                    .clipped()
+        let logoW = min(CGFloat(measuredCardWidth) * 0.54, 340)
+        return Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.artHeight)
+            .overlay {
+                KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200)
+            }
+            .overlay(alignment: .bottomLeading) {
                 if let logoURL {
-                    KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                        .frame(width: min(heroArtWidth(geo) * 0.54, 340),
+                    KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
+                        .frame(width: logoW,
                                height: Self.artHeight * 0.48,
                                alignment: .bottomLeading)
                         .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
@@ -2466,16 +2525,10 @@ struct EditionHeroView: View {
                         .padding(.bottom, 10)
                 }
             }
-            // Anchor the artwork to the full card, including the
-            // area under the closed Duo's right-hand rail.
-            .frame(width: heroArtWidth(geo), height: Self.artHeight,
-                   alignment: .bottomLeading)
             .clipped()
-            .offset(x: -geo.frame(in: .named("khHeroCard")).minX)
-        }
-        .frame(height: Self.artHeight)
-        .contentShape(Rectangle())
-        .onTapGesture { openHero() }
+            .contentShape(Rectangle())
+            .accessibilityIdentifier("hero-art-block")
+            .onTapGesture { openHero() }
     }
 
     /// The text block: below the art, on the card's

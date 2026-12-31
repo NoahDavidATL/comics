@@ -116,6 +116,7 @@ final class NativeSearchStore: ObservableObject {
     private(set) var large: [String: String] = [:]
     private(set) var iixRaw: [String: [String]]? = nil
     private(set) var iss: [String: KHIssueMeta]? = nil
+    private(set) var issuePathsByDir: [String: [String]] = [:]
     private(set) var yrs: [String: [String: (a: String, z: String)]]? = nil
     private(set) var events: [KHEvent] = []
     private(set) var orders: [KHOrderGroup] = []
@@ -314,30 +315,57 @@ final class NativeSearchStore: ObservableObject {
         return idx
     }
 
-    private var heroCreatorPagesCache: [String: String]? = nil
-    private var heroCreatorPagesGen = -1
+    private var heroCreatorPagesCache: [String: String] = [:]
     private var heroCreatorSelection: [String: [String]] = [:]
+    private var heroCreatorIndexTask: Task<Void, Never>? = nil
+
+    /// O(1) lookup for a series directory's issue paths from issues.json
+    /// (pre-grouped off the main thread when issues.json loads).
+    func issuePaths(forDir dir: String) -> [String] {
+        let rel = dir.hasPrefix(khComicsRoot) ? String(dir.dropFirst(khComicsRoot.count)) : dir
+        let trimmed = rel.hasSuffix("/") ? String(rel.dropLast()) : rel
+        return issuePathsByDir[trimmed] ?? []
+    }
+
+    /// Rebuilds the hero creator-page lookup table off the main thread so
+    /// SwiftUI body passes never scan 20,000+ issues on the main thread.
+    private func scheduleHeroCreatorIndexRebuild() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let issSnapshot = self.iss ?? [:]
+            let validDirs = Set(self.byDir.keys)
+            let creatorNames = self.kdCreators.map(\.name)
+            let varNames = Array(self.variantArtists.keys) + Array(self.variantArtistData.keys)
+            let noteNames = Array(self.notesCr.keys)
+            self.heroCreatorIndexTask?.cancel()
+            self.heroCreatorIndexTask = Task.detached(priority: .utility) { [weak self] in
+                var pages = khHeroCreatorPageIndex(iss: issSnapshot, validDirs: validDirs)
+                if Task.isCancelled { return }
+                func add(_ name: String) {
+                    let key = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                    if key.count >= 4 && pages[key] == nil { pages[key] = name }
+                }
+                for name in creatorNames { add(name) }
+                for name in varNames { add(name) }
+                for name in noteNames { add(name) }
+                if Task.isCancelled { return }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.heroCreatorPagesCache = pages
+                    self.heroCreatorSelection = [:]
+                    self.bump()
+                }
+            }
+        }
+    }
 
     /// Hero links use the same library credits as the native
     /// creator page, plus the existing curated creator directory.
+    /// Reads only the precomputed off-main index (never scans iss on main).
     func heroCreatorPageNames(for cr: String) -> [String] {
-        guard !cr.isEmpty else { return [] }
-        if heroCreatorPagesCache == nil || heroCreatorPagesGen != generation {
-            var pages = khHeroCreatorPageIndex(iss: iss ?? [:], validDirs: Set(byDir.keys))
-            func add(_ name: String) {
-                let key = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-                if key.count >= 4 && pages[key] == nil { pages[key] = name }
-            }
-            for c in kdCreators { add(c.name) }
-            for n in variantArtists.keys { add(n) }
-            for n in variantArtistData.keys { add(n) }
-            for n in notesCr.keys { add(n) }
-            heroCreatorPagesCache = pages
-            heroCreatorPagesGen = generation
-            heroCreatorSelection = [:]
-        }
+        guard !cr.isEmpty, !heroCreatorPagesCache.isEmpty else { return [] }
         if let cached = heroCreatorSelection[cr] { return cached }
-        let selected = khHeroLinkedCreatorNames(cr: cr, pages: heroCreatorPagesCache ?? [:])
+        let selected = khHeroLinkedCreatorNames(cr: cr, pages: heroCreatorPagesCache)
         if heroCreatorSelection.count >= 20 { heroCreatorSelection = [:] }
         heroCreatorSelection[cr] = selected
         return selected
@@ -347,9 +375,25 @@ final class NativeSearchStore: ObservableObject {
         recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
     }
 
-    private func bump() {
-        DispatchQueue.main.async { [weak self] in
-            self?.generation += 1
+    private var isBatchLoading = false
+    private var coalescedBumpTask: Task<Void, Never>? = nil
+
+    private func bump(immediate: Bool = false) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if immediate || !self.isBatchLoading {
+                self.coalescedBumpTask?.cancel()
+                self.coalescedBumpTask = nil
+                self.generation += 1
+                return
+            }
+            if self.coalescedBumpTask != nil { return }
+            self.coalescedBumpTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.coalescedBumpTask = nil
+                self.generation += 1
+            }
         }
     }
 
@@ -392,6 +436,14 @@ final class NativeSearchStore: ObservableObject {
         // (or the disk-cache replay of it) puts the hero and
         // the shared rows on screen before anything else in
         // the pipeline lands.
+        await MainActor.run { self.isBatchLoading = true }
+        defer {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isBatchLoading = false
+                self.bump(immediate: true)
+            }
+        }
         await loadHomeEdition()
         // Item 40(c): the asset-version scrape runs CONCURRENTLY
         // with the core fetch instead of serially before it, and
@@ -407,11 +459,11 @@ final class NativeSearchStore: ObservableObject {
         var cData = await coversData
         var ok = false
         if let dData, let obj = parseJSON(dData) as? [String: Any] {
-            applyDiscover(obj)
+            await applyDiscover(obj)
             ok = true
         }
         if let cData, let obj = parseJSON(cData) as? [String: Any] {
-            applyCovers(obj)
+            await applyCovers(obj)
         }
         if !ok && !fromCache {
             // Bug 2 root-cause fix (Dec 30): the backend
@@ -424,11 +476,11 @@ final class NativeSearchStore: ObservableObject {
             dData = await fetchData(khSiteOrigin + "/api/discover")
             cData = await fetchData(khSiteOrigin + "/api/covers")
             if let dData, let obj = parseJSON(dData) as? [String: Any] {
-                applyDiscover(obj)
+                await applyDiscover(obj)
                 ok = true
             }
             if let cData, let obj = parseJSON(cData) as? [String: Any] {
-                applyCovers(obj)
+                await applyCovers(obj)
             }
         }
         await MainActor.run {
@@ -540,7 +592,8 @@ final class NativeSearchStore: ObservableObject {
     private func loadCoversMap() async {
         guard let data = await fetchData(khSiteOrigin + "/api/covers"),
               let obj = parseJSON(data) as? [String: Any] else { return }
-        applyCovers(obj)
+        await applyCovers(obj)
+        bump()
     }
 
     /// The /home HTML scrape that yields the /v/<version>/
@@ -565,9 +618,11 @@ final class NativeSearchStore: ObservableObject {
         guard let data = await fetchData(khSiteOrigin + "/api/home-edition"),
               let obj = parseJSON(data) as? [String: Any],
               let ed = khParseHomeEdition(obj) else { return }
-        if homeEdition?.edition != ed.edition || homeEdition == nil {
-            homeEdition = ed
-            bump()
+        await MainActor.run {
+            if self.homeEdition?.edition != ed.edition || self.homeEdition == nil {
+                self.homeEdition = ed
+                self.bump(immediate: true)
+            }
         }
     }
 
@@ -597,8 +652,12 @@ final class NativeSearchStore: ObservableObject {
                 return KHDropWeek(fri: khJStr(w["fri"]) ?? "", issues: issues)
             }
         }
-        dropsLatest = weeks(obj["latest"])
-        dropsSoon = weeks(obj["soon"])
+        let latest = weeks(obj["latest"])
+        let soon = weeks(obj["soon"])
+        await MainActor.run {
+            self.dropsLatest = latest
+            self.dropsSoon = soon
+        }
         bump()
     }
 
@@ -609,14 +668,14 @@ final class NativeSearchStore: ObservableObject {
         for (k, v) in khJDict(obj["dirs"]) {
             map[k] = khJArr(v).compactMap { khJStr($0) }
         }
-        iixRaw = map
+        await MainActor.run { self.iixRaw = map }
         bump()
     }
 
     private func loadOrders() async {
         guard let data = await fetchData(khSiteOrigin + "/api/orders"),
               let obj = parseJSON(data) as? [String: Any] else { return }
-        orders = khJArr(obj["groups"]).map { raw in
+        let parsed = khJArr(obj["groups"]).map { raw in
             let g = khJDict(raw)
             return KHOrderGroup(n: khJStr(g["n"]) ?? "",
                                 p: khJArr(g["p"]).compactMap { khJStr($0) },
@@ -625,10 +684,12 @@ final class NativeSearchStore: ObservableObject {
                                 pt: khJStr(g["pt"]),
                                 b: khJStr(g["b"]))
         }
+        await MainActor.run { self.orders = parsed }
         bump()
     }
 
     private var heroCreditDataTask: Task<Void, Never>? = nil
+    private var issuesJSONInFlight: Task<Void, Never>? = nil
 
     /// The edition showcase appears before the secondary datasets.
     /// Start loading its real writer/artist and release data right
@@ -640,7 +701,8 @@ final class NativeSearchStore: ObservableObject {
             if iss != nil && (!needsEvents || !events.isEmpty) { return }
         }
         if iss != nil && (!needsEvents || !events.isEmpty) { return }
-        let task = Task { @MainActor in
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
             for delay in [0.0, 4.0, 12.0] {
                 if delay > 0 {
                     try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -649,13 +711,13 @@ final class NativeSearchStore: ObservableObject {
                     await self.resolveAssetVersion()
                 }
                 async let eventsLoad: Void = self.loadHeroEventsIfNeeded(needsEvents)
-                if self.iss == nil && !self.servingCache {
+                let needsIss = await MainActor.run { self.iss == nil && !self.servingCache }
+                if needsIss {
                     await self.loadIssuesJSON()
                 }
                 await eventsLoad
-                if self.iss != nil && (!needsEvents || !self.events.isEmpty) {
-                    return
-                }
+                let ready = await MainActor.run { self.iss != nil && (!needsEvents || !self.events.isEmpty) }
+                if ready { return }
             }
         }
         heroCreditDataTask = task
@@ -663,28 +725,54 @@ final class NativeSearchStore: ObservableObject {
         heroCreditDataTask = nil
     }
 
-    @MainActor
     private func loadHeroEventsIfNeeded(_ needed: Bool) async {
-        if needed && events.isEmpty && !servingCache {
+        let shouldLoad = await MainActor.run { needed && self.events.isEmpty && !self.servingCache }
+        if shouldLoad {
             await loadEvents()
         }
     }
 
     private func loadIssuesJSON() async {
-        guard let data = await fetchVersioned("issues.json"), let text = gunzipToString(data),
-              let obj = parseJSON(text) as? [String: Any] else { return }
-        var map: [String: KHIssueMeta] = [:]
-        for (k, v) in obj {
-            let e = khJDict(v)
-            map[k] = KHIssueMeta(date: khJStr(e["d"]), w: khJStr(e["w"]), a: khJStr(e["a"]),
-                                 cover: khJStr(e["c"]),
-                                 pg: khJInt(e["pg"]),
-                                 blurb: khJStr(e["b"]),
-                                 col: khJStr(e["col"]),
-                                 fieldCount: e.count)
+        // Deduplicate concurrent loads (e.g. ensureHeroCreditData vs runLoadPipeline).
+        let existing = await MainActor.run { self.issuesJSONInFlight }
+        if let existing {
+            await existing.value
+            return
         }
-        iss = map
-        bump()
+        let work = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self,
+                  let data = await self.fetchVersioned("issues.json"),
+                  let text = self.gunzipToString(data),
+                  let obj = self.parseJSON(text) as? [String: Any] else { return }
+            var map: [String: KHIssueMeta] = [:]
+            map.reserveCapacity(obj.count)
+            var byDirPaths: [String: [String]] = [:]
+            for (k, v) in obj {
+                let e = khJDict(v)
+                map[k] = KHIssueMeta(date: khJStr(e["d"]), w: khJStr(e["w"]), a: khJStr(e["a"]),
+                                     cover: khJStr(e["c"]),
+                                     pg: khJInt(e["pg"]),
+                                     blurb: khJStr(e["b"]),
+                                     col: khJStr(e["col"]),
+                                     fieldCount: e.count)
+                if let slash = k.lastIndex(of: "/") {
+                    let relDir = String(k[..<slash])
+                    byDirPaths[relDir, default: []].append(k)
+                }
+            }
+            for dir in byDirPaths.keys {
+                byDirPaths[dir]?.sort()
+            }
+            await MainActor.run {
+                self.iss = map
+                self.issuePathsByDir = byDirPaths
+            }
+            self.scheduleHeroCreatorIndexRebuild()
+            self.bump()
+        }
+        await MainActor.run { self.issuesJSONInFlight = work }
+        await work.value
+        await MainActor.run { self.issuesJSONInFlight = nil }
     }
 
     private func loadYears() async {
@@ -706,8 +794,10 @@ final class NativeSearchStore: ObservableObject {
             }
             map[dir] = inner
         }
-        yrs = map
-        yrsLatest = latest
+        await MainActor.run {
+            self.yrs = map
+            self.yrsLatest = latest
+        }
         bump()
     }
 
@@ -715,7 +805,7 @@ final class NativeSearchStore: ObservableObject {
         guard let data = await fetchVersioned("r10-events.json"),
               let obj = parseJSON(data) as? [String: Any] else { return }
         let filePub = khJStr(obj["pub"])
-        events = khJArr(obj["E"]).map { raw in
+        let parsedEvents = khJArr(obj["E"]).map { raw in
             let e = khJDict(raw)
             let parts = khJArr(e["o"]).map { praw -> KHEventPart in
                 let p = khJArr(praw)
@@ -738,6 +828,7 @@ final class NativeSearchStore: ObservableObject {
                            h: khJStr(e["h"]) ?? "",
                            full: (e["full"] as? NSNumber)?.boolValue ?? false)
         }
+        await MainActor.run { self.events = parsedEvents }
         bump()
     }
 
@@ -745,29 +836,37 @@ final class NativeSearchStore: ObservableObject {
         guard let data = await fetchVersioned("pitches.js"),
               let text = String(data: data, encoding: .utf8),
               let obj = extractJSObject(text) else { return }
-        kdPitches = khJArr(obj["pitches"]).map { raw in
+        let pRefs = khJArr(obj["pitches"]).map { raw in
             let p = khJDict(raw)
             return KHPitchRef(id: khJStr(p["id"]) ?? "", dir: khJStr(p["dir"]))
         }
-        pitchesFull = khJArr(obj["pitches"]).map(khPitchFromJSON)
-        kdEvents = khJArr(obj["events"]).compactMap { raw -> KHNamedRx? in
+        let pFull = khJArr(obj["pitches"]).map(khPitchFromJSON)
+        let evList = khJArr(obj["events"]).compactMap { raw -> KHNamedRx? in
             let pair = khJArr(raw)
             guard let name = khJStr(pair.count > 0 ? pair[0] : nil),
                   let rx = khJStr(pair.count > 1 ? pair[1] : nil) else { return nil }
             return KHNamedRx(name: name, rx: rx)
         }
-        kdChars = khJArr(obj["chars"]).compactMap { raw -> KHNamedRx? in
+        let chList = khJArr(obj["chars"]).compactMap { raw -> KHNamedRx? in
             let pair = khJArr(raw)
             guard let name = khJStr(pair.count > 0 ? pair[0] : nil),
                   let rx = khJStr(pair.count > 1 ? pair[1] : nil) else { return nil }
             return KHNamedRx(name: name, rx: rx)
         }
-        kdCreators = khJArr(obj["creators"]).compactMap { raw -> (name: String, ids: [String])? in
+        let crList = khJArr(obj["creators"]).compactMap { raw -> (name: String, ids: [String])? in
             let pair = khJArr(raw)
             guard let name = khJStr(pair.count > 0 ? pair[0] : nil) else { return nil }
             let ids = khJArr(pair.count > 1 ? pair[1] : nil).compactMap { khJStr($0) }
             return (name: name, ids: ids)
         }
+        await MainActor.run {
+            self.kdPitches = pRefs
+            self.pitchesFull = pFull
+            self.kdEvents = evList
+            self.kdChars = chList
+            self.kdCreators = crList
+        }
+        scheduleHeroCreatorIndexRebuild()
         bump()
     }
 
@@ -961,7 +1060,6 @@ final class NativeSearchStore: ObservableObject {
         guard let data = await fetchVersioned("variant-artists.json"),
               let obj = parseJSON(data) as? [String: Any] else { return }
         let parsed = khParseVariantArtists(obj)
-        variantArtistData = parsed
         var out: [String: [KHVariantIssue]] = [:]
         for (name, data) in parsed {
             let issues = data.issues.map {
@@ -969,7 +1067,11 @@ final class NativeSearchStore: ObservableObject {
             }
             if !issues.isEmpty { out[name] = issues }
         }
-        variantArtists = out
+        await MainActor.run {
+            self.variantArtistData = parsed
+            self.variantArtists = out
+        }
+        scheduleHeroCreatorIndexRebuild()
         bump()
     }
 
@@ -1002,9 +1104,12 @@ final class NativeSearchStore: ObservableObject {
                                   o: khJStr(n["o"]) ?? "",
                                   src: khJStr(n["src"]))
         }
-        notesCr = cr
-        notesCh = ch
-        notesEv = ev
+        await MainActor.run {
+            self.notesCr = cr
+            self.notesCh = ch
+            self.notesEv = ev
+        }
+        scheduleHeroCreatorIndexRebuild()
         bump()
     }
 
@@ -1185,8 +1290,12 @@ final class NativeSearchStore: ObservableObject {
                                   page: khJInt(b["page"]) ?? 1,
                                   pages: khJInt(b["pages"]) ?? 0)
         }
-        lastItems = khJArr(obj["recent"]).compactMap { item($0) }
-        if let lastRaw = obj["last"] { lastSingle = item(lastRaw) }
+        let recentItems = khJArr(obj["recent"]).compactMap { item($0) }
+        let singleItem = obj["last"].flatMap { item($0) }
+        await MainActor.run {
+            self.lastItems = recentItems
+            if let singleItem { self.lastSingle = singleItem }
+        }
         bump()
     }
 
@@ -1203,7 +1312,7 @@ final class NativeSearchStore: ObservableObject {
                 out[k] = (value: value, atMs: ms)
             }
         }
-        ratingsRaw = out
+        await MainActor.run { self.ratingsRaw = out }
         bump()
     }
 
@@ -1813,7 +1922,7 @@ final class NativeSearchStore: ObservableObject {
 
     /// useCore(): the all-caps name fix, then dispName on every name;
     /// S.series drops dup rows, S.byDir keeps them.
-    private func applyDiscover(_ obj: [String: Any]) {
+    private func applyDiscover(_ obj: [String: Any]) async {
         var all: [KHSeriesRow] = khJArr(obj["series"]).map { raw in
             let s = khJDict(raw)
             return KHSeriesRow(d: khJStr(s["d"]) ?? "",
@@ -1844,20 +1953,26 @@ final class NativeSearchStore: ObservableObject {
         for i in all.indices { all[i].n = khDispName(all[i].n) }
         var byDirMap: [String: KHSeriesRow] = [:]
         for s in all where byDirMap[s.d] == nil { byDirMap[s.d] = s }
-        byDir = byDirMap
-        series = all.filter { !$0.dup }
+        let nonDup = all.filter { !$0.dup }
+        await MainActor.run {
+            self.byDir = byDirMap
+            self.series = nonDup
+        }
+        scheduleHeroCreatorIndexRebuild()
     }
 
-    private func applyCovers(_ obj: [String: Any]) {
+    private func applyCovers(_ obj: [String: Any]) async {
         var cov: [String: String] = [:]
         for (k, v) in khJDict(obj["covers"]) { if let s = khJStr(v) { cov[k] = s } }
-        covers = cov
         var lg: [String: String] = [:]
         for (k, v) in khJDict(obj["large"]) { if let s = khJStr(v) { lg[k] = s } }
-        large = lg
         var xl: [String: String] = [:]
         for (k, v) in khJDict(obj["xl"]) { if let s = khJStr(v) { xl[k] = s } }
-        coversXL = xl
+        await MainActor.run {
+            self.covers = cov
+            self.large = lg
+            self.coversXL = xl
+        }
     }
 
     /// The hero art URL for a series row: the xl cover when one

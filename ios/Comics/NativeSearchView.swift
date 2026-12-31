@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -98,7 +99,38 @@ private extension ToolbarContent {
 
 final class KHImageLoader {
     static let shared = KHImageLoader()
-    private let cache = NSCache<NSString, UIImage>()
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 64 * 1024 * 1024
+        c.countLimit = 250
+        return c
+    }()
+
+    /// Downsample and eagerly decompress off the main thread so full-resolution
+    /// hero artwork and covers never stall Core Animation or blow memory limits.
+    private static func decodeImage(_ data: Data, maxPixelSize: Int) -> UIImage? {
+        guard maxPixelSize > 0,
+              let src = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return UIImage(data: data)
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+            return UIImage(cgImage: cg)
+        }
+        return UIImage(data: data)
+    }
+
+    private static func imageCost(_ image: UIImage) -> Int {
+        if let cg = image.cgImage {
+            return max(1, cg.bytesPerRow * cg.height)
+        }
+        return max(1, Int(image.size.width * image.size.height * image.scale * image.scale * 4))
+    }
 
     // Item N.3: a DISK tier under the memory cache. Noah
     // asked for the hero art + logo to ride inside the
@@ -131,14 +163,15 @@ final class KHImageLoader {
         return dir.appendingPathComponent(String(format: "%016llx.img", h))
     }
 
-    private func diskRead(_ urlString: String, key: NSString,
+    private func diskRead(_ urlString: String, key: NSString, maxPixelSize: Int,
                           completion: @escaping (UIImage?) -> Void) {
         guard let file = Self.diskFile(urlString) else { completion(nil); return }
         diskQueue.async { [weak self] in
             var img: UIImage? = nil
-            if let data = try? Data(contentsOf: file), let ui = UIImage(data: data) {
+            if let data = try? Data(contentsOf: file),
+               let ui = Self.decodeImage(data, maxPixelSize: maxPixelSize) {
                 img = ui
-                self?.cache.setObject(ui, forKey: key)
+                self?.cache.setObject(ui, forKey: key, cost: Self.imageCost(ui))
                 // Touch for LRU freshness.
                 try? FileManager.default.setAttributes(
                     [.modificationDate: Date()], ofItemAtPath: file.path)
@@ -178,35 +211,36 @@ final class KHImageLoader {
         }
     }
 
-    func load(_ urlString: String, completion: @escaping (UIImage?) -> Void) {
-        let key = urlString as NSString
+    func load(_ urlString: String, maxPixelSize: Int = 600, completion: @escaping (UIImage?) -> Void) {
+        let key = "\(urlString)#\(maxPixelSize)" as NSString
         if let hit = cache.object(forKey: key) {
             completion(hit)
             return
         }
         if urlString.hasPrefix("http") {
-            diskRead(urlString, key: key) { [weak self] img in
+            diskRead(urlString, key: key, maxPixelSize: maxPixelSize) { [weak self] img in
                 if let img {
                     completion(img)
                     return
                 }
-                self?.fetchNetwork(urlString, key: key, completion: completion)
+                self?.fetchNetwork(urlString, key: key, maxPixelSize: maxPixelSize, completion: completion)
             }
             return
         }
-        fetchNetwork(urlString, key: key, completion: completion)
+        fetchNetwork(urlString, key: key, maxPixelSize: maxPixelSize, completion: completion)
     }
 
-    private func fetchNetwork(_ urlString: String, key: NSString,
+    private func fetchNetwork(_ urlString: String, key: NSString, maxPixelSize: Int,
                               completion: @escaping (UIImage?) -> Void) {
         // Local files (a download's Spotlight thumbnail) read
         // straight from disk — URLSession does not fetch file://.
         if urlString.hasPrefix("file://"), let url = URL(string: urlString) {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 var img: UIImage? = nil
-                if let data = try? Data(contentsOf: url), let ui = UIImage(data: data) {
+                if let data = try? Data(contentsOf: url),
+                   let ui = Self.decodeImage(data, maxPixelSize: maxPixelSize) {
                     img = ui
-                    self?.cache.setObject(ui, forKey: key)
+                    self?.cache.setObject(ui, forKey: key, cost: Self.imageCost(ui))
                 }
                 DispatchQueue.main.async { completion(img) }
             }
@@ -216,7 +250,7 @@ final class KHImageLoader {
             completion(nil)
             return
         }
-        attempt(req, key: key, triesLeft: 2, completion: completion)
+        attempt(req, key: key, maxPixelSize: maxPixelSize, triesLeft: 2, completion: completion)
     }
 
     /// One cover fetch, with bounded retries on failure
@@ -226,12 +260,12 @@ final class KHImageLoader {
     /// view even when the backend recovered seconds later.
     /// Failures are never cached, so a later appearance also
     /// retries from scratch.
-    private func attempt(_ req: URLRequest, key: NSString, triesLeft: Int,
+    private func attempt(_ req: URLRequest, key: NSString, maxPixelSize: Int, triesLeft: Int,
                          completion: @escaping (UIImage?) -> Void) {
         NativeSearchStore.shared.imageSession.dataTask(with: req) { [weak self] data, resp, _ in
             let ok = (resp as? HTTPURLResponse).map { $0.statusCode == 200 } ?? false
-            if ok, let data, let ui = UIImage(data: data) {
-                self?.cache.setObject(ui, forKey: key)
+            if ok, let data, let ui = Self.decodeImage(data, maxPixelSize: maxPixelSize) {
+                self?.cache.setObject(ui, forKey: key, cost: Self.imageCost(ui))
                 if let urlString = req.url?.absoluteString, urlString.hasPrefix("http") {
                     self?.diskWrite(urlString, data: data)
                 }
@@ -241,7 +275,7 @@ final class KHImageLoader {
             if triesLeft > 0 {
                 let delay = triesLeft == 2 ? 1.5 : 4.0
                 DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) {
-                    self?.attempt(req, key: key, triesLeft: triesLeft - 1, completion: completion)
+                    self?.attempt(req, key: key, maxPixelSize: maxPixelSize, triesLeft: triesLeft - 1, completion: completion)
                 }
             } else {
                 DispatchQueue.main.async { completion(nil) }
@@ -259,6 +293,8 @@ struct KHRemoteImage: View {
     var contentMode: ContentMode = .fill
     /// Showcase artwork: cover every point of the container.
     var fillsContainer: Bool = false
+    /// Max decoded pixel dimension (longest edge) to cap memory and decode time.
+    var maxPixelSize: Int = 600
     @State private var image: UIImage? = nil
 
     var body: some View {
@@ -297,7 +333,7 @@ struct KHRemoteImage: View {
                     try? await Task.sleep(nanoseconds: d)
                     if Task.isCancelled { return }
                 }
-                if let img = await Self.fetch(urlString) {
+                if let img = await Self.fetch(urlString, maxPixelSize: maxPixelSize) {
                     image = img
                     return
                 }
@@ -305,9 +341,9 @@ struct KHRemoteImage: View {
         }
     }
 
-    private static func fetch(_ urlString: String) async -> UIImage? {
+    private static func fetch(_ urlString: String, maxPixelSize: Int) async -> UIImage? {
         await withCheckedContinuation { cont in
-            KHImageLoader.shared.load(urlString) { cont.resume(returning: $0) }
+            KHImageLoader.shared.load(urlString, maxPixelSize: maxPixelSize) { cont.resume(returning: $0) }
         }
     }
 }
