@@ -1464,27 +1464,53 @@ struct HeroCardView: View {
     /// title, hook, buttons, credit.
     private var heroTextBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text(pill)
-                        .textCase(.uppercase)
-                        .font(.caption2.weight(.bold))
-                        // Item N: the pill is ONE line,
-                        // always — sized to its text, never
-                        // wrapping (it wrapped to two lines
-                        // in the loading state).
-                        .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(pill)
+                            .textCase(.uppercase)
+                            .font(.caption2.weight(.bold))
+                            // Item N: the pill is ONE line,
+                            // always — sized to its text, never
+                            // wrapping (it wrapped to two lines
+                            // in the loading state).
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.2), in: Capsule())
+                        // The web tag line: publisher, then the
+                        // One-Shot badge and meta (items 19/20).
+                        // One inline span, as on the web: "Disney · 3 Parts".
+                        Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+                            .textCase(.uppercase)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.white.opacity(0.2), in: Capsule())
-                    // The web tag line: publisher, then the
-                    // One-Shot badge and meta (items 19/20).
-                    // One inline span, as on the web: "Disney · 3 Parts".
-                    Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
-                        .textCase(.uppercase)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(pill)
+                            .textCase(.uppercase)
+                            .font(.caption2.weight(.bold))
+                            // Item N: the pill is ONE line,
+                            // always — sized to its text, never
+                            // wrapping (it wrapped to two lines
+                            // in the loading state).
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.2), in: Capsule())
+                        // The web tag line: publisher, then the
+                        // One-Shot badge and meta (items 19/20).
+                        // One inline span, as on the web: "Disney · 3 Parts".
+                        Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+                            .textCase(.uppercase)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Text(pitch.name)
                     // Build 99, Item 2 (Noah): "Make the
@@ -2458,27 +2484,53 @@ struct EditionHeroView: View {
     /// flows with Released inline).
     private var heroTextBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text(khShowcasePill(pitch, seriesName: nil, seriesCount: 0,
-                                            seriesFile: nil, eventNames: []))
-                            .textCase(.uppercase)
-                            .font(.caption2.weight(.bold))
-                            // Item N: one line, always.
-                            .lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Text(khShowcasePill(pitch, seriesName: nil, seriesCount: 0,
+                                                seriesFile: nil, eventNames: []))
+                                .textCase(.uppercase)
+                                .font(.caption2.weight(.bold))
+                                // Item N: one line, always.
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.2), in: Capsule())
+                            // Build 105, Item 24: the format
+                            // (khHeroMetaText) — the local
+                            // hero's tag line has always had
+                            // it; this one never rendered it.
+                            // One inline span, as on the web: "Disney · 3 Parts".
+                            Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+                                .textCase(.uppercase)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.white.opacity(0.2), in: Capsule())
-                        // Build 105, Item 24: the format
-                        // (khHeroMetaText) — the local
-                        // hero's tag line has always had
-                        // it; this one never rendered it.
-                        // One inline span, as on the web: "Disney · 3 Parts".
-                        Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
-                            .textCase(.uppercase)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(khShowcasePill(pitch, seriesName: nil, seriesCount: 0,
+                                                seriesFile: nil, eventNames: []))
+                                .textCase(.uppercase)
+                                .font(.caption2.weight(.bold))
+                                // Item N: one line, always.
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.2), in: Capsule())
+                            // Build 105, Item 24: the format
+                            // (khHeroMetaText) — the local
+                            // hero's tag line has always had
+                            // it; this one never rendered it.
+                            // One inline span, as on the web: "Disney · 3 Parts".
+                            Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+                                .textCase(.uppercase)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Text(pitch.name)
                         // Build 99, Item 2: smaller title
