@@ -169,6 +169,104 @@ struct KHShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 
+
+// MARK: - High-resolution gallery covers (CB-170)
+//
+// The gallery shows the small card cover instantly, then swaps in the
+// server's display version (~1600 px tall, /api/cover?s=hi). Save Image
+// always fetches the full-resolution cover (/api/cover?s=full, page 1 at
+// 300 dpi). Both are rendered once per file revision on the server and
+// cached, so repeats cost no Dropbox fetch. Connecting-variant entries
+// use the variant image's full-size source (wikia "original").
+
+func khGalleryHiresURL(path: String, size: String) -> String? {
+    guard !path.isEmpty else { return nil }
+    let k = khShortHash(path)
+    var u = khSiteOrigin + "/api/cover?k=" + k + "&s=" + size
+    // .urlQueryAllowed leaves "&" raw, and every library path contains "Fun & Games".
+    var comps = URLComponents()
+    comps.queryItems = [URLQueryItem(name: "path", value: path)]
+    if let enc = comps.percentEncodedQuery?.dropFirst(5) {
+        u += "&path=" + enc
+    }
+    return u
+}
+
+func khVariantOriginalURL(_ u: String) -> String {
+    guard let r = u.range(of: "/revision/latest") else { return u }
+    return String(u[..<r.lowerBound]) + "/revision/latest?format=original"
+}
+
+func khIsVariantImage(_ u: String) -> Bool {
+    !u.isEmpty && !u.contains("/api/cover") && (u.hasPrefix("http://") || u.hasPrefix("https://"))
+}
+
+/// Small cover first, large display version swapped in when it arrives.
+struct KHGalleryCoverImage: View {
+    let small: String?
+    let large: String?
+    /// Only the current cover and its neighbours load the large version.
+    var loadLarge: Bool = true
+    @State private var smallImage: UIImage? = nil
+    @State private var largeImage: UIImage? = nil
+
+    var body: some View {
+        ZStack {
+            if let img = largeImage ?? smallImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Rectangle().fill(Color.secondary.opacity(0.15))
+                    .aspectRatio(2 / 3, contentMode: .fit)
+            }
+        }
+        .task(id: (small ?? "") + "|" + (large ?? "") + (loadLarge ? "|1" : "|0")) {
+            smallImage = nil
+            largeImage = nil
+            if let small {
+                smallImage = await withCheckedContinuation { cont in
+                    KHImageLoader.shared.load(small, maxPixelSize: 700) { cont.resume(returning: $0) }
+                }
+            }
+            guard loadLarge, let large, large != small else { return }
+            let hi: UIImage? = await withCheckedContinuation { cont in
+                KHImageLoader.shared.load(large, maxPixelSize: 1800) { cont.resume(returning: $0) }
+            }
+            if let hi, !Task.isCancelled { largeImage = hi }
+        }
+    }
+}
+
+/// Downloads the full-resolution bytes and writes them to a temp file so
+/// the share sheet saves the original JPEG, not a re-encoded copy.
+enum KHGallerySave {
+    static func fullResFile(path: String, variantURL: String, name: String) async -> URL? {
+        let store = NativeSearchStore.shared
+        var candidates: [String] = []
+        if khIsVariantImage(variantURL) {
+            candidates.append(khVariantOriginalURL(variantURL))
+            candidates.append(variantURL)
+        } else if let full = khGalleryHiresURL(path: path, size: "full") {
+            candidates.append(full)
+        }
+        for u in candidates {
+            guard let req = store.imageRequest(u) else { continue }
+            guard let (data, resp) = try? await URLSession.shared.data(for: req) else { continue }
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 { continue }
+            guard UIImage(data: data) != nil else { continue }
+            let safe = name.replacingOccurrences(of: "/", with: " ")
+            let dir = FileManager.default.temporaryDirectory
+            let file = dir.appendingPathComponent(safe + " cover.jpg")
+            do {
+                try data.write(to: file, options: .atomic)
+                return file
+            } catch { return nil }
+        }
+        return nil
+    }
+}
+
 // MARK: - Cover Flow
 //
 // The web's cover gallery (openGallery) in native form: a
@@ -198,8 +296,12 @@ struct KHCXGalleryView: View {
         entries.indices.contains(index) ? entries[index] : nil
     }
     private func imageURL(_ e: KHCXGalleryEntry) -> String? {
-        if !e.img.isEmpty { return e.img }
+        if khIsVariantImage(e.img) { return e.img }
         return store.coverCardURL(path: e.path) ?? store.coverURL(path: e.path)
+    }
+    private func largeURL(_ e: KHCXGalleryEntry) -> String? {
+        if khIsVariantImage(e.img) { return khVariantOriginalURL(e.img) }
+        return khGalleryHiresURL(path: e.path, size: "hi")
     }
     private func bookName(_ path: String) -> String {
         (path as NSString).lastPathComponent
@@ -236,7 +338,7 @@ struct KHCXGalleryView: View {
 
                 TabView(selection: $index) {
                     ForEach(Array(entries.enumerated()), id: \.offset) { i, e in
-                        KHRemoteImage(urlString: imageURL(e))
+                        KHGalleryCoverImage(small: imageURL(e), large: largeURL(e), loadLarge: abs(i - index) <= 1)
                             .aspectRatio(2 / 3, contentMode: .fit)
                             .padding(.horizontal, 28)
                             .tag(i)
@@ -301,10 +403,16 @@ struct KHCXGalleryView: View {
     }
 
     private func saveImage(_ e: KHCXGalleryEntry) {
-        guard let urlString = imageURL(e),
-              let req = store.imageRequest(urlString) else { return }
+        let name = bookName(e.path)
         Task {
-            guard let (data, _) = try? await URLSession.shared.data(for: req),
+            if let file = await KHGallerySave.fullResFile(path: e.path, variantURL: e.img, name: name) {
+                await MainActor.run { shareItems = [file] }
+                return
+            }
+            // Last resort: whatever the gallery is showing.
+            guard let urlString = imageURL(e),
+                  let req = store.imageRequest(urlString),
+                  let (data, _) = try? await URLSession.shared.data(for: req),
                   let img = UIImage(data: data) else { return }
             await MainActor.run { shareItems = [img] }
         }
