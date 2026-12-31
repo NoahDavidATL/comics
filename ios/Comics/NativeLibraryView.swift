@@ -2005,6 +2005,8 @@ private struct LibraryDownloadsView: View {
         ZStack {
             listPanel
                 .offset(x: detailDir == nil ? 0 : -60)
+                .allowsHitTesting(detailDir == nil)
+                .accessibilityHidden(detailDir != nil)
                 .overlay(Color.black.opacity(detailDir == nil ? 0 : 0.35).allowsHitTesting(false))
             if let dir = detailDir {
                 DownloadSeriesDetailView(
