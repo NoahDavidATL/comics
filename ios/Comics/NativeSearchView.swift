@@ -56,6 +56,9 @@ struct SearchSceneView: View {
             // reader gets the full screen (its own header holds
             // its exit).
             .toolbar(router.searchOnReader ? .hidden : .visible, for: .navigationBar)
+            // Screen title, styled by the shared header like Library and Explore.
+            .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.inline)
             .khCompactScreenHeader()
         }
         .onAppear {
