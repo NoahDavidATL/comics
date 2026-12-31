@@ -2796,8 +2796,24 @@ func khCurLabel(_ c: KHSeriesCur) -> String {
 /// 100, Item 9). Part-read heroes keep "Continue
 /// Reading #N" and finished heroes keep "Read Again":
 /// only the Start label is rewritten.
+///
+/// Build 105, Item 23: build 104's rewrite only matched
+/// the "Start Reading" prefix, but the EDITION hero's
+/// label is not computed natively — it is the pitch
+/// dataset's stored cta, serialized verbatim into the
+/// home edition by the generator (a filename-derived
+/// artifact: "Start #1", raw form "Start #1.pdf"). That
+/// form leaked through, so Noah's edition hero still
+/// said "Start #1" while the series hero (khHeroCta,
+/// always the long form) was fixed. Every not-started
+/// Start form now maps to exactly "Start Reading"; the
+/// edition generator + shared model normalize the
+/// stored cta at the source as well.
 func khHeroLabel(_ label: String) -> String {
-    label.hasPrefix("Start Reading") ? "Start Reading" : label
+    if label.hasPrefix("Start Reading") || label.hasPrefix("Start #") {
+        return "Start Reading"
+    }
+    return label
 }
 
 /// home.js heroCta(p): the hero's read target + label. Event
@@ -3334,6 +3350,24 @@ func khHeroMeta(_ p: KHPitch, series: KHSeriesLite?) -> String {
         }
     }
     return meta
+}
+
+/// The hero tag line's full trailing text (web heroHtml):
+/// the "One-Shot" badge when the pitch is a one-shot and
+/// the meta doesn't already carry it, then the meta.
+/// Build 105, Item 24: shared by BOTH heroes — the
+/// edition hero previously rendered no meta text at all,
+/// so a one-shot's format never reached its tag line
+/// even though the edition pitch carries it (kicker +
+/// oneShot). The edition hero passes series: nil — its
+/// pitches carry no series counts, so its meta is the
+/// kicker-derived text only.
+func khHeroMetaText(_ p: KHPitch, series: KHSeriesLite?) -> String {
+    let meta = khHeroMeta(p, series: series)
+    var parts: [String] = []
+    if p.oneShot && !meta.contains("One-Shot") { parts.append("One-Shot") }
+    if !meta.isEmpty { parts.append(meta) }
+    return parts.joined(separator: " \u{00B7} ")
 }
 
 /// heroCounts(s): "N Issues · M Books" with grouped counts.

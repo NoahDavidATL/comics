@@ -218,12 +218,59 @@ final class SeriesModelTests: XCTestCase {
         XCTAssertNil(segs.last?.yearLink)
     }
 
+    // Build 105, Item 25: the credit labels are split
+    // into their own small-caps segments; names, the
+    // date text and the year link are untouched, and
+    // the joined text is unchanged.
+    func testHeroCreditSegmentsSmallCapLabels() {
+        let segs = khHeroCreditSegments(
+            cr: "Written by A One. Drawn by B Two.",
+            names: ["A One", "B Two"],
+            release: (label: "Dec 2026", year: 2026))
+        XCTAssertEqual(segs.map(\.text).joined(),
+                       "Written By: A One. Drawn By: B Two. Released: Dec 2026")
+        XCTAssertEqual(segs.filter { $0.smallCaps }.map(\.text),
+                       ["Written By:", "Drawn By:", "Released:"])
+        XCTAssertTrue(segs.filter { $0.name != nil }.allSatisfy { !$0.smallCaps })
+        XCTAssertTrue(segs.filter { $0.yearLink != nil }.allSatisfy { !$0.smallCaps })
+        // The splitter itself, directly: case-insensitive
+        // match, original text preserved, link segments
+        // never re-segmented.
+        let split = khSmallCapCreditLabels([
+            KHCredSegment(text: "written by: A One. "),
+            KHCredSegment(text: "Drawn By:", name: "Drawn By:"),
+        ])
+        XCTAssertEqual(split.map(\.text), ["written by:", " A One. ", "Drawn By:"])
+        XCTAssertEqual(split.map(\.smallCaps), [true, false, false])
+    }
+
+    // Build 105, Item 26's precondition: when NO creator
+    // name matches (Noah's build-104 screenshot — the
+    // names were unknown to the credit index), the credit
+    // body is one giant plain segment; the labels still
+    // split out of it. What keeps it inside the hero's
+    // text column is the flow layout's width-capped
+    // measurement, not the segmentation.
+    func testHeroCreditSegmentsNoNamesStillSplitsLabels() {
+        let segs = khHeroCreditSegments(
+            cr: "Written by Ethan S. Parker and Griffin Sheridan, drawn by Paco Medina.",
+            names: [],
+            release: (label: "Dec 2026", year: 2026))
+        XCTAssertEqual(segs.map(\.text).joined(),
+                       "Written By: Ethan S. Parker and Griffin Sheridan. Drawn By: Paco Medina. Released: Dec 2026")
+        XCTAssertEqual(segs.filter { $0.smallCaps }.map(\.text),
+                       ["Written By:", "Drawn By:", "Released:"])
+        XCTAssertTrue(segs.allSatisfy { $0.name == nil })
+    }
+
     func testHeroCreditSegmentsEdgeCases() {
-        // Release alone: no leading separator.
+        // Release alone: no leading separator. (Build
+        // 105: the label is its own small-caps segment.)
         let relOnly = khHeroCreditSegments(
             cr: "", names: [], release: (label: "Dec 2026", year: 2026))
         XCTAssertEqual(relOnly.map(\.text).joined(), "Released: Dec 2026")
-        XCTAssertEqual(relOnly.first?.text, "Released: Dec ")
+        XCTAssertEqual(relOnly.first?.text, "Released:")
+        XCTAssertEqual(relOnly.first?.smallCaps, true)
         // Credits alone: unchanged, no year link.
         let credOnly = khHeroCreditSegments(
             cr: "Written by A One.", names: ["A One"], release: nil)

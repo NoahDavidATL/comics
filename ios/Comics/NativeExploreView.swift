@@ -5020,12 +5020,32 @@ struct FlowChips: View {
 struct KHFlowLayout: Layout {
     var spacing: CGFloat = 8
 
+    /// A subview is measured against the row's width, not
+    /// just at its ideal size. Build 105, Item 26: the
+    /// old .unspecified-only measurement placed every
+    /// subview at its IDEAL width — when a hero credit's
+    /// creator names matched no known names, the whole
+    /// credit sentence was ONE plain segment ~500pt wide,
+    /// and the layout placed it at that width inside a
+    /// ~290pt hero text column, so the credit ran under
+    /// the floating rail (Noah's build-104 screenshot).
+    /// A subview wider than the row is now re-measured
+    /// with the row's width proposed, so it wraps
+    /// internally and reports its multi-line height;
+    /// narrower subviews keep their ideal size, and
+    /// measurement and placement always agree.
+    private func flowSize(of v: LayoutSubview, maxW: CGFloat) -> CGSize {
+        let ideal = v.sizeThatFits(.unspecified)
+        guard maxW.isFinite, ideal.width > maxW else { return ideal }
+        return v.sizeThatFits(ProposedViewSize(width: maxW, height: nil))
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews,
                       cache: inout ()) -> CGSize {
         let maxW = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
         for v in subviews {
-            let sz = v.sizeThatFits(.unspecified)
+            let sz = flowSize(of: v, maxW: maxW)
             if x > 0 && x + sz.width > maxW {
                 x = 0
                 y += rowH + spacing
@@ -5041,7 +5061,7 @@ struct KHFlowLayout: Layout {
                        subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
         for v in subviews {
-            let sz = v.sizeThatFits(.unspecified)
+            let sz = flowSize(of: v, maxW: bounds.width)
             if x > bounds.minX && x + sz.width > bounds.maxX {
                 x = bounds.minX
                 y += rowH + spacing

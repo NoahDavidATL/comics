@@ -1171,10 +1171,27 @@ struct KHCredText: View {
 struct KHHeroCreditText: View {
     let segments: [KHCredSegment]
     @ObservedObject private var router = AppRouter.shared
+    @Environment(\.font) private var envFont
+
+    /// Build 105, Item 25: the credit labels render in
+    /// typographic small caps — the caller's font with
+    /// its small-caps variant; every other segment keeps
+    /// the caller's font untouched. Link segments are
+    /// never small-capped (khSmallCapCreditLabels only
+    /// marks plain ones).
+    private func segFont(_ seg: KHCredSegment) -> Font {
+        let base = envFont ?? .body
+        return seg.smallCaps ? base.smallCaps() : base
+    }
 
     var body: some View {
         if segments.allSatisfy({ $0.name == nil && $0.yearLink == nil }) {
-            Text(segments.map(\.text).joined())
+            // One concatenated Text so the line wraps
+            // word-by-word; the small-caps labels carry
+            // their variant font per segment.
+            segments.reduce(Text("")) { acc, seg in
+                acc + Text(seg.text).font(segFont(seg))
+            }
         } else {
             KHFlowLayout(spacing: 0) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
@@ -1200,6 +1217,7 @@ struct KHHeroCreditText: View {
                         .foregroundStyle(.white)
                     } else {
                         Text(seg.text)
+                            .font(segFont(seg))
                     }
                 }
             }

@@ -259,8 +259,10 @@ struct NativeHomeView: View {
                 homeBanners
 
                 if let hero = snap.hero {
+                    // Build 105, Item 21: the hero card is
+                    // full-bleed — no horizontal inset, so
+                    // the art spans the screen's full width.
                     HeroCardView(pitch: hero, snapshot: snap)
-                        .padding(.horizontal, 12)
                 }
 
                 if !snap.continueItems.isEmpty {
@@ -307,7 +309,6 @@ struct NativeHomeView: View {
                     case .hero2:
                         if let hero2 = snap.hero2 {
                             HeroCardView(pitch: hero2, snapshot: snap)
-                                .padding(.horizontal, 12)
                         }
                     }
                 }
@@ -355,8 +356,9 @@ struct NativeHomeView: View {
                 homeBanners
 
                 if let hero = ed.hero {
+                    // Build 105, Item 21: full-bleed, as
+                    // the local hero (see above).
                     EditionHeroView(pitch: hero, art: ed.heroArt, logo: ed.heroLogo)
-                        .padding(.horizontal, 12)
                 }
 
                 if let snap {
@@ -375,7 +377,6 @@ struct NativeHomeView: View {
                     editionRow(row, edition: ed)
                     if idx == 2, let h2 = ed.hero2 {
                         EditionHeroView(pitch: h2, art: ed.hero2Art, logo: ed.hero2Logo)
-                            .padding(.horizontal, 12)
                     }
                 }
 
@@ -1183,13 +1184,10 @@ struct HeroCardView: View {
 
     /// The tag line's trailing text (web heroHtml): the
     /// One-Shot badge (when the kicker doesn't already carry
-    /// it) + the kicker meta.
+    /// it) + the kicker meta — the shared khHeroMetaText
+    /// (build 105, Item 24: the edition hero uses it too).
     private var metaText: String {
-        let meta = khHeroMeta(pitch, series: snapshot.byDir[pitch.dir])
-        var parts: [String] = []
-        if pitch.oneShot && !meta.contains("One-Shot") { parts.append("One-Shot") }
-        if !meta.isEmpty { parts.append(meta) }
-        return parts.joined(separator: " · ")
+        khHeroMetaText(pitch, series: snapshot.byDir[pitch.dir])
     }
 
     /// Build 101, Item 19 (Noah, Dec 30 2026): the hero
@@ -1211,7 +1209,13 @@ struct HeroCardView: View {
             }
         }
         .background(Color(white: 0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 20))
+        // Build 105, Item 21: full-bleed — the art reaches
+        // the screen's edges, so the card's TOP corners are
+        // square; only the bottom corners keep the radius.
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0,
+                                          bottomLeadingRadius: 20,
+                                          bottomTrailingRadius: 20,
+                                          topTrailingRadius: 0))
         .onGeometryChange(for: Double.self) { proxy in
             Double(proxy.size.width)
         } action: { newWidth in
@@ -1226,25 +1230,29 @@ struct HeroCardView: View {
     /// with the text.
     private static let artHeight: CGFloat = 300
 
-    /// The card width the text column is computed from:
-    /// the measured width once onGeometryChange lands;
-    /// until then a window-based estimate (the hero row
-    /// sits 12pt inside the Home scroll on each side)
-    /// keeps the first frame's column right on a
-    /// full-screen window.
+    /// The card width: the measured width once
+    /// onGeometryChange lands; until then the window
+    /// width itself — build 105 (Item 21) made the card
+    /// full-bleed, so there is no inset to subtract.
     private var measuredCardWidth: Double {
-        cardWidth > 0 ? cardWidth
-            : max(0, Double(UIScreen.main.bounds.width) - 24)
+        cardWidth > 0 ? cardWidth : Double(UIScreen.main.bounds.width)
     }
+
+    /// The text area inside the card: the text block
+    /// keeps a 12pt inset on each side of the full-bleed
+    /// card (the art alone goes edge-to-edge), so the
+    /// column is computed from the card width minus that
+    /// inset — the same numbers the inset card produced.
+    private var textAreaWidth: Double { max(0, measuredCardWidth - 24) }
 
     /// Build 99, Items 1+2: the hero text column — a hard
     /// width + rail-aware insets (khHeroTextColumn), from
-    /// the measured card width and the shell's real bar
+    /// the text-area width and the shell's real bar
     /// reading. Build 101: the column frames the text
     /// block BELOW the art instead of the overlay stack.
     private var column: (leading: Double, trailing: Double, width: Double) {
         khHeroTextColumn(
-            cardWidth: measuredCardWidth,
+            cardWidth: textAreaWidth,
             railSide: router.systemBarReading?.side,
             railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
     }
@@ -1275,54 +1283,69 @@ struct HeroCardView: View {
     /// = the series' next books), centered in the block;
     /// a lone book shows its art full-bleed instead.
     private var heroArtBlock: some View {
-        ZStack {
-            if isCustom {
-                KHRemoteImage(urlString: artURL)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: Self.artHeight)
-                    .clipped()
-            } else {
-                KHRemoteImage(urlString: artURL)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: Self.artHeight)
-                    .clipped()
-                    .blur(radius: 28)
-                    .opacity(0.55)
-                let fanPaths = fanBookPaths
-                if fanPaths.count > 1 {
-                    HStack(spacing: -22) {
-                        ForEach(Array(fanPaths.enumerated()), id: \.offset) { i, p in
-                            KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
-                                .frame(width: i == fanCenter ? 118 : 100,
-                                       height: i == fanCenter ? 177 : 150)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                .rotationEffect(.degrees(Double(i - fanCenter) * 9))
-                                .zIndex(i == fanCenter ? 2 : 1)
-                                .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 4)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Build 105, Item 21: the art is sized from a
+        // GeometryReader so the image gets a DEFINITE
+        // width. KHRemoteImage's .fill aspect ratio sizes
+        // against the proposal, and the old
+        // .frame(maxWidth: .infinity) proposal is
+        // indefinite — the image sized fit-like by height
+        // alone (the near-square hero art came out ~306pt
+        // wide in a ~366pt block) and sat centered with
+        // dark bands on both sides, on top of the card's
+        // own 12pt inset. With a definite (width × height)
+        // frame the fill truly covers, edge to edge.
+        GeometryReader { geo in
+            ZStack(alignment: .bottomLeading) {
+                if isCustom {
+                    KHRemoteImage(urlString: artURL)
+                        .frame(width: geo.size.width, height: Self.artHeight)
+                        .clipped()
                 } else {
                     KHRemoteImage(urlString: artURL)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: Self.artHeight)
+                        .frame(width: geo.size.width, height: Self.artHeight)
                         .clipped()
-                }
-            }
-            if isCustom, let logoURL {
-                VStack {
-                    Spacer()
-                    HStack {
-                        KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                            .frame(width: min(measuredCardWidth * 0.54, 340),
-                                   height: Self.artHeight * 0.48,
-                                   alignment: .bottomLeading)
-                            .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
-                        Spacer()
+                        .blur(radius: 28)
+                        .opacity(0.55)
+                    let fanPaths = fanBookPaths
+                    if fanPaths.count > 1 {
+                        HStack(spacing: -22) {
+                            ForEach(Array(fanPaths.enumerated()), id: \.offset) { i, p in
+                                KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
+                                    .frame(width: i == fanCenter ? 118 : 100,
+                                           height: i == fanCenter ? 177 : 150)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .rotationEffect(.degrees(Double(i - fanCenter) * 9))
+                                    .zIndex(i == fanCenter ? 2 : 1)
+                                    .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 4)
+                            }
+                        }
+                        .frame(width: geo.size.width, height: Self.artHeight)
+                    } else {
+                        KHRemoteImage(urlString: artURL)
+                            .frame(width: geo.size.width, height: Self.artHeight)
+                            .clipped()
                     }
                 }
-                .padding(.leading, 16)
-                .padding(.bottom, 14)
+                if isCustom, let logoURL {
+                    // Build 105, Item 22 (Noah: "The logo
+                    // should move down into the left, more
+                    // towards the corner, but with a little
+                    // bit of padding"): the ZStack's
+                    // .bottomLeading alignment anchors the
+                    // logo to the block's bottom-left corner,
+                    // inset by the padding. The box still
+                    // follows web's artwrap rule — width
+                    // min(54% of the ART width, 340), at
+                    // most 48% of the block tall, .fit so
+                    // the whole mark stays inside (Item 1).
+                    KHRemoteImage(urlString: logoURL, contentMode: .fit)
+                        .frame(width: min(geo.size.width * 0.54, 340),
+                               height: Self.artHeight * 0.48,
+                               alignment: .bottomLeading)
+                        .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
+                        .padding(.leading, 12)
+                        .padding(.bottom, 10)
+                }
             }
         }
         .frame(height: Self.artHeight)
@@ -1517,9 +1540,21 @@ struct HeroCardView: View {
                     cr: pitch.cr, names: heroCreatorNames,
                     release: heroRelease)
                 if !credSegs.isEmpty {
+                    // Build 105, Item 25 (Noah): the credit
+                    // sits in a dark grey rounded container.
+                    // Item 26: the container is INSIDE this
+                    // block's hard column frame, so neither
+                    // the text nor its background can extend
+                    // past the column into the rail's strip.
                     KHHeroCreditText(segments: credSegs)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(white: 0.16),
+                                    in: RoundedRectangle(cornerRadius: 10,
+                                                         style: .continuous))
                 }
         }
         // Build 99, Items 1+2: the text block is a HARD
@@ -1529,10 +1564,14 @@ struct HeroCardView: View {
         // rail-aware insets around it. Build 101: the
         // column frames the block BELOW the art; the art
         // block above it bleeds the card's full width.
+        // Build 105, Item 21: the block keeps a 12pt inset
+        // on each side of the full-bleed card — the column
+        // is computed from the text area inside it.
         .frame(width: column.width, alignment: .leading)
         .padding(.leading, column.leading)
         .padding(.trailing, column.trailing)
         .padding(.vertical, 14)
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -1585,7 +1624,10 @@ struct HeroCardView: View {
             if !pitch.ev && !pagesText.isEmpty { moreRow("Pages", pagesText) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
+        // Build 105, Item 21: 28 = the full-bleed card's
+        // text inset (12) + this block's own 16, so the
+        // More rows stay aligned with the text block.
+        .padding(.horizontal, 28)
         .padding(.vertical, 12)
     }
 
@@ -2146,7 +2188,13 @@ struct EditionHeroView: View {
             heroTextBlock
         }
         .background(Color(white: 0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        // Build 105, Item 21: full-bleed like the local
+        // hero — square top corners, radius only at the
+        // bottom.
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0,
+                                          bottomLeadingRadius: 16,
+                                          bottomTrailingRadius: 16,
+                                          topTrailingRadius: 0))
         .onGeometryChange(for: Double.self) { proxy in
             Double(proxy.size.width)
         } action: { newWidth in
@@ -2160,19 +2208,33 @@ struct EditionHeroView: View {
     private static let artHeight: CGFloat = 300
 
     private var measuredCardWidth: Double {
-        cardWidth > 0 ? cardWidth
-            : max(0, Double(UIScreen.main.bounds.width) - 24)
+        cardWidth > 0 ? cardWidth : Double(UIScreen.main.bounds.width)
     }
+
+    /// The text area inside the full-bleed card (see
+    /// HeroCardView): card width minus the text block's
+    /// 12pt side insets.
+    private var textAreaWidth: Double { max(0, measuredCardWidth - 24) }
 
     /// Build 99, Items 1+2: same hard text column as the
     /// local hero (khHeroTextColumn), now framing the
     /// text block below the art.
     private var column: (leading: Double, trailing: Double, width: Double) {
         khHeroTextColumn(
-            cardWidth: measuredCardWidth,
+            cardWidth: textAreaWidth,
             railSide: router.systemBarReading?.side,
             railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
     }
+
+    /// Build 105, Item 24 (Noah: "The word one shot is
+    /// missing from this one shot"): the tag line's format
+    /// text — the shared khHeroMetaText. This hero never
+    /// rendered any meta text before build 105, so the
+    /// pitch's format (present in the edition payload:
+    /// kicker "Marvel · One-Shot · New Series", oneShot)
+    /// never reached the tag line. Edition pitches carry
+    /// no series counts, so series: nil.
+    private var metaText: String { khHeroMetaText(pitch, series: nil) }
 
     /// The hero's open action: the native series page,
     /// web-layer fallback (the Start button's route).
@@ -2189,25 +2251,26 @@ struct EditionHeroView: View {
     /// no-clip rule applied to the art block). No text
     /// anywhere on the art.
     private var heroArtBlock: some View {
-        ZStack {
-            KHRemoteImage(urlString: artURL)
-                .frame(maxWidth: .infinity)
-                .frame(height: Self.artHeight)
-                .clipped()
-            if let logoURL {
-                VStack {
-                    Spacer()
-                    HStack {
-                        KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                            .frame(width: min(measuredCardWidth * 0.54, 340),
-                                   height: Self.artHeight * 0.48,
-                                   alignment: .bottomLeading)
-                            .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
-                        Spacer()
-                    }
+        // Build 105, Items 21+22: same as HeroCardView —
+        // a definite (width × height) frame from a
+        // GeometryReader so the .fill art truly covers
+        // edge to edge, and the logo anchored to the
+        // block's bottom-left corner by the ZStack's
+        // alignment with a small padding inset.
+        GeometryReader { geo in
+            ZStack(alignment: .bottomLeading) {
+                KHRemoteImage(urlString: artURL)
+                    .frame(width: geo.size.width, height: Self.artHeight)
+                    .clipped()
+                if let logoURL {
+                    KHRemoteImage(urlString: logoURL, contentMode: .fit)
+                        .frame(width: min(geo.size.width * 0.54, 340),
+                               height: Self.artHeight * 0.48,
+                               alignment: .bottomLeading)
+                        .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
+                        .padding(.leading, 12)
+                        .padding(.bottom, 10)
                 }
-                .padding(.leading, 16)
-                .padding(.bottom, 14)
             }
         }
         .frame(height: Self.artHeight)
@@ -2238,6 +2301,17 @@ struct EditionHeroView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                             .lineLimit(1)
+                        // Build 105, Item 24: the format
+                        // (khHeroMetaText) — the local
+                        // hero's tag line has always had
+                        // it; this one never rendered it.
+                        if !metaText.isEmpty {
+                            Text(metaText)
+                                .textCase(.uppercase)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                        }
                     }
                     Text(pitch.name)
                         // Build 99, Item 2: smaller title
@@ -2313,19 +2387,32 @@ struct EditionHeroView: View {
                         cr: pitch.cr, names: heroCreatorNames,
                         release: heroRelease)
                     if !credSegs.isEmpty {
+                        // Build 105, Items 25+26: the
+                        // credit container, inside the
+                        // hard column (see HeroCardView).
                         KHHeroCreditText(segments: credSegs)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.65))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(white: 0.16),
+                                        in: RoundedRectangle(cornerRadius: 10,
+                                                             style: .continuous))
                     }
         }
         // Build 99, Items 1+2: hard column frame +
         // rail-aware insets (see HeroCardView) —
         // supersedes the Item J padding reserve. Build
         // 101: the column frames the block below the art.
+        // Build 105, Item 21: the 12pt side inset of the
+        // full-bleed card (the column is computed from
+        // the text area inside it).
         .frame(width: column.width, alignment: .leading)
         .padding(.leading, column.leading)
         .padding(.trailing, column.trailing)
         .padding(.vertical, 14)
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

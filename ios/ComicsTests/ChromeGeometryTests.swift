@@ -346,6 +346,43 @@ final class ChromeGeometryTests: XCTestCase {
         }
     }
 
+    /// Build 105, Items 21/22/24/25/26, source pins:
+    /// both heroes are full-bleed (the art is sized from
+    /// a GeometryReader so its .fill gets a definite
+    /// width; the card's top corners are square), the
+    /// text block keeps its 12pt inset inside the card,
+    /// the tag line uses the shared khHeroMetaText (the
+    /// edition hero rendered NO meta text before — its
+    /// one-shot format never showed), the credit sits in
+    /// the dark grey rounded container, and KHFlowLayout
+    /// re-measures over-wide subviews at the row width
+    /// (the credit's escape under the rail).
+    func testHeroesFullBleedCreditContainerAndFlowWidth() throws {
+        let home = try comicsSource("NativeHomeView.swift")
+        for marker in ["struct HeroCardView", "struct EditionHeroView"] {
+            guard let start = home.range(of: marker) else {
+                XCTFail("missing \(marker)")
+                continue
+            }
+            let rest = home[start.lowerBound...]
+            let end = rest.range(of: "\nstruct ")?.lowerBound ?? rest.endIndex
+            let slice = String(rest[..<end])
+            XCTAssertTrue(slice.contains("GeometryReader"),
+                          "\(marker): art not sized from a GeometryReader")
+            XCTAssertTrue(slice.contains("UnevenRoundedRectangle"),
+                          "\(marker): card top corners not square for full-bleed art")
+            XCTAssertTrue(slice.contains("khHeroMetaText"),
+                          "\(marker): tag line not using the shared meta text")
+            XCTAssertTrue(slice.contains("Color(white: 0.16)"),
+                          "\(marker): credit container missing")
+            XCTAssertTrue(slice.contains(".padding(.horizontal, 12)"),
+                          "\(marker): text block lost its 12pt inset")
+        }
+        let explore = try comicsSource("NativeExploreView.swift")
+        XCTAssertTrue(explore.contains("ProposedViewSize(width: maxW, height: nil)"),
+                      "KHFlowLayout does not re-measure over-wide subviews at the row width")
+    }
+
     func testShellHidesNavigationOnReader() throws {
         let shell = try comicsSource("ComicsTabShell.swift")
         XCTAssertTrue(shell.contains("activeOnReader"))

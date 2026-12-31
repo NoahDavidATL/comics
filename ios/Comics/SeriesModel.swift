@@ -536,6 +536,12 @@ struct KHCredSegment: Equatable {
     var text: String
     var name: String? = nil
     var yearLink: Int? = nil
+    /// Build 105, Item 25: the hero credit labels
+    /// ("Written By:", "Released:", …) render in small
+    /// caps. Only khHeroCreditSegments sets this, and
+    /// only on plain segments — the series Details sheet
+    /// (khCredSegments / KHCredText) never sees it.
+    var smallCaps: Bool = false
 }
 
 /// home.js credLinks: link every known creator name appearing
@@ -779,7 +785,7 @@ func khHeroCreditSegments(cr: String, names: [String],
     let credit = khCreditText(cr)
     var out: [KHCredSegment] = credit.isEmpty
         ? [] : khCredSegments(credit, names: names)
-    guard let release else { return out }
+    guard let release else { return khSmallCapCreditLabels(out) }
     let parts = khReleaseLinkParts(label: release.label, year: release.year)
     // The credits end their sentence with "." (khCreditText
     // guarantees it for the labeled form); a pass-through
@@ -795,6 +801,48 @@ func khHeroCreditSegments(cr: String, names: [String],
         out.append(KHCredSegment(text: parts.link, yearLink: release.year))
         if !parts.suffix.isEmpty {
             out.append(KHCredSegment(text: parts.suffix))
+        }
+    }
+    return khSmallCapCreditLabels(out)
+}
+
+/// Build 105, Item 25 (Noah: "make written by drawn by
+/// and released use small caps"): split the credit
+/// labels out of the plain segments so the hero credit
+/// view renders just the labels in small caps. Only
+/// plain segments are split — a creator name or the
+/// release-year link is never re-segmented — the label
+/// match is case-insensitive but preserves the original
+/// text, and joining the result always reproduces the
+/// input texts.
+private let khHeroCreditLabels = ["Written By:", "Drawn By:",
+                                  "Cover By:", "Created By:",
+                                  "Released:"]
+func khSmallCapCreditLabels(_ segments: [KHCredSegment]) -> [KHCredSegment] {
+    var out: [KHCredSegment] = []
+    for seg in segments {
+        guard seg.name == nil, seg.yearLink == nil else {
+            out.append(seg)
+            continue
+        }
+        var rest = seg.text
+        while !rest.isEmpty {
+            var hit: Range<String.Index>? = nil
+            for label in khHeroCreditLabels {
+                if let r = rest.range(of: label, options: [.caseInsensitive]),
+                   hit == nil || r.lowerBound < hit!.lowerBound {
+                    hit = r
+                }
+            }
+            guard let r = hit else {
+                out.append(KHCredSegment(text: rest))
+                break
+            }
+            if r.lowerBound > rest.startIndex {
+                out.append(KHCredSegment(text: String(rest[..<r.lowerBound])))
+            }
+            out.append(KHCredSegment(text: String(rest[r]), smallCaps: true))
+            rest = String(rest[r.upperBound...])
         }
     }
     return out

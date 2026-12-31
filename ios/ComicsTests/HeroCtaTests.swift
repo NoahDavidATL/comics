@@ -142,6 +142,79 @@ final class HeroCtaTests: XCTestCase {
                        "Start Reading #1")
     }
 
+    // Build 105, Item 23: the EDITION hero's label is the
+    // pitch dataset's stored cta, serialized verbatim into
+    // the home edition — a filename-derived artifact in
+    // the short form. Build 104's khHeroLabel only matched
+    // the long form, so "Start #1" reached Noah's screen.
+    // Every not-started Start form now maps to exactly
+    // "Start Reading"; Continue/Read Again still pass.
+    func testHeroLabelRewritesEditionStoredCtaForms() {
+        XCTAssertEqual(khHeroLabel("Start #1"), "Start Reading")
+        XCTAssertEqual(khHeroLabel("Start #1.pdf"), "Start Reading")
+        XCTAssertEqual(khHeroLabel("Start #23"), "Start Reading")
+        XCTAssertEqual(khHeroLabel("Continue Reading #1"), "Continue Reading #1")
+        XCTAssertEqual(khHeroLabel(""), "")
+    }
+
+    // Build 105, Items 23+24 acceptance, against the LIVE
+    // payload: the hero pitch of the 2026-12-30 Morning
+    // Edition exactly as /api/home-edition served it
+    // (fetched 2026-12-30 19:25Z) — its stored cta is
+    // "Start #1" and its format lives in the kicker +
+    // oneShot. Parsed through the real edition pitch
+    // mapping, the edition hero must label its button
+    // "Start Reading" and its tag line must carry the
+    // "One-Shot" format.
+    func testLiveEditionHeroPitchLabelAndFormat() {
+        let raw: [String: Any] = [
+            "id": "fantastic-four-incursions-2026",
+            "pub": "Marvel",
+            "kicker": "Marvel · One-Shot · New Series",
+            "name": "Fantastic Four: Incursions",
+            "head": "The FF That Gamma Built",
+            "hook": "A one-shot looking back at the incursions that led to Secret Wars.",
+            "cr": "Written by Ethan S. Parker and Griffin Sheridan, drawn by Paco Medina.",
+            "cta": "Start #1",
+            "path": "/Documents/Fun & Games/Comics/Marvel/Fantastic Four: Incursions (2026)/Fantastic Four: Incursions (2026) #1.pdf",
+            "dir": "/Documents/Fun & Games/Comics/Marvel/Fantastic Four: Incursions (2026)",
+            "n": 1,
+            "oneShot": true,
+            "new": "2026-12-29",
+        ]
+        let pitch = khPitchFromJSON(raw)
+        XCTAssertEqual(pitch.cta, "Start #1")
+        XCTAssertEqual(khHeroLabel(pitch.cta), "Start Reading")
+        XCTAssertTrue(pitch.oneShot)
+        XCTAssertEqual(khHeroMetaText(pitch, series: nil), "One-Shot")
+    }
+
+    // Build 105, Item 24: khHeroMetaText — the One-Shot
+    // badge is added when the kicker-derived meta lacks
+    // it, never duplicated, and non-one-shots get their
+    // meta unchanged.
+    func testHeroMetaTextOneShotBadge() {
+        func pitch(kicker: String, oneShot: Bool) -> KHPitch {
+            KHPitch(id: "x", pub: "Marvel", ev: false, name: "X",
+                    kicker: kicker, head: "", hook: "", cr: "",
+                    cta: "", path: "", dir: "", n: 1, years: "",
+                    k: "", tag: nil, evid: nil, evparts: [],
+                    oneShot: oneShot, sheetOnly: false, new: nil)
+        }
+        XCTAssertEqual(khHeroMetaText(pitch(kicker: "Marvel · One-Shot · New Series",
+                                            oneShot: true), series: nil),
+                       "One-Shot")
+        XCTAssertEqual(khHeroMetaText(pitch(kicker: "Marvel · New Series",
+                                            oneShot: true), series: nil),
+                       "One-Shot")
+        XCTAssertEqual(khHeroMetaText(pitch(kicker: "Marvel · 12 Issues",
+                                            oneShot: false), series: nil),
+                       "12 Issues")
+        XCTAssertEqual(khHeroMetaText(pitch(kicker: "Marvel · One-Shot",
+                                            oneShot: false), series: nil),
+                       "One-Shot")
+    }
+
     // MARK: sortSeriesBooks / quickBooks
 
     func testIssueNumOf() {
