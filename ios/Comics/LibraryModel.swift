@@ -538,3 +538,85 @@ func khGroupPendingState(_ states: [String]) -> String? {
     }
     return nil
 }
+
+// MARK: - Downloads parity (web home.js nd* / offline.js)
+
+/// ndIssueLabel: the issue's short label — the entry's issueNum
+/// ("#"-prefixed unless it already starts with # or a letter),
+/// else the label read from the file name, else the title.
+func khNdIssueLabel(issueNum: String, title: String, path: String) -> String {
+    let n = issueNum.trimmingCharacters(in: .whitespaces)
+    if !n.isEmpty {
+        if let f = n.first, f == "#" || f.isLetter { return n }
+        return "#" + n
+    }
+    let l = khIssLabel(path)
+    if !l.isEmpty { return l }
+    return title.replacingOccurrences(of: #"\.(pdf|cbz|cbr)$"#, with: "",
+                                      options: [.regularExpression, .caseInsensitive])
+}
+
+/// ndIsSingle: a one-item group shown as the book itself (with its
+/// own status button) rather than a series row that opens a detail:
+/// complete editions, one-shots, omnibuses, treasuries, series with
+/// a single issue, and single volumes.
+func khNdIsSingle(itemCount: Int, title: String, series: String,
+                  seriesCount: Int?, seriesNi: Int?, seriesNb: Int?) -> Bool {
+    if itemCount != 1 { return false }
+    let t = title + " " + series
+    func has(_ p: String) -> Bool {
+        t.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    if has("complete edition|one[- ]shot|omnibus|\\btreasury\\b") { return true }
+    if let c = seriesCount {
+        if (c == 1 || seriesNi == 1) && !((seriesNb ?? 0) > 1) { return true }
+    }
+    if has("\\bvol(?:ume)?\\.?\\s*\\d") && !has("#\\s*\\d") { return true }
+    return false
+}
+
+/// The issue menu's download entry, by the issue's offline state
+/// (home.js openIssueMenuFor): downloaded → "Remove Download",
+/// downloading or waiting → "Cancel Download (N%)", otherwise
+/// "Download".
+enum KHIssueMenuDownload: Equatable {
+    case download
+    case remove
+    case cancel(pct: Int)
+
+    var label: String {
+        switch self {
+        case .download: return "Download"
+        case .remove: return "Remove Download"
+        case .cancel(let pct): return "Cancel Download (\(pct)%)"
+        }
+    }
+}
+
+func khIssueMenuDownload(downloaded: Bool, liveState: String?, pct: Int) -> KHIssueMenuDownload {
+    if downloaded { return .remove }
+    if liveState == "downloading" || liveState == "waiting" { return .cancel(pct: pct) }
+    return .download
+}
+
+/// CB-144/CB-145: opening the app with no internet goes straight to
+/// Library > Downloads, unless the launch itself targets Search or
+/// Continue Reading (the web's launchExempt).
+func khOfflineLaunchRoutesToDownloads(offline: Bool, launchExempt: Bool) -> Bool {
+    offline && !launchExempt
+}
+
+/// Search read checks (home.js ckTag): a series row is read when
+/// every owned issue is read (dirDone); an issue row when that
+/// issue is read (isDone). Other result kinds never show one.
+func khSearchRowIsRead(id: String, seriesDir: String?, issuePath: String?,
+                      seriesCount: Int?, reads: [String: KHReadState]) -> Bool {
+    if id.hasPrefix("series:"), let d = seriesDir {
+        guard let c = seriesCount, c > 0 else { return false }
+        return khSeriesDone(dir: d, reads: reads) >= c
+    }
+    if id.hasPrefix("issue:"), let p = issuePath {
+        return reads[p]?.done == true
+    }
+    return false
+}

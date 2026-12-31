@@ -1692,20 +1692,273 @@ private func khDLGroups(_ items: [DLItem]) -> [DLGroup] {
         let t = it.entry?.savedAt ?? it.job?.startedAt ?? 0
         latest[it.seriesDir] = max(latest[it.seriesDir] ?? 0, t)
     }
-    return byDir.values.sorted {
+    return byDir.values.map { g -> DLGroup in
+        var g = g
+        g.items.sort {
+            khCompareDownloadIssues(
+                (issueNum: $0.issueNum, title: $0.title, path: $0.path),
+                (issueNum: $1.issueNum, title: $1.title, path: $1.path))
+        }
+        return g
+    }.sorted {
         (latest[$0.seriesDir] ?? 0) > (latest[$1.seriesDir] ?? 0)
     }
+}
+
+/// Paths removed from the Downloads screen whose files are still
+/// being deleted in the background (web CB-143: rows, counts and
+/// sizes update now; files are removed in the background). Shared
+/// by the series list and the series detail so both agree.
+final class KHDownloadRemovals: ObservableObject {
+    static let shared = KHDownloadRemovals()
+    @Published private(set) var hidden: Set<String> = []
+    func hide(_ paths: [String]) { hidden.formUnion(paths) }
+    /// Forget paths the store has finished removing.
+    func settle(present: Set<String>) {
+        let gone = hidden.subtracting(present)
+        if !gone.isEmpty { hidden.subtract(gone) }
+    }
+}
+
+/// Which Downloads sheet is open (the web's nd-sheet).
+private enum DLSheet: Identifiable {
+    case options(DLItem)
+    case confirmItem(DLItem)
+    case confirmGroup(DLGroup)
+
+    var id: String {
+        switch self {
+        case .options(let i): return "opt:" + i.path
+        case .confirmItem(let i): return "del:" + i.path
+        case .confirmGroup(let g): return "delg:" + g.seriesDir
+        }
+    }
+}
+
+private let khNdBg = Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255)
+private let khNdGreen = Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255)
+private let khNdRed = Color(red: 1, green: 105 / 255, blue: 97 / 255)
+private let khNdDanger = Color(red: 1, green: 69 / 255, blue: 58 / 255)
+private let khNdBlue = Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255)
+
+/// The web's nd-circle edit button: a 44pt pencil circle, which
+/// becomes a white "Done" pill while editing.
+private struct KHNdEditButton: View {
+    let editing: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if editing {
+                    Text("Done")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Color(white: 0.07))
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .background(Color.white, in: Capsule())
+                } else {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Color.white.opacity(0.10), in: Circle())
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(editing ? "Done editing" : "Edit downloads")
+    }
+}
+
+/// A ringed icon (the web's .kc-ring.nd-ring).
+private struct KHNdRing<Content: View>: View {
+    var color: Color = .white
+    var size: CGFloat = 36
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.3), lineWidth: 1.5)
+            content()
+        }
+        .foregroundStyle(color)
+        .frame(width: size, height: size)
+    }
+}
+
+/// The status button on the right of a downloaded issue (nd-status):
+/// green ring + check when downloaded, progress ring while
+/// downloading, clock while waiting, alert when failed. Tapping it
+/// opens the options sheet.
+private struct KHNdStatusButton: View {
+    let item: DLItem
+    let label: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Group {
+                switch item.state {
+                case "done":
+                    KHNdRing(color: khNdGreen) {
+                        Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold))
+                    }
+                case "downloading":
+                    ZStack {
+                        Circle().stroke(Color.white.opacity(0.18), lineWidth: 2.5)
+                        Circle().trim(from: 0, to: max(0.02, CGFloat(item.pct) / 100))
+                            .stroke(khNdGreen, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        RoundedRectangle(cornerRadius: 1.5).fill(Color.white).frame(width: 8, height: 8)
+                    }
+                    .frame(width: 34, height: 34)
+                case "failed":
+                    KHNdRing(color: .orange) {
+                        Image(systemName: "exclamationmark").font(.system(size: 14, weight: .semibold))
+                    }
+                default:
+                    KHNdRing(color: .white.opacity(0.7)) {
+                        Image(systemName: "clock").font(.system(size: 14, weight: .medium))
+                    }
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The edit-mode trash (nd-trash): a ringed trash icon, hidden
+/// until the pencil edit mode is on.
+private struct KHNdTrashButton: View {
+    let label: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            KHNdRing(color: khNdRed) {
+                Image(systemName: "trash").font(.system(size: 14, weight: .medium))
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+    }
+}
+
+/// The web's Downloads bottom sheet (nd-sheet): a grab handle,
+/// a title, full-width action rows with the label on the left and
+/// a ringed icon on the right, then Cancel.
+private struct KHNdSheetView: View {
+    struct Action: Identifiable {
+        var id: String { title }
+        var title: String
+        var icon: String
+        var danger: Bool = false
+        var run: () -> Void
+    }
+    let title: String
+    var subtitle: String? = nil
+    let actions: [Action]
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Capsule().fill(Color.white.opacity(0.3)).frame(width: 40, height: 5)
+                .padding(.top, 8).padding(.bottom, 12)
+            VStack(spacing: 3) {
+                Text(title)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 14)
+            ForEach(actions) { a in
+                Button(action: a.run) {
+                    HStack {
+                        Text(a.title).font(.system(size: 19, weight: .medium))
+                        Spacer()
+                        KHNdRing(color: a.danger ? khNdRed : .white) {
+                            Image(systemName: a.icon).font(.system(size: 15, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(a.danger ? khNdDanger : .white)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 64)
+                    .background(Color.white.opacity(0.035))
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Button(action: cancel) {
+                Text("Cancel")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(khNdBlue)
+                    .frame(maxWidth: .infinity, minHeight: 58)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity)
+        .background(Color(red: 28 / 255, green: 28 / 255, blue: 32 / 255))
+        .presentationDetents([.height(CGFloat(150 + 64 * actions.count))])
+        .presentationDragIndicator(.hidden)
+        .presentationBackground(Color(red: 28 / 255, green: 28 / 255, blue: 32 / 255))
+    }
+}
+
+/// Options sheet contents for one item (ndOptionsSheet).
+private func khNdOptionsActions(_ it: DLItem,
+                                read: @escaping () -> Void,
+                                delete: @escaping () -> Void,
+                                retry: @escaping () -> Void,
+                                remove: @escaping () -> Void,
+                                cancelDownload: @escaping () -> Void) -> (String?, [KHNdSheetView.Action]) {
+    switch it.state {
+    case "done":
+        return ("Downloaded \u{00B7} " + khByteText(it.size), [
+            .init(title: "Read", icon: "book", run: read),
+            .init(title: "Delete Download", icon: "trash", danger: true, run: delete),
+        ])
+    case "failed":
+        return ("Failed \u{00B7} Download didn\u{2019}t finish", [
+            .init(title: "Retry Download", icon: "arrow.clockwise", run: retry),
+            .init(title: "Remove", icon: "trash", danger: true, run: remove),
+        ])
+    default:
+        return (khNdStateText(state: it.state, pct: it.pct), [
+            .init(title: "Cancel Download", icon: "xmark", danger: true, run: cancelDownload),
+        ])
+    }
+}
+
+private func khNdItemTitle(_ it: DLItem) -> String {
+    let t = it.title.replacingOccurrences(of: #"\.(pdf|cbz|cbr)$"#, with: "",
+                                          options: [.regularExpression, .caseInsensitive])
+    return t.isEmpty ? khBookName(it.path) : t
 }
 
 private struct LibraryDownloadsView: View {
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var removals = KHDownloadRemovals.shared
     @State private var items: [DLItem] = []
     @State private var editing = false
-    @State private var deleteTarget: DLItem? = nil
-    @State private var deleteGroup: DLGroup? = nil
-    @State private var optionsItem: DLItem? = nil
+    @State private var sheet: DLSheet? = nil
     @State private var showSmart = false
+    @State private var detailDir: String? = nil
     // The web's Smart Downloads settings (offline.js DEFAULT_SMART
     // + setSmartPrefs clamping): enabled, keepNext 1...3,
     // autoRemove, limitGb 0.5...10 in 0.5 steps.
@@ -1728,8 +1981,6 @@ private struct LibraryDownloadsView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
     }
     private var groups: [DLGroup] { khDLGroups(items) }
     private var totalSize: Int64 {
@@ -1744,171 +1995,34 @@ private struct LibraryDownloadsView: View {
             : "Off \u{00B7} Automatically Saves Next Unread Issues"
     }
 
+    private func isSingle(_ g: DLGroup) -> Bool {
+        let s = store.byDir[g.seriesDir]
+        return khNdIsSingle(itemCount: g.items.count, title: g.items.first?.title ?? "",
+                            series: g.series, seriesCount: s?.c, seriesNi: s?.ni, seriesNb: s?.nb)
+    }
+
     var body: some View {
-        Group {
-            if items.isEmpty {
-                // Item H #6: the web's empty Downloads state
-                // LEADS with "Set Up Smart Downloads" — the
-                // options must be reachable with zero
-                // downloads, not only from the summary card.
-                VStack(spacing: 16) {
-                    if !store.isOnline {
-                        offlinePill
-                    }
-                    ContentUnavailableView("No Downloads",
-                                           systemImage: "arrow.down.circle",
-                                           description: Text("Comics you download from a series page will show up here for offline reading."))
-                        .foregroundStyle(.white)
-                    Button {
-                        showSmart = true
-                    } label: {
-                        Text("Set Up Smart Downloads")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(12)
-                            .background(Color.white.opacity(0.16), in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            } else {
-                List {
-                    if !store.isOnline {
-                        Section { offlinePill }
-                    }
-                    Section {
-                        // Item G: the summary block is the
-                        // entry point, as on web — tapping it
-                        // opens the Smart Downloads options
-                        // sheet (openSmartDownloads). It used
-                        // to be inert text with the controls
-                        // stranded in a section at the very
-                        // bottom of the list.
-                        Button {
-                            showSmart = true
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Smart Downloads")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                    Text(smartCardText)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.65))
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.forward")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.35))
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        HStack {
-                            Text("On This Device")
-                                .foregroundStyle(.white)
-                            Spacer()
-                            Text(khByteText(totalSize))
-                                .foregroundStyle(.white.opacity(0.65))
-                        }
-                    }
-                    ForEach(groups, id: \.seriesDir) { group in
-                        Section {
-                            if group.items.count == 1, let item = group.items.first {
-                                dlRow(item, in: group)
-                            } else {
-                                NavigationLink {
-                                    DownloadSeriesDetailView(seriesDir: group.seriesDir,
-                                                             series: group.series)
-                                } label: {
-                                    groupRow(group)
-                                }
-                                .swipeActions(edge: .trailing) {
-                                    Button("Delete", role: .destructive) {
-                                        deleteGroup = group
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // The Smart Downloads controls live in
-                    // the options sheet off the summary block
-                    // now (Item G) — the web's one surface for
-                    // them; this bottom section is gone so the
-                    // two can never diverge.
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+        ZStack {
+            listPanel
+                .offset(x: detailDir == nil ? 0 : -60)
+                .allowsHitTesting(detailDir == nil)
+                .accessibilityHidden(detailDir != nil)
+                .overlay(Color.black.opacity(detailDir == nil ? 0 : 0.35).allowsHitTesting(false))
+            if let dir = detailDir {
+                DownloadSeriesDetailView(
+                    seriesDir: dir,
+                    series: groups.first { $0.seriesDir == dir }?.series ?? (dir as NSString).lastPathComponent,
+                    onBack: { withAnimation(.easeInOut(duration: 0.32)) { detailDir = nil } })
+                    .transition(.move(edge: .trailing))
+                    .zIndex(1)
             }
         }
-        .toolbar {
-            if !items.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(editing ? "Done" : "Edit") { editing.toggle() }
-                }
-            }
-        }
+        .clipped()
         .sheet(isPresented: $showSmart) {
             KHSmartDownloadsSheet(smartOn: $smartOn, keepNext: $smartKeepNext,
                                   autoRemove: $smartAutoRemove, limitGb: $smartLimitGb)
         }
-        .confirmationDialog(
-            deleteTarget.map { "Delete \($0.title) from this device?" } ?? "",
-            isPresented: Binding(get: { deleteTarget != nil },
-                                 set: { if !$0 { deleteTarget = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Delete Download", role: .destructive) {
-                if let t = deleteTarget {
-                    performDelete(t)
-                }
-                deleteTarget = nil
-            }
-            Button("Cancel", role: .cancel) { deleteTarget = nil }
-        }
-        .confirmationDialog(
-            deleteGroup.map { "Delete all downloads of \($0.series) from this device?" } ?? "",
-            isPresented: Binding(get: { deleteGroup != nil },
-                                 set: { if !$0 { deleteGroup = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Delete Download", role: .destructive) {
-                if let g = deleteGroup {
-                    for it in g.items { performDelete(it) }
-                }
-                deleteGroup = nil
-            }
-            Button("Cancel", role: .cancel) { deleteGroup = nil }
-        }
-        .confirmationDialog(
-            optionsItem?.title ?? "",
-            isPresented: Binding(get: { optionsItem != nil },
-                                 set: { if !$0 { optionsItem = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let it = optionsItem {
-                switch it.state {
-                case "done":
-                    Button("Read") { openReader(it) }
-                    Button("Delete Download", role: .destructive) {
-                        optionsItem = nil
-                        deleteTarget = it
-                    }
-                case "failed":
-                    Button("Retry Download") { retry(it) }
-                    Button("Remove", role: .destructive) {
-                        BackgroundDownloadManager.shared.dismissFailed(path: it.path)
-                        refresh()
-                    }
-                default:
-                    Button("Cancel Download", role: .destructive) {
-                        BackgroundDownloadManager.shared.cancel(path: it.path)
-                        refresh()
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) { optionsItem = nil }
-        }
+        .sheet(item: $sheet) { s in sheetView(s) }
         .task {
             refresh(enforce: true)
             while !Task.isCancelled {
@@ -1918,20 +2032,165 @@ private struct LibraryDownloadsView: View {
         }
     }
 
+    private var listPanel: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if !store.isOnline {
+                    offlinePill.padding(.bottom, 12)
+                }
+                // The web's nd-listhead: "Downloads" with the pencil
+                // edit button (a Done pill while editing).
+                HStack(spacing: 10) {
+                    Text("Downloads")
+                        .font(.system(size: 30, weight: .heavy))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    if !items.isEmpty {
+                        KHNdEditButton(editing: editing) {
+                            withAnimation(.easeInOut(duration: 0.2)) { editing.toggle() }
+                        }
+                    }
+                }
+                .frame(minHeight: 48)
+                .padding(.bottom, 14)
+
+                if items.isEmpty {
+                    // Item H #6: the web's empty Downloads state
+                    // LEADS with "Set Up Smart Downloads".
+                    VStack(spacing: 16) {
+                        ContentUnavailableView("No Downloads",
+                                               systemImage: "arrow.down.circle",
+                                               description: Text("Comics you download from a series page will show up here for offline reading."))
+                            .foregroundStyle(.white)
+                        Button {
+                            showSmart = true
+                        } label: {
+                            Text("Set Up Smart Downloads")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(12)
+                                .background(Color.white.opacity(0.16), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    // Item G: the summary block opens the Smart
+                    // Downloads options sheet (openSmartDownloads).
+                    Button {
+                        showSmart = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            KHNdRing(color: .white, size: 40) {
+                                Image(systemName: "gearshape").font(.system(size: 17))
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Smart Downloads")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                Text(smartCardText)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.forward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.35))
+                        }
+                        .padding(12)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack {
+                        Text("On This Device")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Text(khByteText(totalSize) + " saved")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .padding(.top, 22)
+                    .padding(.bottom, 6)
+
+                    ForEach(groups, id: \.seriesDir) { group in
+                        if isSingle(group), let item = group.items.first {
+                            singleRow(item, in: group)
+                        } else {
+                            groupRow(group)
+                        }
+                        Divider().background(Color.white.opacity(0.1))
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
+        }
+        .background(khNdBg)
+    }
+
+    @ViewBuilder
+    private func sheetView(_ s: DLSheet) -> some View {
+        switch s {
+        case .options(let it):
+            let (sub, actions) = khNdOptionsActions(it,
+                read: { sheet = nil; openReader(it) },
+                delete: { sheet = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { sheet = .confirmItem(it) } },
+                retry: { sheet = nil; retry(it) },
+                remove: { sheet = nil; removePending(it) },
+                cancelDownload: { sheet = nil; removePending(it) })
+            KHNdSheetView(title: khNdItemTitle(it), subtitle: sub, actions: actions, cancel: { sheet = nil })
+        case .confirmItem(let it):
+            KHNdSheetView(title: "Delete \(khNdItemTitle(it)) from this device?",
+                          actions: [.init(title: "Delete Download", icon: "trash", danger: true, run: {
+                              sheet = nil
+                              performDelete(it)
+                          })],
+                          cancel: { sheet = nil })
+        case .confirmGroup(let g):
+            KHNdSheetView(title: "Delete all downloads of \(g.series) from this device?",
+                          actions: [.init(title: "Delete Download", icon: "trash", danger: true, run: {
+                              sheet = nil
+                              for it in g.items { performDelete(it) }
+                          })],
+                          cancel: { sheet = nil })
+        }
+    }
+
     private func refresh(enforce: Bool = false) {
         if enforce { BackgroundDownloadManager.shared.enforceSmartCap() }
-        items = khDLItems(store: store)
+        let all = khDLItems(store: store)
+        removals.settle(present: Set(all.map { $0.path }))
+        items = all.filter { !removals.hidden.contains($0.path) }
+    }
+
+    /// Manual removal of a failed / in-flight item: the web pauses
+    /// Smart Downloads and excludes the path (pauseSmartAfterDelete).
+    private func removePending(_ item: DLItem) {
+        BackgroundDownloadManager.excludeSmart(item.path)
+        BackgroundDownloadManager.pauseSmartAfterDelete()
+        if item.state == "failed" {
+            BackgroundDownloadManager.shared.dismissFailed(path: item.path)
+        } else {
+            BackgroundDownloadManager.shared.cancel(path: item.path)
+        }
+        removals.hide([item.path])
+        refresh()
     }
 
     private func performDelete(_ item: DLItem) {
-        if item.state == "failed" {
-            BackgroundDownloadManager.shared.dismissFailed(path: item.path)
-        } else if item.state == "done" {
-            BackgroundDownloadManager.shared.delete(path: item.path)
-        } else {
-            BackgroundDownloadManager.shared.cancel(path: item.path)
-            BackgroundDownloadManager.shared.delete(path: item.path)
+        if item.state != "done" {
+            removePending(item)
+            return
         }
+        // Hides the row now; the file cleanup runs in the background
+        // (and pauses Smart Downloads for 2 minutes).
+        removals.hide([item.path])
+        BackgroundDownloadManager.shared.delete(path: item.path)
         refresh()
     }
 
@@ -1953,13 +2212,6 @@ private struct LibraryDownloadsView: View {
 
     private func coverURL(_ item: DLItem) -> String? {
         if let e = item.entry { return store.downloadCoverURL(for: e) }
-        // Item G: a queued/downloading item has no entry yet,
-        // and its stored coverUrl is the web layer's
-        // root-relative URL when the web queued it — returned
-        // raw, the image loader could never fetch it (no
-        // host), so in-progress rows were permanently blank.
-        // Resolve it exactly like an entry's (build-44 rule),
-        // with the covers-map art as the fallback.
         return khDownloadCoverURL(entryCoverUrl: item.coverUrl,
                                   origin: khSiteOrigin,
                                   fallback: store.coverCardURL(path: item.path)
@@ -1974,132 +2226,121 @@ private struct LibraryDownloadsView: View {
                                smart: item.smart)
     }
 
+    private func cover(_ item: DLItem) -> some View {
+        KHRemoteImage(urlString: coverURL(item))
+            .frame(width: 56, height: 84)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+    }
+
+    private func groupRow(_ group: DLGroup) -> some View {
+        let first = group.items[0]
+        let pending = group.pending
+        let doneCount = group.items.filter { $0.state == "done" }.count
+        return HStack(spacing: 0) {
+            Button {
+                if editing { return }
+                withAnimation(.easeInOut(duration: 0.32)) { detailDir = group.seriesDir }
+            } label: {
+                HStack(spacing: 12) {
+                    cover(first)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(group.series)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        Text("\(group.items.count) \(group.items.count == 1 ? "Issue" : "Issues") \u{00B7} \(khByteText(group.totalSize))")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.6))
+                        if let p = group.items.first(where: { $0.state == pending }) {
+                            Text((doneCount > 0 || group.items.count > 1
+                                  ? khNdIssueLabel(issueNum: p.issueNum, title: p.title, path: p.path) + " \u{00B7} " : "")
+                                 + khNdStateText(state: p.state, pct: p.pct))
+                                .font(.subheadline)
+                                .foregroundStyle(p.state == "failed" ? .orange : .white.opacity(0.6))
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    if !editing {
+                        if let pending {
+                            pendingIcon(pending, pct: group.pendingPct)
+                        }
+                        Image(systemName: "chevron.forward")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.35))
+                            .padding(.trailing, 6)
+                    }
+                }
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if editing {
+                KHNdTrashButton(label: "Delete \(group.series) (all downloads)") {
+                    sheet = .confirmGroup(group)
+                }
+            }
+        }
+    }
+
     @ViewBuilder
-    private func pendingIcon(_ group: DLGroup) -> some View {
-        switch group.pending {
+    private func pendingIcon(_ state: String, pct: Int) -> some View {
+        switch state {
         case "downloading":
             HStack(spacing: 4) {
                 ProgressView().controlSize(.small)
-                Text("\(group.pendingPct)%")
-                    .font(.caption2).foregroundStyle(.white.opacity(0.65))
+                Text("\(pct)%").font(.caption2).foregroundStyle(.white.opacity(0.65))
             }
         case "waiting":
-            Image(systemName: "clock")
-                .foregroundStyle(.white.opacity(0.65))
+            Image(systemName: "clock").foregroundStyle(.white.opacity(0.65))
         case "failed":
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         default:
             EmptyView()
         }
     }
 
-    private func groupRow(_ group: DLGroup) -> some View {
-        HStack(spacing: 12) {
-            KHRemoteImage(urlString: group.items.first.flatMap { coverURL($0) })
-                .frame(width: 44, height: 66)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(group.series)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                Text("\(group.items.count) Issues \u{00B7} \(khByteText(group.totalSize))")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.6))
-            }
-            Spacer()
-            pendingIcon(group)
-            if editing {
-                Button {
-                    deleteGroup = group
-                } label: {
-                    Image(systemName: "trash").foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Delete All Downloads")
-            }
-        }
-        .contentShape(Rectangle())
-    }
-
-    private func dlRow(_ item: DLItem, in group: DLGroup) -> some View {
+    /// A one-book group (ndIsSingle): shown as the book itself, with
+    /// its status button.
+    private func singleRow(_ item: DLItem, in group: DLGroup) -> some View {
         HStack(spacing: 0) {
             Button {
                 if item.state == "done" { openReader(item) }
-                else { optionsItem = item }
+                else { sheet = .options(item) }
             } label: {
                 HStack(spacing: 12) {
-                    KHRemoteImage(urlString: coverURL(item))
-                        .frame(width: 44, height: 66)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                    cover(item)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.title.isEmpty ? khBookName(item.path) : item.title)
-                            .font(.subheadline.weight(.semibold))
+                        Text(khNdItemTitle(item))
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(2)
                         if item.state == "done" {
                             Text(khByteText(item.size))
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.white.opacity(0.6))
                             Text(readText(item))
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.white.opacity(0.6))
                         } else {
                             Text(khNdStateText(state: item.state, pct: item.pct))
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(item.state == "failed" ? .orange : .white.opacity(0.6))
-                            if item.size > 0 {
-                                Text(khByteText(item.size))
-                                    .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.6))
-                            }
                         }
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                 }
+                .padding(.vertical, 10)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            KHNdStatusButton(item: item,
+                             label: (item.state == "done" ? "Downloaded" : khNdStateText(state: item.state, pct: item.pct))
+                                + ". Options for " + khNdItemTitle(item)) {
+                sheet = .options(item)
+            }
             if editing {
-                Button {
-                    deleteTarget = item
-                } label: {
-                    Image(systemName: "trash").foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Delete Download")
-            }
-        }
-        .swipeActions(edge: .trailing) {
-            if item.state == "done" {
-                Button("Delete", role: .destructive) { deleteTarget = item }
-            } else if item.state == "failed" {
-                Button("Remove", role: .destructive) {
-                    BackgroundDownloadManager.shared.dismissFailed(path: item.path)
-                    refresh()
-                }
-            } else {
-                Button("Cancel", role: .destructive) {
-                    BackgroundDownloadManager.shared.cancel(path: item.path)
-                    refresh()
-                }
-            }
-        }
-        .contextMenu {
-            if item.state == "done" {
-                Button("Read") { openReader(item) }
-                Button("Delete Download", role: .destructive) { deleteTarget = item }
-            } else if item.state == "failed" {
-                Button("Retry Download") { retry(item) }
-                Button("Remove", role: .destructive) {
-                    BackgroundDownloadManager.shared.dismissFailed(path: item.path)
-                    refresh()
-                }
-            } else {
-                Button("Cancel Download", role: .destructive) {
-                    BackgroundDownloadManager.shared.cancel(path: item.path)
-                    refresh()
+                KHNdTrashButton(label: "Delete " + khNdItemTitle(item)) {
+                    sheet = .confirmItem(item)
                 }
             }
         }
@@ -2251,12 +2492,14 @@ struct KHSmartDownloadsSheet: View {
 private struct DownloadSeriesDetailView: View {
     let seriesDir: String
     let series: String
+    let onBack: () -> Void
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var removals = KHDownloadRemovals.shared
     @State private var items: [DLItem] = []
+    @State private var loaded = false
     @State private var editing = false
-    @State private var deleteTarget: DLItem? = nil
-    @State private var optionsItem: DLItem? = nil
+    @State private var sheet: DLSheet? = nil
 
     private var sortedItems: [DLItem] {
         items.filter { $0.seriesDir == seriesDir }.sorted {
@@ -2268,8 +2511,31 @@ private struct DownloadSeriesDetailView: View {
     private var totalSize: Int64 { sortedItems.map { $0.size }.reduce(0, +) }
 
     var body: some View {
-        List {
-            Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                // The web's nd-head: back circle, series title, pencil.
+                HStack(spacing: 12) {
+                    Button(action: back) {
+                        Image(systemName: "chevron.backward")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.white.opacity(0.10), in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back to Downloads")
+                    Text(series)
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    KHNdEditButton(editing: editing) {
+                        withAnimation(.easeInOut(duration: 0.2)) { editing.toggle() }
+                    }
+                }
+                .padding(.bottom, 12)
+
                 HStack {
                     Text("\(sortedItems.count) \(sortedItems.count == 1 ? "Issue" : "Issues") \u{00B7} \(khByteText(totalSize))")
                         .font(.subheadline.weight(.semibold))
@@ -2279,81 +2545,35 @@ private struct DownloadSeriesDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.55))
                 }
-            }
-            Section {
+                .padding(.bottom, 6)
+
                 ForEach(sortedItems) { item in
                     detailRow(item)
+                    Divider().background(Color.white.opacity(0.1))
                 }
-            }
-            if store.byDir[seriesDir] != nil {
-                Section {
+
+                if store.byDir[seriesDir] != nil {
                     Button("View More Issues") {
                         if !router.presentNativeSeries(seriesDir) {
                             router.openFromNativeLibrary(["kind": "series", "dir": seriesDir]) { _ in }
                         }
                     }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.top, 16)
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .navigationTitle(series)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(editing ? "Done" : "Edit") { editing.toggle() }
-            }
-        }
-        .confirmationDialog(
-            deleteTarget.map { "Delete \($0.title) from this device?" } ?? "",
-            isPresented: Binding(get: { deleteTarget != nil },
-                                 set: { if !$0 { deleteTarget = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Delete Download", role: .destructive) {
-                if let t = deleteTarget {
-                    if t.state == "failed" {
-                        BackgroundDownloadManager.shared.dismissFailed(path: t.path)
-                    } else {
-                        BackgroundDownloadManager.shared.delete(path: t.path)
-                    }
-                }
-                deleteTarget = nil
-                refresh()
-            }
-            Button("Cancel", role: .cancel) { deleteTarget = nil }
-        }
-        .confirmationDialog(
-            optionsItem?.title ?? "",
-            isPresented: Binding(get: { optionsItem != nil },
-                                 set: { if !$0 { optionsItem = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let it = optionsItem {
-                switch it.state {
-                case "done":
-                    Button("Read") { openReader(it) }
-                    Button("Delete Download", role: .destructive) {
-                        optionsItem = nil
-                        deleteTarget = it
-                    }
-                case "failed":
-                    Button("Retry Download") { retry(it) }
-                    Button("Remove", role: .destructive) {
-                        BackgroundDownloadManager.shared.dismissFailed(path: it.path)
-                        refresh()
-                    }
-                default:
-                    Button("Cancel Download", role: .destructive) {
-                        BackgroundDownloadManager.shared.cancel(path: it.path)
-                        refresh()
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) { optionsItem = nil }
-        }
+        .background(khNdBg)
+        .sheet(item: $sheet) { s in sheetView(s) }
         .task {
             refresh()
+            loaded = true
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1.5))
                 refresh()
@@ -2361,8 +2581,71 @@ private struct DownloadSeriesDetailView: View {
         }
     }
 
+    /// Back: if editing, leave edit mode first (web ndBack).
+    private func back() {
+        if editing {
+            withAnimation(.easeInOut(duration: 0.2)) { editing = false }
+            return
+        }
+        onBack()
+    }
+
+    @ViewBuilder
+    private func sheetView(_ s: DLSheet) -> some View {
+        switch s {
+        case .options(let it):
+            let (sub, actions) = khNdOptionsActions(it,
+                read: { sheet = nil; openReader(it) },
+                delete: { sheet = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { sheet = .confirmItem(it) } },
+                retry: { sheet = nil; retry(it) },
+                remove: { sheet = nil; removePending(it) },
+                cancelDownload: { sheet = nil; removePending(it) })
+            KHNdSheetView(title: khNdItemTitle(it), subtitle: sub, actions: actions, cancel: { sheet = nil })
+        case .confirmItem(let it):
+            KHNdSheetView(title: "Delete \(khNdItemTitle(it)) from this device?",
+                          actions: [.init(title: "Delete Download", icon: "trash", danger: true, run: {
+                              sheet = nil
+                              performDelete(it)
+                          })],
+                          cancel: { sheet = nil })
+        case .confirmGroup:
+            EmptyView()
+        }
+    }
+
     private func refresh() {
-        items = khDLItems(store: store)
+        let all = khDLItems(store: store)
+        removals.settle(present: Set(all.map { $0.path }))
+        items = all.filter { !removals.hidden.contains($0.path) }
+        // CB-147: once every downloaded issue in this series is gone,
+        // slide back to the Downloads series list.
+        if loaded && !items.contains(where: { $0.seriesDir == seriesDir }) {
+            loaded = false
+            editing = false
+            onBack()
+        }
+    }
+
+    private func removePending(_ item: DLItem) {
+        BackgroundDownloadManager.excludeSmart(item.path)
+        BackgroundDownloadManager.pauseSmartAfterDelete()
+        if item.state == "failed" {
+            BackgroundDownloadManager.shared.dismissFailed(path: item.path)
+        } else {
+            BackgroundDownloadManager.shared.cancel(path: item.path)
+        }
+        removals.hide([item.path])
+        refresh()
+    }
+
+    private func performDelete(_ item: DLItem) {
+        if item.state != "done" {
+            removePending(item)
+            return
+        }
+        removals.hide([item.path])
+        BackgroundDownloadManager.shared.delete(path: item.path)
+        refresh()
     }
 
     private func retry(_ item: DLItem) {
@@ -2383,75 +2666,63 @@ private struct DownloadSeriesDetailView: View {
 
     private func detailRow(_ item: DLItem) -> some View {
         let st = store.readsBooks[item.path]
+        let label = khNdIssueLabel(issueNum: item.issueNum, title: item.title, path: item.path)
         return HStack(spacing: 0) {
             Button {
                 if item.state == "done" { openReader(item) }
-                else { optionsItem = item }
+                else { sheet = .options(item) }
             } label: {
                 HStack(spacing: 12) {
                     KHRemoteImage(urlString: item.entry.flatMap { store.downloadCoverURL(for: $0) }
-                                  ?? (item.coverUrl.isEmpty ? nil : item.coverUrl))
-                        .frame(width: 44, height: 66)
+                                  ?? khDownloadCoverURL(entryCoverUrl: item.coverUrl, origin: khSiteOrigin,
+                                                        fallback: store.coverCardURL(path: item.path) ?? store.coverURL(path: item.path)))
+                        .frame(width: 56, height: 84)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.title.isEmpty ? khBookName(item.path) : item.title)
-                            .font(.subheadline.weight(.semibold))
+                        Text(label)
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(2)
                         if item.state == "done" {
                             Text(khByteText(item.size))
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.white.opacity(0.6))
                             Text(khNdReadingText(done: st?.done ?? false,
                                                   page: st?.page ?? 0,
                                                   pages: (st?.pages ?? 0) > 0 ? st?.pages : nil,
                                                   smart: item.smart))
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
+                                .font(.subheadline)
+                                .foregroundStyle(st?.done == true ? khNdGreen : .white.opacity(0.6))
                             if let st, !st.done, st.page > 1, st.pages > 0 {
                                 ProgressView(value: Double(st.page) / Double(st.pages))
                             }
                         } else {
                             Text(khNdStateText(state: item.state, pct: item.pct))
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(item.state == "failed" ? .orange : .white.opacity(0.6))
-                            if item.state == "downloading" {
-                                ProgressView(value: Double(item.pct) / 100.0)
-                            }
                             if item.size > 0 {
                                 Text(khByteText(item.size))
-                                    .font(.caption)
+                                    .font(.subheadline)
                                     .foregroundStyle(.white.opacity(0.6))
                             }
                         }
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                 }
+                .padding(.vertical, 10)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if editing {
-                Button {
-                    deleteTarget = item
-                } label: {
-                    Image(systemName: "trash").foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Delete Download")
+            // The green downloaded check (or progress / clock /
+            // alert) opens the options sheet.
+            KHNdStatusButton(item: item,
+                             label: (item.state == "done" ? "Downloaded" : khNdStateText(state: item.state, pct: item.pct))
+                                + ". Options for " + khNdItemTitle(item)) {
+                sheet = .options(item)
             }
-        }
-        .swipeActions(edge: .trailing) {
-            if item.state == "done" {
-                Button("Delete", role: .destructive) { deleteTarget = item }
-            } else if item.state == "failed" {
-                Button("Remove", role: .destructive) {
-                    BackgroundDownloadManager.shared.dismissFailed(path: item.path)
-                    refresh()
-                }
-            } else {
-                Button("Cancel", role: .destructive) {
-                    BackgroundDownloadManager.shared.cancel(path: item.path)
-                    refresh()
+            if editing {
+                KHNdTrashButton(label: "Delete " + khNdItemTitle(item)) {
+                    sheet = .confirmItem(item)
                 }
             }
         }

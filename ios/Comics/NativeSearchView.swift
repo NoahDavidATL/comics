@@ -586,11 +586,18 @@ struct NativeSearchView: View {
             HStack(spacing: 12) {
                 coversView(row)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(row.title)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(row.title)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        // The web's read check (ckTag): a green
+                        // circle with a white check after the title.
+                        if isRead(row) {
+                            KHReadCheckBadge()
+                        }
+                    }
                     if !row.subtitle.isEmpty {
                         Text(row.subtitle)
                             .font(.caption)
@@ -609,6 +616,13 @@ struct NativeSearchView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func isRead(_ row: KHSearchRow) -> Bool {
+        let dir = row.spec["dir"] as? String
+        return khSearchRowIsRead(id: row.id, seriesDir: dir, issuePath: row.issuePath,
+                                 seriesCount: dir.flatMap { store.byDir[$0]?.c },
+                                 reads: store.readsBooks)
     }
 
     private func coversView(_ row: KHSearchRow) -> some View {
@@ -754,5 +768,20 @@ struct KHFilterSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+}
+
+
+/// The web's .kh-ck read check: a 15pt green (#16a34a) circle
+/// with a white check, shown after a read series or issue title.
+struct KHReadCheckBadge: View {
+    var body: some View {
+        ZStack {
+            Circle().fill(Color(red: 22 / 255, green: 163 / 255, blue: 74 / 255))
+            KHFAIcon(def: KHFA.check, height: 8)
+                .foregroundStyle(.white)
+        }
+        .frame(width: 15, height: 15)
+        .accessibilityLabel("Read")
     }
 }

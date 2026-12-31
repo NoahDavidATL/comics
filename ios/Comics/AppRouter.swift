@@ -70,6 +70,22 @@ final class AppRouter: ObservableObject {
     /// The tab selected at launch, after applying any cold-launch route.
     /// Only this tab's web view shows the native launch loading overlay.
     let launchTab: AppTab
+    /// True when the cold launch targeted Search, Continue Reading
+    /// or a comic, so an offline launch leaves it alone.
+    private(set) var launchExemptFromOfflineRoute = false
+    private var offlineLaunchHandled = false
+
+    /// CB-144: opening the app with no internet goes straight to
+    /// Library > Downloads. Only at launch, and only if the reader
+    /// hasn't already moved somewhere.
+    func routeOfflineLaunchIfNeeded(offline: Bool) {
+        guard !offlineLaunchHandled else { return }
+        offlineLaunchHandled = true
+        guard khOfflineLaunchRoutesToDownloads(
+            offline: offline, launchExempt: launchExemptFromOfflineRoute) else { return }
+        guard selectedTab == .home else { return }
+        requestLibraryDownloads()
+    }
 
     /// Whether the launch tab's native launch overlay is still up (cold
     /// launch only). The overlay lives inside the launch tab's web view,
@@ -234,6 +250,10 @@ final class AppRouter: ObservableObject {
             }
         }
         initialRoute = launchShortcut == nil ? launchRoute : nil
+        // Offline launch (web launchExempt): a launch that targets
+        // Search, Continue Reading or a specific comic keeps its
+        // destination instead of going to Downloads.
+        if launchRoute != nil { launchExemptFromOfflineRoute = true }
         if let launchShortcut {
             DispatchQueue.main.async { [weak self] in
                 switch launchShortcut {

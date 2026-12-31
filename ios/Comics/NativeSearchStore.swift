@@ -1009,6 +1009,10 @@ final class NativeSearchStore: ObservableObject {
                 readsSettled = true
                 bump()
             }
+            #if DEBUG
+            khSeedScreenshotReads()
+            bump()
+            #endif
             return
         }
         signedIn = true
@@ -1036,6 +1040,9 @@ final class NativeSearchStore: ObservableObject {
         }
         readsDone = done
         readsBooks = books
+        #if DEBUG
+        khSeedScreenshotReads()
+        #endif
         follows = khJArr(obj["follows"]).compactMap { raw in
             let f = khJDict(raw)
             guard let id = khJStr(f["id"]) else { return nil }
@@ -1988,3 +1995,21 @@ private func gunzipToString(_ data: Data) -> String? {
     }
     return String(data: data, encoding: .utf8)
 }
+
+#if DEBUG
+extension NativeSearchStore {
+    /// Simulator screenshots only (-ComicsSeedReads): mark a few
+    /// issues read so Search read checks can be captured as a guest.
+    func khSeedScreenshotReads() {
+        guard ProcessInfo.processInfo.arguments.contains("-ComicsSeedReads") else { return }
+        let root = khComicsRoot
+        for rel in ["Marvel/Amazing Spider-Man (2022)/Amazing Spider-Man (2022) #1.pdf",
+                    "Marvel/Amazing Spider-Man (2022)/Amazing Spider-Man (2022) #2.pdf",
+                    "Marvel/Amazing Spider-Man: Full Circle (2019)/Amazing Spider-Man: Full Circle (2019) #1.pdf",
+                    "Marvel/Amazing Spider-Man: Going Big (2019)/Amazing Spider-Man: Going Big (2019) #1.pdf"] {
+            readsBooks[root + rel] = KHReadState(page: 24, pages: 24, done: true)
+        }
+        readsDone = Set(readsBooks.filter { $0.value.done }.map { $0.key })
+    }
+}
+#endif
