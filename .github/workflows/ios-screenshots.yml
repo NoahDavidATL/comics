@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   screenshots:
-    runs-on: xcode-27-xlarge
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
@@ -169,7 +169,7 @@ jobs:
 
   unit-tests:
     # ComicsTests, kept as its own job so the screenshot job stays short.
-    runs-on: xcode-27-xlarge
+    runs-on: xcode-27
     timeout-minutes: 40
     env:
       COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
