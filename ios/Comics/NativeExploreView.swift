@@ -1436,7 +1436,6 @@ struct NativeCharView: View {
     @State private var tlOpen: Set<String> = []
     @State private var tlAll: Set<String> = []
     @State private var scrollTarget: String? = nil
-    @State private var scrollAnchor: String? = nil
     @State private var orderPush: Int? = nil
     /// Item M: the derived page model (nil while computing).
     @State private var model: KHCharModel? = nil
@@ -1739,16 +1738,9 @@ struct NativeCharView: View {
                     placesChips
                 }
                 .padding(16)
-                .scrollTargetLayout()
             }
-            .scrollPosition(id: $scrollAnchor, anchor: .top)
             .onChange(of: scrollTarget) { _, t in
                 scrollToTarget(proxy, t)
-            }
-            .onChange(of: activeMode) { _, _ in
-                // Switching into Events builds that list after
-                // this pass, so scroll again once it exists.
-                scrollToTarget(proxy, scrollTarget)
             }
         }
         .background(khBG)
@@ -1771,8 +1763,7 @@ struct NativeCharView: View {
                     // Events mode and scroll to that event's
                     // card (not off to a separate page).
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        mode = "events"
-                        scrollTarget = eid
+                        selectEventCover(eid)
                     }
                 } else if let gi2 = item.orderGroupIndex {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -1800,18 +1791,27 @@ struct NativeCharView: View {
         }
     }
 
-    /// Scroll the character page so the chosen event (or
-    /// chapter) sits at the top. The Events list is inserted
-    /// when the mode changes, so the first scroll can run
-    /// before that row exists; retries cover that gap.
+    private func selectEventCover(_ id: String) {
+        mode = "events"
+        tlEra = "All"
+        let target = "char-event-" + id
+        if scrollTarget == target {
+            scrollTarget = nil
+            DispatchQueue.main.async { scrollTarget = target }
+        } else {
+            scrollTarget = target
+        }
+    }
+
+    /// Scroll after the Events list has been inserted. Event
+    /// sections use a distinct ID so the cover in the Cover
+    /// Flow cannot become the scroll destination.
     private func scrollToTarget(_ proxy: ScrollViewProxy, _ t: String?) {
         guard let t else { return }
-        for delay in [0.05, 0.25, 0.55, 0.95] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                withAnimation(.easeInOut(duration: 0.45)) {
-                    proxy.scrollTo(t, anchor: .top)
-                    scrollAnchor = t
-                }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            guard scrollTarget == t else { return }
+            withAnimation(.easeInOut(duration: 0.55)) {
+                proxy.scrollTo(t, anchor: .top)
             }
         }
     }
@@ -2045,13 +2045,7 @@ struct NativeCharView: View {
                             },
                             geom: geom
                         ) { item in
-                            mode = "events"
-                            // Clear first so tapping the same
-                            // event again still scrolls.
-                            if scrollTarget == item.id { scrollTarget = nil }
-                            DispatchQueue.main.async {
-                                scrollTarget = item.id
-                            }
+                            selectEventCover(item.id)
                         }
                         // The web lines the center cover up with
                         // the side covers, which sit under a
@@ -2064,15 +2058,20 @@ struct NativeCharView: View {
     }
 
     private func appearanceLabel(_ text: String, width: CGFloat) -> some View {
-        Text(text.uppercased())
-            .font(.system(size: 11, weight: .semibold))
-            .tracking(0.22)
-            .foregroundStyle(.white.opacity(0.55))
-            .multilineTextAlignment(.center)
-            .lineLimit(2)
-            .minimumScaleFactor(0.8)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(width: max(width, 92), alignment: .center)
+        VStack(spacing: 0) {
+            ForEach(text.uppercased().components(separatedBy: " "), id: \.self) { word in
+                Text(word)
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(0.22)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: width, height: 14, alignment: .center)
+            }
+        }
+        .frame(width: width)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
     }
 
     @ViewBuilder private func faTile(width: CGFloat) -> some View {
@@ -2142,17 +2141,36 @@ struct NativeCharView: View {
 
     @ViewBuilder private var modeTabs: some View {
         if hasOrder || hasEv {
-            Picker("Mode", selection: Binding(
-                get: { activeMode },
-                set: { mode = $0 })) {
-                Text("A–Z").tag("az")
-                if hasOrder { Text("Reading Order").tag("order") }
-                if hasEv { Text("Events").tag("events") }
+            HStack(spacing: 0) {
+                modeTab("A–Z", value: "az")
+                if hasOrder { modeTab("Reading Order", value: "order") }
+                if hasEv { modeTab("Events", value: "events") }
             }
-            .pickerStyle(.segmented)
+            .padding(2)
+            .background(Color(red: 36/255, green: 36/255, blue: 42/255), in: Capsule())
             .fixedSize(horizontal: true, vertical: false)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Mode")
         }
+    }
+
+    private func modeTab(_ title: String, value: String) -> some View {
+        Button {
+            mode = value
+        } label: {
+            Text(title)
+                .font(.system(size: 13, weight: activeMode == value ? .semibold : .regular))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+                .background(activeMode == value ? Color(white: 0.376) : Color.clear,
+                            in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(activeMode == value ? [.isSelected] : [])
     }
 
     @ViewBuilder private var modeBody: some View {
@@ -2459,7 +2477,7 @@ struct NativeCharView: View {
                     }
                     tlCard(t)
                 }
-                .id(t.id)
+                .id("char-event-" + t.id)
             }
         }
     }
@@ -2488,6 +2506,7 @@ struct NativeCharView: View {
                             .font(.caption2.bold()).foregroundStyle(.white.opacity(0.55))
                         Text(t.title).font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white).lineLimit(2)
+                            .accessibilityIdentifier("event-title-" + t.title)
                         if !t.hook.isEmpty {
                             Text(t.hook).font(.caption)
                                 .foregroundStyle(.white.opacity(0.65)).lineLimit(2)

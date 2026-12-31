@@ -62,7 +62,16 @@ final class ScreenshotTests: XCTestCase {
             next.tap()
             settle(1)
             capture("10-coverflow-mid-1")
-            next.tap()
+            let stage = app.descendants(matching: .any).matching(identifier: "cf-center").firstMatch
+            if stage.exists {
+                let f = stage.frame
+                let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                let start = origin.withOffset(CGVector(dx: f.midX + 25, dy: f.midY))
+                let end = origin.withOffset(CGVector(dx: f.midX - 50, dy: f.midY))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+            } else {
+                next.tap()
+            }
             settle(1)
             capture("11-coverflow-mid-2")
         }
@@ -95,14 +104,23 @@ final class ScreenshotTests: XCTestCase {
         settle(1)
         capture("13-events-before-tap")
 
-        let flow = app.otherElements["Events Cover Flow"].firstMatch
-        if flow.waitForExistence(timeout: 8) {
-            flow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
-        } else {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.48)).tap()
-        }
+        let center = app.descendants(matching: .any).matching(identifier: "cf-center").firstMatch
+        XCTAssertTrue(center.waitForExistence(timeout: 8), "Centered Cover Flow cover missing")
+        let selectedTitle = center.label
+        center.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
         settle(3)
+        var event = app.descendants(matching: .any).matching(identifier: "event-title-" + selectedTitle).firstMatch
+        if !event.waitForExistence(timeout: 3) {
+            event = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", selectedTitle)).firstMatch
+        }
+        XCTAssertTrue(event.waitForExistence(timeout: 8), "Selected event did not appear")
         capture("14-events-after-scroll")
+        if event.exists {
+            print("SCREENSHOTS_EVENT: \(selectedTitle) frame=\(event.frame)")
+            XCTAssertLessThan(event.frame.minY, app.frame.height * 0.30,
+                              "Selected event did not scroll to the top")
+            XCTAssertGreaterThan(event.frame.maxY, 0)
+        }
     }
 
     private func text(_ format: String) -> XCUIElement {

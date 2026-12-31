@@ -228,7 +228,7 @@ struct KHCharCompactCoverFlow: View {
 
     private var stage: some View {
         ZStack {
-            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+            ForEach(Array(items.enumerated()), id: \.offset) { i, item in
                 cover(item, index: i)
             }
         }
@@ -335,6 +335,7 @@ struct KHCharCompactCoverFlow: View {
                 onSelect(item)
             }
             .accessibilityLabel(item.title)
+            .accessibilityIdentifier(isCenter ? "cf-center" : "cf-side-\(i)")
             .accessibilityAddTraits(.isButton)
         }
     }
