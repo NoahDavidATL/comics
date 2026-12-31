@@ -392,6 +392,11 @@ struct NativeSearchView: View {
         .onAppear {
             store.start()
             if engine == nil { engine = KHSearchEngine(store: store) }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotSearch"), query.isEmpty {
+                query = "Amazing Spider-Man"
+            }
+            #endif
             recompute()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 fieldFocused = true
@@ -617,6 +622,8 @@ struct NativeSearchView: View {
         }
         .buttonStyle(.plain)
         .modifier(KHSearchRowMenu(row: row))
+        .accessibilityIdentifier((row.spec["kind"] as? String) == "series" || (row.spec["kind"] as? String) == "issue"
+                                 ? "kh-menu-card" : "kh-search-row")
     }
 
     private func isRead(_ row: KHSearchRow) -> Bool {

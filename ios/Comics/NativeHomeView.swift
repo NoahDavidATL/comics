@@ -2209,6 +2209,7 @@ struct WidePitchCardView: View {
         .buttonStyle(.plain)
         // Pitch cards are the web's .card[data-series] (pitchCard).
         .khSeriesCardMenu(dir: series.d, openFrom: "home")
+        .accessibilityIdentifier("kh-menu-card")
     }
 }
 
@@ -2719,6 +2720,7 @@ struct EditionCardView: View {
             .buttonStyle(.plain)
         }
         }
+        .accessibilityIdentifier("kh-menu-card")
         .modifier(KHEditionCardMenu(seriesDir: menuSeriesDir,
                                     path: menuSeriesDir == nil && card.evid == nil && card.charName == nil
                                         && card.creator == nil && card.loc == nil ? card.path : nil))

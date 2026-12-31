@@ -62,6 +62,16 @@ struct ComicsApp: App {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
                         AppRouter.shared.requestLibraryDownloads()
                     }
+                    // Long-press screenshots: open Library or Search directly.
+                    let shotArgs = ProcessInfo.processInfo.arguments
+                    if shotArgs.contains("-ComicsScreenshotLibrary") {
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        AppRouter.shared.selectTab(.library)
+                    }
+                    if shotArgs.contains("-ComicsScreenshotSearch") {
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        AppRouter.shared.presentSearch()
+                    }
                     #endif
                 }
                 .onContinueUserActivity(CSSearchableItemActionType) { userActivity in

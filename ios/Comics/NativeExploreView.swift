@@ -4852,6 +4852,7 @@ struct NativeCreatorView: View {
                             // Creator pages list series as the web's
                             // series cards, which have the card menu.
                             .khSeriesCardMenu(dir: dir, openFrom: "explore")
+                            .accessibilityIdentifier("kh-menu-card")
                         }
                     }
                 } header: {

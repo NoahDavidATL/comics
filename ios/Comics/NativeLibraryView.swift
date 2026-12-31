@@ -542,6 +542,7 @@ struct KHLibraryCoverTile: View {
         }
         .buttonStyle(.plain)
         .khSeriesCardMenu(dir: lite.d, openFrom: "library")
+        .accessibilityIdentifier("kh-menu-card")
     }
 }
 
