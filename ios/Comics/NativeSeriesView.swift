@@ -1160,6 +1160,61 @@ struct KHCredText: View {
     }
 }
 
+// MARK: - Hero credit separators
+
+/// Splits the space before a credit value from the value itself.
+/// The flow keeps that space between inline segments and drops it
+/// when the value starts a new line, so names align with their label.
+private struct KHHeroRenderedCredit {
+    let segment: KHCredSegment
+    var separator: Bool = false
+}
+
+private func khHeroRenderedCredits(_ segments: [KHCredSegment]) -> [KHHeroRenderedCredit] {
+    var out: [KHHeroRenderedCredit] = []
+    for segment in segments {
+        guard segment.name == nil, segment.yearLink == nil else {
+            out.append(KHHeroRenderedCredit(segment: segment))
+            continue
+        }
+        let end = segment.text.firstIndex(where: { $0 != " " && $0 != "\t" })
+            ?? segment.text.endIndex
+        if end == segment.text.startIndex {
+            out.append(KHHeroRenderedCredit(segment: segment))
+            continue
+        }
+        out.append(KHHeroRenderedCredit(
+            segment: KHCredSegment(text: String(segment.text[..<end])),
+            separator: true))
+        if end < segment.text.endIndex {
+            var rest = segment
+            rest.text = String(segment.text[end...])
+            out.append(KHHeroRenderedCredit(segment: rest))
+        }
+    }
+    return out
+}
+
+/// Measure whitespace between visible characters so SwiftUI does not
+/// discard it. The hidden views inherit the credit's current font.
+private struct KHCreditSeparator: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews,
+                      cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let withSpace = subviews[0].sizeThatFits(.unspecified)
+        let withoutSpace = subviews[1].sizeThatFits(.unspecified)
+        return CGSize(width: max(0, withSpace.width - withoutSpace.width),
+                      height: max(withSpace.height, withoutSpace.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
+                       subviews: Subviews, cache: inout ()) {
+        for view in subviews {
+            view.place(at: bounds.origin, proposal: .unspecified)
+        }
+    }
+}
+
 /// Build 101, Item 18: the hero credit block — the
 /// credits and the Released segment as ONE wrapping flow
 /// (khHeroCreditSegments), never two stacked lines.
@@ -1193,9 +1248,19 @@ struct KHHeroCreditText: View {
                 acc + Text(seg.text).font(segFont(seg))
             }
         } else {
-            KHFlowLayout(spacing: 0) {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                    if let name = seg.name {
+            let rendered = khHeroRenderedCredits(segments)
+            KHFlowLayout(spacing: 0, collapsesCreditSeparators: true) {
+                ForEach(Array(rendered.enumerated()), id: \.offset) { _, item in
+                    let seg = item.segment
+                    if item.separator {
+                        KHCreditSeparator {
+                            Text("|" + seg.text + "|")
+                            Text("||")
+                        }
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .layoutValue(key: KHCreditSeparatorKey.self, value: true)
+                    } else if let name = seg.name {
                         Button {
                             if !router.presentNativeCreator(name) {
                                 router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }

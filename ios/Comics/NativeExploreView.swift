@@ -5017,8 +5017,13 @@ struct FlowChips: View {
 
 /// Minimal left-to-right wrapping layout (rows of subviews,
 /// wrapping at the proposal width).
+struct KHCreditSeparatorKey: LayoutValueKey {
+    static let defaultValue = false
+}
+
 struct KHFlowLayout: Layout {
     var spacing: CGFloat = 8
+    var collapsesCreditSeparators: Bool = false
 
     /// A subview is measured against the row's width, not
     /// just at its ideal size. Build 105, Item 26: the
@@ -5046,6 +5051,10 @@ struct KHFlowLayout: Layout {
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
         for v in subviews {
             let sz = flowSize(of: v, maxW: maxW)
+            if collapsesCreditSeparators && v[KHCreditSeparatorKey.self]
+                && (x == 0 || x + sz.width > maxW) {
+                continue
+            }
             if x > 0 && x + sz.width > maxW {
                 x = 0
                 y += rowH + spacing
@@ -5062,6 +5071,11 @@ struct KHFlowLayout: Layout {
         var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
         for v in subviews {
             let sz = flowSize(of: v, maxW: bounds.width)
+            if collapsesCreditSeparators && v[KHCreditSeparatorKey.self]
+                && (x == bounds.minX || x + sz.width > bounds.maxX) {
+                v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(.zero))
+                continue
+            }
             if x > bounds.minX && x + sz.width > bounds.maxX {
                 x = bounds.minX
                 y += rowH + spacing
