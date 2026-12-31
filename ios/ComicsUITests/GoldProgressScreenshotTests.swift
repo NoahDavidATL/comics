@@ -21,64 +21,38 @@ final class GoldProgressScreenshotTests: XCTestCase {
         print("SCREENSHOTS_CAPTURED: \(captured.joined(separator: ", "))")
     }
 
-    func testA_ProgressTimeline() throws {
+    func testA_EventsProgress() throws {
+        try captureTimeline(order: false)
+    }
+
+    func testB_ReadingOrderProgress() throws {
+        // setUp already launched the app; restart with the reading-order fixture.
+        app.terminate()
+        app.launchArguments += ["-ComicsScreenshotProgressOrder"]
+        app.launch()
+        try captureTimeline(order: true)
+    }
+
+    private func captureTimeline(order: Bool) throws {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
-        let edition = text("label ENDSWITH ' Edition'")
-        XCTAssertTrue(edition.waitForExistence(timeout: 60), "Home did not load")
-        openTab("Explore", icon: "safari.fill")
-        let characters = app.buttons["Characters"].firstMatch
-        XCTAssertTrue(characters.waitForExistence(timeout: 45), "Characters tab not found")
-        characters.tap()
-        let tile = app.buttons.matching(NSPredicate(format: "label CONTAINS ' series'")).firstMatch
-        XCTAssertTrue(tile.waitForExistence(timeout: 60), "Characters did not load")
-        settle(4)
-        tile.tap()
-
-        let events = app.buttons["Events"].firstMatch
-        XCTAssertTrue(events.waitForExistence(timeout: 30), "Character modes did not load")
-        scrollTo(events, target: 130)
-        events.tap()
-        settle(2)
-        let event = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'event-title-'")).firstMatch
-        XCTAssertTrue(event.waitForExistence(timeout: 15), "Events timeline did not load")
-        // Put the first event below the header.
-        let firstEvent = visibleFirstEvent()
-        scrollTo(firstEvent, target: 180)
-        settle(2)
-        capture("01-native-events-progress")
-
-        let order = app.buttons["Reading Order"].firstMatch
-        scrollTo(order, target: 130)
-        XCTAssertTrue(order.exists, "Reading Order tab missing")
-        order.tap()
-        settle(2)
-        let toggle = app.switches["Include Side Stories"].firstMatch
-        let heading = toggle.exists ? toggle : app.staticTexts["Include Side Stories"].firstMatch
-        if heading.waitForExistence(timeout: 8) {
-            scrollTo(heading, target: 150)
+        let target = order
+            ? app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Include Side Stories")).firstMatch
+            : app.staticTexts["event-title-DNX"].firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 120), "X-Men timeline did not load")
+        var visible = false
+        for _ in 0..<30 {
+            if target.exists {
+                let y = target.frame.minY
+                if y > 40 && y < app.frame.height * 0.5 {
+                    visible = true
+                    break
+                }
+            }
+            settle(1)
         }
-        settle(2)
-        capture("02-native-reading-order-progress")
-    }
-
-    private func visibleFirstEvent() -> XCUIElement {
-        let all = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'event-title-'")).allElementsBoundByIndex
-        return all.min(by: { $0.frame.minY < $1.frame.minY })
-            ?? app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'event-title-'")).firstMatch
-    }
-
-    private func scrollTo(_ element: XCUIElement, target: CGFloat) {
-        for _ in 0..<15 {
-            if element.exists && abs(element.frame.minY - target) < 65 { break }
-            let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-            let delta: CGFloat = element.exists ? target - element.frame.minY : -300
-            let distance = max(-320, min(320, delta))
-            let startY: CGFloat = distance > 0 ? 200 : 530
-            let start = origin.withOffset(CGVector(dx: 180, dy: startY))
-            let end = origin.withOffset(CGVector(dx: 180, dy: startY + distance))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-            settle(0.7)
-        }
+        XCTAssertTrue(visible, "X-Men timeline did not scroll into view")
+        settle(3)
+        capture(order ? "02-native-reading-order-progress" : "01-native-events-progress")
     }
 
     private func text(_ format: String) -> XCUIElement {

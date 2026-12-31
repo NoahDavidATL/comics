@@ -1781,6 +1781,21 @@ struct NativeCharView: View {
             .onChange(of: scrollTarget) { _, t in
                 scrollToTarget(proxy, t)
             }
+            #if targetEnvironment(simulator) && DEBUG
+            .task {
+                let args = ProcessInfo.processInfo.arguments
+                guard args.contains("-ComicsScreenshotProgress") else { return }
+                for _ in 0..<40 {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { return }
+                    guard model != nil else { continue }
+                    let order = args.contains("-ComicsScreenshotProgressOrder")
+                    mode = order ? "order" : "events"
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    proxy.scrollTo("kh-progress-screenshot-anchor", anchor: .top)
+                }
+            }
+            #endif
         }
         .background(khBG)
         .navigationTitle(name)
@@ -2370,6 +2385,7 @@ struct NativeCharView: View {
                 }
             }
             Text("Reading Order").font(.title3.bold()).foregroundStyle(.white)
+                .id("kh-progress-screenshot-anchor")
             Toggle("Include Side Stories", isOn: $sideStories)
                 .foregroundStyle(.white)
             ForEach(Array(res.chs.enumerated()), id: \.element.id) { ci, ch in
@@ -2555,6 +2571,7 @@ struct NativeCharView: View {
                         .padding(.leading, 44)
                         .padding(.bottom, last ? 0 : 18)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .id(index == 0 ? "kh-progress-screenshot-anchor" : "event-card-" + t.id)
                         .background(alignment: .topLeading) {
                             GeometryReader { geo in
                                 // Web .tch::before: 2pt line from the
