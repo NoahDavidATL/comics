@@ -141,8 +141,11 @@ jobs:
               CODE_SIGNING_ALLOWED=NO
           }
           REQUESTED="${INPUT_SUITE}"
+          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/character-page" ]; then
+            REQUESTED="character-page"
+          fi
           case "$REQUESTED" in
-            character-page) SUITE="ComicsUITests/CharacterPageScreenshotTests"; REQUIRED="08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll" ;;
+            character-page) SUITE="ComicsUITests/CharacterPageScreenshotTests"; REQUIRED="08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll 15-events-after-change 15-events-timeline-start" ;;
             home-hero-credits) SUITE="ComicsUITests/HomeHeroCreditsScreenshotTests"; REQUIRED="01-home 02-home-credits 03-home-credits-expanded 04-home-new-series" ;;
             explore-polish) SUITE="ComicsUITests/ExplorePolishScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 04-library-downloads 05-search 07-explore-characters 08-character" ;;
             *) SUITE="ComicsUITests/ScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 06-library-scrub-drag 06-library-scrub-tap 04-library-downloads 05-search 07-explore-characters 08-character" ;;

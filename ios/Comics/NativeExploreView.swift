@@ -2484,20 +2484,89 @@ struct NativeCharView: View {
                 Text("No events match these filters.")
                     .foregroundStyle(.white.opacity(0.6))
             }
-            ForEach(list, id: \.id) { t in
-                VStack(alignment: .leading, spacing: 8) {
-                    if yearFlags[t.id] == true {
-                        // Item 23: years are plain strings,
-                        // never locale-grouped ("1,992").
-                        Text(khYearText(t.year)).font(.headline).foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, t in
+                    let last = index == list.count - 1
+                    VStack(alignment: .leading, spacing: 8) {
+                        if yearFlags[t.id] == true {
+                            // Item 23: years are plain strings,
+                            // never locale-grouped ("1,992").
+                            Text(khYearText(t.year)).font(.headline).foregroundStyle(.white)
+                                .padding(.leading, 44)
+                                // The connecting line passes the year
+                                // heading without adding another marker.
+                                .background(alignment: .topLeading) {
+                                    if index > 0 {
+                                        GeometryReader { geo in
+                                            Rectangle()
+                                                .fill(Color.white.opacity(0.14))
+                                                .frame(width: 2, height: geo.size.height + 8)
+                                                .offset(x: 15)
+                                        }
+                                        .allowsHitTesting(false)
+                                    }
+                                }
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            tlCard(t)
+                        }
+                        .padding(.leading, 44)
+                        .padding(.bottom, last ? 0 : 18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(alignment: .topLeading) {
+                            GeometryReader { geo in
+                                // Web .tch::before: 2pt line from the
+                                // bottom of this ring to the next ring.
+                                if !last {
+                                    Rectangle()
+                                        .fill(Color.white.opacity(0.14))
+                                        .frame(width: 2, height: max(0, geo.size.height - 32))
+                                        .offset(x: 15, y: 32)
+                                }
+                                eventTimelineMarker(t, number: index + 1)
+                            }
+                        }
                     }
-                    tlCard(t)
+                    .background(KHCharScrollProbe(id: "char-event-" + t.id,
+                                                  registry: eventScrollRegistry))
+                    .id("char-event-" + t.id)
                 }
-                .background(KHCharScrollProbe(id: "char-event-" + t.id,
-                                              registry: eventScrollRegistry))
-                .id("char-event-" + t.id)
             }
         }
+    }
+
+    // Web .tl .tdot: 32pt circle, 2pt ring, inherited 16pt
+    // extra-bold number.
+    private func eventTimelineMarker(_ t: KHCharTlItem, number: Int) -> some View {
+        let green = Color(red: 52/255, green: 199/255, blue: 89/255)
+        let dark = Color(red: 22/255, green: 22/255, blue: 24/255)
+        let progress = t.read > 0 && !t.done
+        return ZStack {
+            if progress {
+                Circle().fill(green.opacity(0.22)).frame(width: 46, height: 46)
+                Circle().fill(dark).frame(width: 40, height: 40)
+            }
+            Circle()
+                .fill(t.done || progress ? green : dark)
+                .frame(width: 32, height: 32)
+            if !t.done && !progress {
+                Circle()
+                    .strokeBorder(Color(red: 99/255, green: 99/255, blue: 102/255), lineWidth: 2)
+                    .frame(width: 32, height: 32)
+            }
+            Text(String(number))
+                .font(.system(size: 16, weight: .heavy))
+                .foregroundStyle(t.done || progress
+                                 ? Color(red: 6/255, green: 43/255, blue: 18/255)
+                                 : Color(red: 245/255, green: 245/255, blue: 247/255))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 28)
+        }
+        .frame(width: 32, height: 32)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Event \(number)")
     }
 
     private func tlCard(_ t: KHCharTlItem) -> some View {
@@ -2509,20 +2578,16 @@ struct NativeCharView: View {
                 if open { tlOpen.remove(t.id) } else { tlOpen.insert(t.id) }
             } label: {
                 HStack(spacing: 10) {
-                    ZStack {
-                        Circle().fill(t.done ? Color.green : (t.read > 0 ? Color.orange : Color.white.opacity(0.25)))
-                            .frame(width: 14, height: 14)
-                        if t.done {
-                            Text("\u{2713}").font(.system(size: 9).bold()).foregroundStyle(.white)
-                        }
-                    }
                     KHRemoteImage(urlString: t.cover.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
                         .frame(width: 44, height: 66)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(t.era) \u{00B7} \(t.years)")
-                            .font(.caption2.bold()).foregroundStyle(.white.opacity(0.55))
-                        Text(t.title).font(.subheadline.weight(.semibold))
+                            .font(.system(size: 12, weight: .semibold))
+                                .textCase(.uppercase)
+                                .tracking(0.48)
+                                .foregroundStyle(Color(red: 161/255, green: 161/255, blue: 166/255))
+                        Text(t.title).font(.system(size: 17, weight: .bold))
                             .foregroundStyle(.white).lineLimit(2)
                             .accessibilityIdentifier("event-title-" + t.title)
                         if !t.hook.isEmpty {
@@ -2547,27 +2612,6 @@ struct NativeCharView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if let np = t.nextPath {
-                // Build 99, Item 11: the timeline's Start
-                // button takes the web's .b-pri treatment
-                // (white pill, black text) like the header
-                // Start button — no blue.
-                Button {
-                    openBook(np)
-                } label: {
-                    Text((t.done ? "Read Again" : (t.read > 0 ? "Continue Reading" : "Start Reading"))
-                         + khCfIssueSuffix(t.nextName))
-                        .font(.subheadline.bold())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .padding(.horizontal, 18)
-                        .frame(height: 40)
-                        .background(Color.white, in: Capsule())
-                        .foregroundStyle(.black)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
             if open {
                 Text("Reading Order").font(.subheadline.bold()).foregroundStyle(.white)
                 ForEach(rows, id: \.path) { x in
