@@ -129,6 +129,7 @@ final class NativeSearchStore: ObservableObject {
     /// by id, and R9.TEAMS rosters (character page, §10).
     private(set) var r9Curated: [String: KHCuratedDef] = [:]
     private(set) var r9XO: [String: KHCuratedChapter] = [:]
+    private(set) var r9CoTitles: [String: String] = [:]
     private(set) var r9Teams: [String: [(String, [String])]] = [:]
     private(set) var r9TeamRx: [String: [String: String]] = [:]
     /// years.json "l" entries: [dir: (latest date, latest path)].
@@ -780,6 +781,11 @@ final class NativeSearchStore: ObservableObject {
                               src: khJStr(l["src"]))
         }
         r9Curated = Self.parseCurated(obj["CO"])
+        var coTitles: [String: String] = [:]
+        for (rel, value) in khJDict(obj["CO_TITLES"]) {
+            if let title = khJStr(value), !title.isEmpty { coTitles[rel] = title }
+        }
+        r9CoTitles = coTitles
         if let xoArr = obj["XO"] as? [Any] {
             var xo: [String: KHCuratedChapter] = [:]
             for raw in xoArr {
