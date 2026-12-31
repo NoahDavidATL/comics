@@ -490,9 +490,14 @@ struct KHCoverFlowView: View {
             } else {
                 TabView(selection: $index) {
                     ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                        KHRemoteImage(urlString: item.imageURL
-                            ?? (item.path.isEmpty ? nil
-                                : store.coverCardURL(path: item.path) ?? store.coverURL(path: item.path)))
+                        KHGalleryCoverImage(
+                            small: item.imageURL
+                                ?? (item.path.isEmpty ? nil
+                                    : store.coverCardURL(path: item.path) ?? store.coverURL(path: item.path)),
+                            large: khIsVariantImage(item.imageURL ?? "")
+                                ? khVariantOriginalURL(item.imageURL ?? "")
+                                : (item.path.isEmpty ? nil : khGalleryHiresURL(path: item.path, size: "hi")),
+                            loadLarge: abs(i - index) <= 1)
                             .aspectRatio(2.0 / 3.0, contentMode: .fit)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .padding(.horizontal, 20)
@@ -586,12 +591,17 @@ struct KHCoverFlowView: View {
     }
 
     private func saveImage(_ item: KHCoverFlowItem) {
-        let urlString = item.imageURL
-            ?? (item.path.isEmpty ? nil
-                : store.coverCardURL(path: item.path) ?? store.coverURL(path: item.path))
-        guard let urlString, let req = store.imageRequest(urlString) else { return }
+        let name = item.title.isEmpty ? "Cover" : item.title
         Task {
-            guard let (data, _) = try? await URLSession.shared.data(for: req),
+            if let file = await KHGallerySave.fullResFile(path: item.path, variantURL: item.imageURL ?? "", name: name) {
+                await MainActor.run { shareItems = [file] }
+                return
+            }
+            let urlString = item.imageURL
+                ?? (item.path.isEmpty ? nil
+                    : store.coverCardURL(path: item.path) ?? store.coverURL(path: item.path))
+            guard let urlString, let req = store.imageRequest(urlString),
+                  let (data, _) = try? await URLSession.shared.data(for: req),
                   let img = UIImage(data: data) else { return }
             await MainActor.run { shareItems = [img] }
         }
