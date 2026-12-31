@@ -884,29 +884,11 @@ struct NativeHomeView: View {
             guard let th = khThemes.first(where: { $0.id == id }) else { continue }
             if let row = composer.themeRow(th) { themeRows.append(row) }
         }
-        var followedRow: KHHomeRow? = nil
-        if !store.follows.isEmpty {
-            let cards = store.follows.map { f -> KHHomeCard in
-                let ownedF = liteSeries.contains { s in
-                    var name = s.n.lowercased()
-                    var year = ""
-                    if let range = name.range(of: #"\(\d{4}[^)]*\)\s*$"#, options: .regularExpression) {
-                        year = String(name[range.lowerBound...].dropFirst().prefix(4))
-                        name = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-                    }
-                    return name == f.t.lowercased() && (f.y.isEmpty || year == f.y)
-                }
-                return KHHomeCard(
-                    seriesDir: "", title: f.t + (f.y.isEmpty ? "" : " (\(f.y))") + (f.no.isEmpty ? "" : " " + f.no),
-                    subtitle: khFollowStatus(owned: ownedF, fri: f.fri, today: Date()),
-                    badge: khInDays(fri: f.fri), coverKey: "", coverVersion: nil,
-                    hasLargeCover: false, done: false,
-                    imageURL: f.img.isEmpty ? nil : f.img,
-                    dropId: Int(f.id), follow: f)
-            }
-            followedRow = KHHomeRow(title: "Followed Issues",
-                                    subtitle: "\(store.follows.count) followed", cards: cards)
-        }
+        // CB-169: Followed Issues from the follows list and the
+        // lazy follow-name index, not a scan of every series.
+        var followedRow: KHHomeRow? = khPersonalFollowedRow(
+            follows: store.follows,
+            ownedIndex: store.follows.isEmpty ? [:] : store.followOwnedIndex())
 
         themeRows = khRatingsHome(themeRows, hasRatings: !store.ratingsRaw.isEmpty,
                                   factor: cardFactor)
