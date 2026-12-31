@@ -90,6 +90,7 @@ targets:
       - path: Comics/SeriesModel.swift
       - path: Comics/ReaderModel.swift
       - path: Comics/LibraryModel.swift
+      - path: Comics/ProgressQueue.swift
       - path: Comics/ExploreModel.swift
       - path: Comics/CXSetsModel.swift
       - path: Comics/VariantArtistsModel.swift

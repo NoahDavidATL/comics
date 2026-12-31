@@ -392,6 +392,11 @@ struct NativeSearchView: View {
         .onAppear {
             store.start()
             if engine == nil { engine = KHSearchEngine(store: store) }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotSearch"), query.isEmpty {
+                query = "Amazing Spider-Man"
+            }
+            #endif
             recompute()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 fieldFocused = true
@@ -616,6 +621,9 @@ struct NativeSearchView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(KHSearchRowMenu(row: row))
+        .accessibilityIdentifier((row.spec["kind"] as? String) == "series" || (row.spec["kind"] as? String) == "issue"
+                                 ? "kh-menu-card" : "kh-search-row")
     }
 
     private func isRead(_ row: KHSearchRow) -> Bool {
@@ -783,5 +791,23 @@ struct KHReadCheckBadge: View {
         }
         .frame(width: 15, height: 15)
         .accessibilityLabel("Read")
+    }
+}
+
+/// Long-press on a Search result: series results get the web's
+/// series card menu, issue results the book card menu; creator,
+/// character, event and other results have no card menu on the web.
+private struct KHSearchRowMenu: ViewModifier {
+    let row: KHSearchRow
+
+    func body(content: Content) -> some View {
+        let kind = row.spec["kind"] as? String
+        if kind == "series", let dir = row.spec["dir"] as? String {
+            content.khSeriesCardMenu(dir: dir, openFrom: "search")
+        } else if kind == "issue", let path = row.issuePath ?? row.spec["path"] as? String {
+            content.khBookCardMenu(path: path, openFrom: "search")
+        } else {
+            content
+        }
     }
 }

@@ -508,6 +508,17 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
             entry: entry,
             fileURL: OfflineComicStore.shared.fileURL(path)
         )
+        // These opens (Search's downloaded results, the web view's
+        // offline opens, Spotlight) used to keep progress only in
+        // the reader's local page key. Save it the same way the
+        // online presenter does, so it reaches the server (or the
+        // durable queue while offline).
+        KHOfflineProgressSync.wire(reader: reader, entry: entry, path: path)
+        // Downloaded comics open instantly from the local copy: seed
+        // the resume page from what is already on the device (the
+        // local page key and the cached reads), never waiting on
+        // the network.
+        KHOfflineProgressSync.seedResumeLocally(path: path)
         present(reader, animated: true)
         return true
     }

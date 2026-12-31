@@ -251,7 +251,12 @@ final class NativeSearchStore: ObservableObject {
         assetVersion = UserDefaults.standard.string(forKey: "kh.assetVersion")
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
-            Task { @MainActor in self?.isOnline = online }
+            Task { @MainActor in
+                guard let self else { return }
+                let reconnected = online && !self.isOnline
+                self.isOnline = online
+                if reconnected && self.started { await self.syncPendingProgress() }
+            }
         }
         pathMonitor.start(queue: DispatchQueue(label: "kh.pathmonitor"))
     }
@@ -275,6 +280,11 @@ final class NativeSearchStore: ObservableObject {
         started = true
         loadRecentsFromDefaults()
         Task { await loadAll() }
+        Task { await syncPendingProgress() }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { await self?.syncPendingProgress() }
+        }
     }
 
     func retry() {
@@ -1069,8 +1079,12 @@ final class NativeSearchStore: ObservableObject {
     /// write the web's saveFollows makes for the owner.
     func setFollows(_ next: [KHPrefFollow]) async {
         let before = follows
+        let added = next.contains { f in !before.contains { $0.id == f.id } }
         follows = next
         bump()
+        // The web's toggleFollow asks for push alerts when a follow
+        // is added.
+        if added { KHFollowPush.registerOnFollow() }
         let body: [String: Any] = ["follows": next.map {
             ["id": $0.id, "t": $0.t, "y": $0.y, "no": $0.no, "fri": $0.fri, "img": $0.img]
         }]
@@ -1105,6 +1119,7 @@ final class NativeSearchStore: ObservableObject {
     /// persistWatch's POST /api/prefs {creators, chars, locs,
     /// series}.
     func toggleWatch(kind: String, name: String) {
+        let wasOn = wfHas(kind: kind, name: name)
         switch kind {
         case "p": watchedCreators = khWfToggled(watchedCreators, name)
         case "c": watchedChars = khWfToggled(watchedChars, name)
@@ -1116,6 +1131,9 @@ final class NativeSearchStore: ObservableObject {
         let body: [String: Any] = ["creators": watchedCreators, "chars": watchedChars,
                                    "locs": watchedLocs, "series": watchedSeries]
         Task { _ = await postJSON(khSiteOrigin + "/api/prefs", body) }
+        // The web's toggleWatch asks for push alerts when the bell
+        // turns on.
+        if !wasOn && wfHas(kind: kind, name: name) { KHFollowPush.registerOnFollow() }
     }
 
     func wfHas(kind: String, name: String) -> Bool {
@@ -1562,7 +1580,94 @@ final class NativeSearchStore: ObservableObject {
         readsBooks[path] = KHReadState(page: save.page, pages: save.pages, done: save.finished)
         readsDone = Set(readsBooks.filter { $0.value.done }.map { $0.key })
         bump()
-        _ = await postJSON(khSiteOrigin + "/api/progress", save.body)
+        // Durable outbox, like the web reader's 'pending': the save
+        // is kept on disk until the server accepts it.
+        let body = save.body
+        let savedAt = Date().timeIntervalSince1970 * 1000
+        KHProgressQueueStore.shared.update { q in
+            q = khProgressQueuePut(q, body: body, at: savedAt)
+        }
+        let status = await postJSONStatus(khSiteOrigin + "/api/progress", body)
+        if khProgressPostSettled(status: status) {
+            let sent = khProgressQueuePut([:], body: body, at: savedAt)[path]
+            KHProgressQueueStore.shared.update { q in
+                if let sent { q = khProgressQueueRemoveExact(q, entry: sent) }
+            }
+        }
+    }
+
+    /// Replay progress saves that never reached the server (made
+    /// offline, or while the server was failing) — the web's
+    /// syncPending. Oldest first; each is checked against the
+    /// server's current spot with khQueuedProgressShouldSend.
+    func syncPendingProgress() async {
+        if syncingProgress { return }
+        let list = khProgressQueueOrdered(khProgressQueuePruned(
+            KHProgressQueueStore.shared.load(), now: Date().timeIntervalSince1970 * 1000))
+        guard !list.isEmpty else { return }
+        syncingProgress = true
+        defer { syncingProgress = false }
+        await refreshCookies()
+        for e in list {
+            let path = e.path
+            guard !path.isEmpty else { continue }
+            if let server = await fetchProgressMeta(path: path),
+               !khQueuedProgressShouldSend(queuedPage: e.page, queuedAt: e.at,
+                                           serverPage: server.page,
+                                           serverFinished: server.finished,
+                                           serverUpdatedAt: server.updatedAt) {
+                KHProgressQueueStore.shared.update { q in
+                    q = khProgressQueueRemoveExact(q, entry: e)
+                }
+                continue
+            }
+            let status = await postJSONStatus(khSiteOrigin + "/api/progress",
+                                              e.body.mapValues { $0.any })
+            if status == nil { break }   // still offline; try again later
+            if khProgressPostSettled(status: status) {
+                KHProgressQueueStore.shared.update { q in
+                    q = khProgressQueueRemoveExact(q, entry: e)
+                }
+            }
+        }
+    }
+
+    private var syncingProgress = false
+
+    /// GET /api/progress?path= with the record's updatedAt (ms).
+    func fetchProgressMeta(path: String) async -> (page: Int, finished: Bool, updatedAt: Double?)? {
+        var comps = URLComponents(string: khSiteOrigin + "/api/progress")
+        comps?.queryItems = [URLQueryItem(name: "path", value: path)]
+        guard let url = comps?.url?.absoluteString,
+              let data = await fetchData(url),
+              let obj = parseJSON(data) as? [String: Any],
+              let prog = obj["progress"] as? [String: Any] else { return nil }
+        var updated: Double? = nil
+        if let s = prog["updatedAt"] as? String {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let d = f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
+            updated = d.map { $0.timeIntervalSince1970 * 1000 }
+        }
+        return (page: khJInt(prog["page"]) ?? 0,
+                finished: (prog["finished"] as? NSNumber)?.boolValue ?? false,
+                updatedAt: updated)
+    }
+
+    /// POST JSON and return the HTTP status (nil when the request
+    /// never got an answer, e.g. offline).
+    func postJSONStatus(_ urlString: String, _ body: [String: Any]) async -> Int? {
+        guard var req = makeRequest(urlString),
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        do {
+            let (_, resp) = try await session.data(for: req)
+            return (resp as? HTTPURLResponse)?.statusCode
+        } catch {
+            return nil
+        }
     }
 
     // MARK: Panel cache writes (POST /api/panels)
