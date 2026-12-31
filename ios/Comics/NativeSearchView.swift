@@ -473,7 +473,7 @@ struct NativeSearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if store.recents.isEmpty {
-                    Text("Search series, issues, events, creators and more.")
+                    Text("Search the library for Series, Publishers, Characters, Events, Writers, Artists, and more…")
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 16)
                         .padding(.top, 8)

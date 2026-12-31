@@ -96,9 +96,16 @@ final class ScreenshotTests: XCTestCase {
         let search = app.buttons.matching(NSPredicate(format: "identifier == 'magnifyingglass' OR label == 'Search'")).firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 15), "Search button not found")
         search.tap()
-        let hint = text("label BEGINSWITH 'Search series, issues'")
+        let hint = text("label BEGINSWITH 'Search the library for Series'")
         XCTAssertTrue(hint.waitForExistence(timeout: 20), "Search did not open")
         settle(2)
+        // iOS shows a one-time "Speed up your typing" keyboard tutorial on a
+        // fresh simulator. Dismiss it so it never covers the Search shot.
+        let tutorial = app.buttons["Continue"].firstMatch
+        if tutorial.waitForExistence(timeout: 3) {
+            tutorial.tap()
+            settle(2)
+        }
         capture("05-search")
     }
 

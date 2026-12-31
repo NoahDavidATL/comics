@@ -97,6 +97,9 @@ jobs:
             exit 1
           fi
           wait "$BOOT"
+          # Mark the slide-to-type keyboard tutorial as already shown, so the
+          # fresh simulator does not cover Search with that first-run prompt.
+          xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES || true
           APP=$(find "$RUNNER_TEMP/comics-derived/Build/Products" -maxdepth 2 -name Comics.app -type d | head -1)
           test -n "$APP"
           xcrun simctl install "$UDID" "$APP"
