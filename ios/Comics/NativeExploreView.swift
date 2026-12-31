@@ -1436,6 +1436,7 @@ struct NativeCharView: View {
     @State private var tlOpen: Set<String> = []
     @State private var tlAll: Set<String> = []
     @State private var scrollTarget: String? = nil
+    @State private var eventScrollRegistry = KHCharScrollRegistry()
     @State private var orderPush: Int? = nil
     /// Item M: the derived page model (nil while computing).
     @State private var model: KHCharModel? = nil
@@ -1806,10 +1807,17 @@ struct NativeCharView: View {
     /// Scroll after the Events list has been inserted. Event
     /// sections use a distinct ID so the cover in the Cover
     /// Flow cannot become the scroll destination.
-    private func scrollToTarget(_ proxy: ScrollViewProxy, _ t: String?) {
+    private func scrollToTarget(_ proxy: ScrollViewProxy, _ t: String?, attempt: Int = 0) {
         guard let t else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0.15 : 0.2)) {
             guard scrollTarget == t else { return }
+            if t.hasPrefix("char-event-") {
+                if eventScrollRegistry.scroll(to: t) { return }
+                if attempt < 4 {
+                    scrollToTarget(proxy, t, attempt: attempt + 1)
+                    return
+                }
+            }
             withAnimation(.easeInOut(duration: 0.55)) {
                 proxy.scrollTo(t, anchor: .top)
             }
@@ -2477,6 +2485,8 @@ struct NativeCharView: View {
                     }
                     tlCard(t)
                 }
+                .background(KHCharScrollProbe(id: "char-event-" + t.id,
+                                              registry: eventScrollRegistry))
                 .id("char-event-" + t.id)
             }
         }
