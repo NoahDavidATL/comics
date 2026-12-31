@@ -58,7 +58,7 @@ final class LaunchFreezeAndHeroLayoutTests: XCTestCase {
             oneShot: false,
             sheetOnly: false,
             new: nil,
-            src: nil
+            src: []
         )
         let preindexed = [
             "Marvel/Spider-Man/Spider-Man #1.pdf",
