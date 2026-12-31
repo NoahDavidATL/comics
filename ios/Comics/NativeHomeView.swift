@@ -417,7 +417,6 @@ struct NativeHomeView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.trailing, 44)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
@@ -636,7 +635,6 @@ struct NativeHomeView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.trailing, 44)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
