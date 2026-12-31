@@ -1611,8 +1611,13 @@ struct HeroCardView: View {
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(hookExpanded ? nil : 3)
                         .contentShape(Rectangle())
+                        .accessibilityIdentifier("hero-description")
                         .onTapGesture {
-                            withAnimation { hookExpanded.toggle() }
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                hookExpanded.toggle()
+                                expanded = hookExpanded
+                            }
+                            if expanded { Task { await fillMore() } }
                         }
                 }
                 HStack(spacing: 10) {
@@ -1699,16 +1704,20 @@ struct HeroCardView: View {
                     .foregroundStyle(.white)
                     .accessibilityLabel(ctaDownloaded ? "Downloaded" : "Download")
                     Button {
-                        withAnimation { expanded.toggle() }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            hookExpanded.toggle()
+                            expanded = hookExpanded
+                        }
                         if expanded { Task { await fillMore() } }
                     } label: {
                         KHFAIcon(def: KHFA.info, height: 16)
                             .frame(width: 40, height: 40)
-                            .background(Color.white.opacity(0.18), in: Circle())
+                            .background(Color.white.opacity(hookExpanded ? 0.32 : 0.18), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white)
-                    .accessibilityLabel("Info")
+                    .accessibilityLabel(hookExpanded ? "Hide info" : "Info")
+                    .accessibilityIdentifier("hero-info-button")
                 }
                 // Item H #12: the web's credit line sits
                 // BELOW the buttons row (heroHtml order:
@@ -1724,19 +1733,16 @@ struct HeroCardView: View {
                 // digits link to Explore Years (Item 3),
                 // white + underlined like the web's links
                 // (Item 11).
-                let credSegs = khHeroCreditSegments(
-                    cr: heroCreditText, names: heroCreatorNames,
-                    release: heroRelease)
-                if !credSegs.isEmpty {
-                    // Build 105, Item 25 (Noah): the credit
-                    // sits in a dark grey rounded container.
-                    // Item 26: the container is INSIDE this
-                    // block's hard column frame, so neither
-                    // the text nor its background can extend
-                    // past the column into the rail's strip.
-                    KHHeroCreditText(segments: credSegs)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
+                if hookExpanded {
+                    let credSegs = khHeroCreditSegments(
+                        cr: heroCreditText, names: heroCreatorNames,
+                        release: heroRelease)
+                    if !credSegs.isEmpty {
+                        KHHeroCreditText(segments: credSegs, alwaysExpanded: true)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .transition(.opacity)
+                    }
                 }
         }
         // Build 99, Items 1+2: the text block is a HARD
@@ -2607,8 +2613,11 @@ struct EditionHeroView: View {
                             .foregroundStyle(.white.opacity(0.85))
                             .lineLimit(hookExpanded ? nil : 3)
                             .contentShape(Rectangle())
+                            .accessibilityIdentifier("hero-description")
                             .onTapGesture {
-                                withAnimation { hookExpanded.toggle() }
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    hookExpanded.toggle()
+                                }
                             }
                     }
                     HStack(spacing: 10) {
@@ -2644,27 +2653,30 @@ struct EditionHeroView: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(.white)
                         .accessibilityLabel(isSaved ? "On My List" : "Add to My List")
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                hookExpanded.toggle()
+                            }
+                        } label: {
+                            KHFAIcon(def: KHFA.info, height: 16)
+                                .frame(width: 40, height: 40)
+                                .background(Color.white.opacity(hookExpanded ? 0.32 : 0.18), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                        .accessibilityLabel(hookExpanded ? "Hide info" : "Info")
+                        .accessibilityIdentifier("hero-info-button")
                     }
-                    // Item N: credits BELOW the buttons
-                    // (web heroHtml order), in the labeled
-                    // format with linked names. Build 101,
-                    // Item 18: the Released segment flows
-                    // inline after the credits as one
-                    // sentence (khHeroCreditSegments); only
-                    // the year digits link to Explore Years
-                    // (Item 3), white + underlined (Item 11).
-                    // (This hero previously showed the raw
-                    // credit sentence ABOVE the buttons.)
-                    let credSegs = khHeroCreditSegments(
-                        cr: heroCreditText, names: heroCreatorNames,
-                        release: heroRelease)
-                    if !credSegs.isEmpty {
-                        // Build 105, Items 25+26: the
-                        // credit container, inside the
-                        // hard column (see HeroCardView).
-                        KHHeroCreditText(segments: credSegs)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.65))
+                    if hookExpanded {
+                        let credSegs = khHeroCreditSegments(
+                            cr: heroCreditText, names: heroCreatorNames,
+                            release: heroRelease)
+                        if !credSegs.isEmpty {
+                            KHHeroCreditText(segments: credSegs, alwaysExpanded: true)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
+                                .transition(.opacity)
+                        }
                     }
         }
         // Build 99, Items 1+2: hard column frame +

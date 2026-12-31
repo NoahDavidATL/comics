@@ -1166,13 +1166,14 @@ struct KHCredText: View {
 /// their own actions and open the existing destinations.
 struct KHHeroCreditText: View {
     let segments: [KHCredSegment]
+    var alwaysExpanded: Bool = false
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.font) private var envFont
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var collapsedHeight: CGFloat = 0
 
-    private var canExpand: Bool { fullHeight > collapsedHeight + 1 }
+    private var canExpand: Bool { !alwaysExpanded && fullHeight > collapsedHeight + 1 }
 
     private var content: AttributedString {
         var result = AttributedString()
@@ -1223,7 +1224,7 @@ struct KHHeroCreditText: View {
         let text = content
         HStack(alignment: .top, spacing: 6) {
             Text(text)
-                .lineLimit(expanded ? nil : 2)
+                .lineLimit((alwaysExpanded || expanded) ? nil : 2)
                 .truncationMode(.tail)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)

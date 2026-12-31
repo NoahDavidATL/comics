@@ -742,7 +742,7 @@ final class NativeSearchStore: ObservableObject {
         let work = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self,
                   let data = await self.fetchVersioned("issues.json"),
-                  let text = self.gunzipToString(data),
+                  let text = gunzipToString(data),
                   let obj = self.parseJSON(text) as? [String: Any] else { return }
             var map: [String: KHIssueMeta] = [:]
             map.reserveCapacity(obj.count)
