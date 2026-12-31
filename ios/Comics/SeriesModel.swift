@@ -903,9 +903,26 @@ func khSeriesIssuePaths(dir: String, iss: [String: KHIssueMeta]) -> [String] {
     return iss.keys.filter { $0.hasPrefix(prefix) && !$0.dropFirst(prefix.count).contains("/") }.sorted()
 }
 
+/// Multi-year hero releases abbreviate only the ending year.
+/// Single years and other release labels keep their existing text.
+func khHeroShortReleaseRange(_ label: String) -> String {
+    let text = label.replacingOccurrences(of: "-", with: "–")
+    let parts = text.split(separator: "–", omittingEmptySubsequences: false)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+    guard parts.count == 2 else { return text }
+    let start = parts[0], end = parts[1]
+    guard start.count == 4, start.allSatisfy({ $0.isASCII && $0.isNumber }),
+          (end.count == 2 || end.count == 4),
+          end.allSatisfy({ $0.isASCII && $0.isNumber }) else { return text }
+    if start == end || (end.count == 2 && start.hasSuffix(end)) {
+        return start
+    }
+    return start + "–" + String(end.suffix(2))
+}
+
 /// Release label for the showcase credit.
 /// An issue / one-shot: month and year ("Sep 2023").
-/// A series or event: the years it ran ("2023–2024"),
+/// A series or event: the years it ran ("2023–24"),
 /// preferring the pitch's own years when present.
 func khHeroShowcaseRelease(
     isEvent: Bool,
@@ -919,7 +936,7 @@ func khHeroShowcaseRelease(
     if isRun && !span.isEmpty {
         let digits = span.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
         if let first = digits.first {
-            let label = span.replacingOccurrences(of: "-", with: "–")
+            let label = khHeroShortReleaseRange(span)
             return (label, first)
         }
     }
@@ -934,18 +951,7 @@ func khHeroShowcaseRelease(
         return nil
     }
     if isRun {
-        // Expand the abbreviated span "2025-26" to "2025–2026".
-        let label = computed.label
-        if let dash = label.firstIndex(of: "-"),
-           label[..<dash].count == 4,
-           let start = Int(label[..<dash]),
-           let endShort = Int(label[label.index(after: dash)...]),
-           endShort < 100 {
-            let end = (start / 100) * 100 + endShort
-            let fullEnd = end < start ? end + 100 : end
-            return ("\(start)–\(fullEnd)", start)
-        }
-        return computed
+        return (khHeroShortReleaseRange(computed.label), computed.year)
     }
     return computed
 }

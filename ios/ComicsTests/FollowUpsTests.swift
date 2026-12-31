@@ -640,8 +640,26 @@ final class HeroCreditFallbackTests: XCTestCase {
         let r = khHeroShowcaseRelease(
             isEvent: true, oneShot: false, years: "2023–2024",
             paths: [], iss: [:])
-        XCTAssertEqual(r?.label, "2023–2024")
+        XCTAssertEqual(r?.label, "2023–24")
         XCTAssertEqual(r?.year, 2023)
+    }
+
+    func testShowcaseReleaseRangeFormatsAndSingleYears() {
+        let cases = [
+            ("2023–2024", "2023–24"),
+            ("2023-2024", "2023–24"),
+            ("2023–24", "2023–24"),
+            ("1999–2000", "1999–00"),
+            ("2023", "2023"),
+            ("2023–2023", "2023"),
+            ("2023–present", "2023–present"),
+        ]
+        for (input, expected) in cases {
+            let r = khHeroShowcaseRelease(
+                isEvent: true, oneShot: false, years: input,
+                paths: [], iss: [:])
+            XCTAssertEqual(r?.label, expected, input)
+        }
     }
 
     func testOneShotReleaseUsesMonthAndYear() {
@@ -652,7 +670,7 @@ final class HeroCreditFallbackTests: XCTestCase {
         XCTAssertEqual(r?.label, "Sep 2023")
     }
 
-    func testSeriesSpanUsesFullYears() {
+    func testSeriesSpanAbbreviatesEndYear() {
         let iss = [
             "S/a #1.pdf": KHIssueMeta(date: "2009-02-04"),
             "S/a #2.pdf": KHIssueMeta(date: "2011-07-27"),
@@ -660,7 +678,7 @@ final class HeroCreditFallbackTests: XCTestCase {
         let r = khHeroShowcaseRelease(
             isEvent: false, oneShot: false, years: "",
             paths: [root + "S/a #1.pdf", root + "S/a #2.pdf"], iss: iss)
-        XCTAssertEqual(r?.label, "2009–2011")
+        XCTAssertEqual(r?.label, "2009–11")
     }
 
     func testRailInsetClearsFlushTrailingRail() {

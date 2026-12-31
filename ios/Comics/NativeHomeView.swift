@@ -1457,18 +1457,12 @@ struct HeroCardView: View {
                         .background(Color.white.opacity(0.2), in: Capsule())
                     // The web tag line: publisher, then the
                     // One-Shot badge and meta (items 19/20).
-                    Text(pitch.pub)
+                    // One inline span, as on the web: "Disney · 3 Parts".
+                    Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
                         .textCase(.uppercase)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
-                    if !metaText.isEmpty {
-                        Text(metaText)
-                            .textCase(.uppercase)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
-                    }
                 }
                 Text(pitch.name)
                     // Build 99, Item 2 (Noah): "Make the
@@ -2453,22 +2447,16 @@ struct EditionHeroView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(Color.white.opacity(0.2), in: Capsule())
-                        Text(pitch.pub)
-                            .textCase(.uppercase)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
                         // Build 105, Item 24: the format
                         // (khHeroMetaText) — the local
                         // hero's tag line has always had
                         // it; this one never rendered it.
-                        if !metaText.isEmpty {
-                            Text(metaText)
-                                .textCase(.uppercase)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .lineLimit(1)
-                        }
+                        // One inline span, as on the web: "Disney · 3 Parts".
+                        Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+                            .textCase(.uppercase)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
                     }
                     Text(pitch.name)
                         // Build 99, Item 2: smaller title
