@@ -46,10 +46,20 @@ struct SearchSceneView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Close") {
+                    Button {
                         router.dismissSearch()
+                    } label: {
+                        // Match the 38pt Library and Explore tab pills.
+                        KHFAIcon(def: KHFA.xmark, height: 16)
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color(white: 0.13), in: Circle())
+                            .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
                 }
+                .khSearchHideToolbarGlass()
             }
             // The reader rule applies here too: while the result
             // layer is on /read, the scene's toolbar hides and the
@@ -68,6 +78,17 @@ struct SearchSceneView: View {
             router.registerSearchRootShower {
                 AppRouter.shared.setSearchWebVisible(false)
             }
+        }
+    }
+}
+
+private extension ToolbarContent {
+    @ToolbarContentBuilder
+    func khSearchHideToolbarGlass() -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
         }
     }
 }
