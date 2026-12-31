@@ -13,6 +13,7 @@ final class ScreenshotTests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = true
         app = XCUIApplication()
+        app.launchArguments += ["-ComicsCoverFlowStartFirst"]
         app.launch()
     }
 
@@ -41,6 +42,59 @@ final class ScreenshotTests: XCTestCase {
                       "Character page did not load")
         settle(8)
         capture("08-character")
+
+        let next = app.buttons["cf-next"].firstMatch
+        let prev = app.buttons["cf-prev"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 15), "Cover Flow next button missing")
+
+        // Start is pinned to the first event.
+        capture("09-coverflow-first")
+
+        if next.exists && next.isEnabled {
+            next.tap()
+            settle(1)
+            capture("10-coverflow-mid-1")
+            next.tap()
+            settle(1)
+            capture("11-coverflow-mid-2")
+        }
+
+        // Walk to the last event.
+        var guardCount = 0
+        while next.exists && next.isEnabled && guardCount < 80 {
+            next.tap()
+            settle(0.35)
+            guardCount += 1
+        }
+        settle(1)
+        capture("12-coverflow-last")
+
+        // Return toward a middle event, show Events before the tap,
+        // then tap the centered cover and capture the scrolled list.
+        if prev.exists {
+            for _ in 0..<3 where prev.isEnabled {
+                prev.tap()
+                settle(0.4)
+            }
+        }
+        let eventsTab = app.buttons["Events"].firstMatch
+        if eventsTab.waitForExistence(timeout: 8) {
+            eventsTab.tap()
+            settle(2)
+        }
+        // Scroll back up so the before shot is the top of Events.
+        app.swipeDown()
+        settle(1)
+        capture("13-events-before-tap")
+
+        let flow = app.otherElements["Events Cover Flow"].firstMatch
+        if flow.waitForExistence(timeout: 8) {
+            flow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.48)).tap()
+        }
+        settle(3)
+        capture("14-events-after-scroll")
     }
 
     private func text(_ format: String) -> XCUIElement {

@@ -1740,7 +1740,12 @@ struct NativeCharView: View {
                 .padding(16)
             }
             .onChange(of: scrollTarget) { _, t in
-                if let t { withAnimation { proxy.scrollTo(t, anchor: .top) } }
+                scrollToTarget(proxy, t)
+            }
+            .onChange(of: activeMode) { _, _ in
+                // Switching into Events builds that list after
+                // this pass, so scroll again once it exists.
+                scrollToTarget(proxy, scrollTarget)
             }
         }
         .background(khBG)
@@ -1789,6 +1794,21 @@ struct NativeCharView: View {
         // one — it never blocks presentation).
         .task(id: "\(name)|\(store.generation)") {
             model = computeModel()
+        }
+    }
+
+    /// Scroll the character page so the chosen event (or
+    /// chapter) sits at the top. The Events list is inserted
+    /// when the mode changes, so the first scroll can run
+    /// before that row exists; retries cover that gap.
+    private func scrollToTarget(_ proxy: ScrollViewProxy, _ t: String?) {
+        guard let t else { return }
+        for delay in [0.0, 0.15, 0.4, 0.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    proxy.scrollTo(t, anchor: .top)
+                }
+            }
         }
     }
 
@@ -2022,7 +2042,12 @@ struct NativeCharView: View {
                             geom: geom
                         ) { item in
                             mode = "events"
-                            scrollTarget = item.id
+                            // Clear first so tapping the same
+                            // event again still scrolls.
+                            if scrollTarget == item.id { scrollTarget = nil }
+                            DispatchQueue.main.async {
+                                scrollTarget = item.id
+                            }
                         }
                         // The web lines the center cover up with
                         // the side covers, which sit under a

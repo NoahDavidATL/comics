@@ -201,7 +201,11 @@ struct KHCharCompactCoverFlow: View {
         self.geom = geom
         self.onSelect = onSelect
         let n = items.count
-        let start = n > 1 ? Int.random(in: 0..<n) : 0
+        // The web starts the character Cover Flow on a random
+        // event. Screenshot runs pin the start to the first
+        // event so the end-to-end captures are repeatable.
+        let pinned = ProcessInfo.processInfo.arguments.contains("-ComicsCoverFlowStartFirst")
+        let start = pinned ? 0 : (n > 1 ? Int.random(in: 0..<n) : 0)
         _pos = State(initialValue: Double(start))
     }
 
@@ -374,6 +378,7 @@ struct KHCharCompactCoverFlow: View {
             .buttonStyle(.plain)
             .disabled(active <= 0)
             .accessibilityLabel("Previous Event")
+            .accessibilityIdentifier("cf-prev")
 
             HStack(spacing: 7) {
                 ForEach(dotIndices, id: \.self) { idx in
@@ -406,6 +411,7 @@ struct KHCharCompactCoverFlow: View {
             .buttonStyle(.plain)
             .disabled(active >= last)
             .accessibilityLabel("Next Event")
+            .accessibilityIdentifier("cf-next")
         }
     }
 

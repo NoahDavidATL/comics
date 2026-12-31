@@ -99,6 +99,8 @@ jobs:
           wait "$BOOT"
           APP=$(find "$RUNNER_TEMP/comics-derived/Build/Products" -maxdepth 2 -name Comics.app -type d | head -1)
           test -n "$APP"
+          # Mark the slide-to-type keyboard tutorial as already shown.
+          xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES || true
           xcrun simctl install "$UDID" "$APP"
           # Warm up the app once so the UI test starts with cached content.
           for attempt in 1 2; do
@@ -136,7 +138,7 @@ jobs:
           run_tests -only-testing:ComicsUITests
           STATUS=$?
           MISSING=0
-          for f in 08-character; do
+          for f in 08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll; do
             [ -s ../screenshot-output/$f.png ] || MISSING=1
           done
           if [ "$MISSING" = "1" ]; then
@@ -226,7 +228,7 @@ jobs:
         if: always()
         run: |
           missing=0
-          for f in 08-character; do
+          for f in 08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll; do
             [ -s "collected/$f.png" ] || { echo "::error::Missing screenshot $f.png"; missing=1; }
           done
           [ "$missing" = "0" ] || exit 1
