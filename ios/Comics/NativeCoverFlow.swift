@@ -228,7 +228,7 @@ struct KHCharCompactCoverFlow: View {
 
     private var stage: some View {
         ZStack {
-            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+            ForEach(Array(items.enumerated()), id: \.offset) { i, item in
                 cover(item, index: i)
             }
         }
@@ -335,6 +335,7 @@ struct KHCharCompactCoverFlow: View {
                 onSelect(item)
             }
             .accessibilityLabel(item.title)
+            .accessibilityIdentifier(isCenter ? "cf-center" : "cf-side-\(i)")
             .accessibilityAddTraits(.isButton)
         }
     }
@@ -622,5 +623,64 @@ struct KHCharAppearancesRow<FA: View, Latest: View, Flow: View>: View {
                     .onChange(of: geo.size.width) { _, w in rowW = w }
             }
         )
+    }
+}
+
+
+// MARK: - Direct scrolling to a character event
+//
+// Each event section carries an invisible probe. Scrolling the
+// enclosing UIScrollView uses the probe's actual position, so a
+// nested event section lands at the top even when SwiftUI's
+// ScrollViewReader does not resolve its identifier.
+final class KHCharScrollRegistry {
+    final class WeakView {
+        weak var view: UIView?
+        init(_ view: UIView) { self.view = view }
+    }
+    var views: [String: WeakView] = [:]
+
+    @discardableResult
+    func scroll(to id: String) -> Bool {
+        guard let view = views[id]?.view, view.window != nil else { return false }
+        var parent = view.superview
+        while let current = parent {
+            if let scroll = current as? UIScrollView {
+                scroll.layoutIfNeeded()
+                let point = view.convert(CGPoint.zero, to: scroll)
+                let minY = -scroll.adjustedContentInset.top
+                let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height
+                               + scroll.adjustedContentInset.bottom)
+                let y = min(max(point.y - scroll.adjustedContentInset.top - 8, minY), maxY)
+                UIView.animate(withDuration: 0.55, delay: 0,
+                               options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                    scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: y)
+                } completion: { _ in
+                    scroll.setNeedsLayout()
+                    scroll.layoutIfNeeded()
+                }
+                return true
+            }
+            parent = current.superview
+        }
+        return false
+    }
+}
+
+struct KHCharScrollProbe: UIViewRepresentable {
+    let id: String
+    let registry: KHCharScrollRegistry
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.isAccessibilityElement = false
+        registry.views[id] = .init(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        registry.views[id] = .init(uiView)
     }
 }
