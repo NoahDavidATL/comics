@@ -162,7 +162,7 @@ struct NativeExploreView: View {
         .background(khBG)
         .navigationTitle("Explore")
         .navigationBarTitleDisplayMode(.inline)
-        .khCompactScreenHeader()
+        .khCompactScreenHeader(contentInset: 4)
         .onChange(of: gsTab) { _, t in
             if !t.isEmpty {
                 tab = t

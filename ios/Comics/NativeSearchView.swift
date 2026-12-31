@@ -59,7 +59,7 @@ struct SearchSceneView: View {
             // Screen title, styled by the shared header like Library and Explore.
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
-            .khCompactScreenHeader()
+            .khCompactScreenHeader(contentInset: 10)
         }
         .onAppear {
             // Belt and braces with presentSearch's reset: however
