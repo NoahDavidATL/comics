@@ -411,12 +411,13 @@ struct NativeHomeView: View {
             .padding(.horizontal, 16)
             .padding(.trailing, 44)
             if row.title == "New Series" {
-                VStack(alignment: .leading, spacing: 12) {
+                KHNewSeriesScroller {
                     ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
                         EditionCardView(card: card, edition: ed, newSeriesRow: true)
+                            .frame(width: CGFloat(KHNewSeriesLayout.cardWidth))
+                            .accessibilityIdentifier("home-new-series-card")
                     }
                 }
-                .padding(.horizontal, 16)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
@@ -626,15 +627,16 @@ struct NativeHomeView: View {
             .padding(.trailing, 44)
             if row.title == "New Series" && !row.pitchIds.isEmpty
                 && row.pitchIds.count == row.cards.count {
-                VStack(alignment: .leading, spacing: 12) {
+                KHNewSeriesScroller {
                     ForEach(row.pitchIds, id: \.self) { pid in
                         if let p = store.pitchesFull.first(where: { $0.id == pid }),
                            let series = snap.byDir[p.dir] {
                             WidePitchCardView(pitch: p, series: series, fullWidth: true)
+                                .frame(width: CGFloat(KHNewSeriesLayout.cardWidth))
+                                .accessibilityIdentifier("home-new-series-card")
                         }
                     }
                 }
-                .padding(.horizontal, 16)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
@@ -2198,6 +2200,7 @@ struct WidePitchCardView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(KHNewSeriesTextClearance(enabled: fullWidth))
             }
             .padding(10)
             .frame(minWidth: fullWidth ? nil : 280, maxWidth: fullWidth ? .infinity : 280,
@@ -2784,6 +2787,7 @@ private struct KHNewSeriesCardContent: View {
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(KHNewSeriesTextClearance())
         }
         .padding(10)
         .frame(maxWidth: .infinity, minHeight: 158, alignment: .topLeading)
@@ -2907,5 +2911,73 @@ extension View {
     /// Long-press menu matching the web's book card menu.
     func khBookCardMenu(path: String, openFrom: String = "library") -> some View {
         modifier(KHBookCardMenu(path: path, openFrom: openFrom))
+    }
+}
+
+// MARK: - Home New Series row
+
+/// The web homepage's New Series row: 280pt cards, 12pt apart,
+/// snapping to the start of each card, 16pt from the left.
+private struct KHNewSeriesScroller<Content: View>: View {
+    @ObservedObject private var router = AppRouter.shared
+    @State private var trailingInset: CGFloat = 0
+    @ViewBuilder var content: Content
+
+    private var rail: CGFloat {
+        let reading = router.systemBarReading
+        let strip = reading?.side == .trailing ? (reading?.occupiedStrip ?? 0) : 0
+        return max(strip, trailingInset)
+    }
+
+    var body: some View {
+        let inset = CGFloat(KHNewSeriesLayout.inset)
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: CGFloat(KHNewSeriesLayout.spacing)) {
+                content
+            }
+            .scrollTargetLayout()
+        }
+        .contentMargins(.leading, inset, for: .scrollContent)
+        .contentMargins(.trailing, inset + rail, for: .scrollContent)
+        .scrollTargetBehavior(.viewAligned)
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { trailingInset = proxy.safeAreaInsets.trailing }
+                    .onChange(of: proxy.safeAreaInsets.trailing) { _, value in
+                        if value > 0 { trailingInset = value }
+                    }
+            }
+        }
+        .ignoresSafeArea(.container, edges: .trailing)
+    }
+}
+
+/// The row can extend to the right edge of a closed Duo, but card
+/// text stops before the right rail.
+private struct KHNewSeriesTextClearance: ViewModifier {
+    var enabled: Bool = true
+    @ObservedObject private var router = AppRouter.shared
+
+    func body(content: Content) -> some View {
+        let reading = router.systemBarReading
+        let strip = enabled && reading?.side == .trailing ? (reading?.occupiedStrip ?? 0) : 0
+        if strip > 0 {
+            content.mask {
+                GeometryReader { proxy in
+                    let frame = proxy.frame(in: .global)
+                    let width = KHNewSeriesLayout.visibleTextWidth(
+                        textMinX: Double(frame.minX),
+                        textWidth: Double(proxy.size.width),
+                        windowWidth: Double(UIScreen.main.bounds.width),
+                        rail: Double(strip))
+                    Rectangle()
+                        .frame(width: CGFloat(width), height: proxy.size.height)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        } else {
+            content
+        }
     }
 }

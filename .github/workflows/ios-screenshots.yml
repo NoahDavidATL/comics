@@ -7,7 +7,7 @@ name: iOS Screenshots
 
 on:
   push:
-    branches: ['cb/parity-step2', 'cb/character-page', 'cb/ios-screenshots', 'cb/library-header', 'cb/home-hero-credits', 'cb/explore-polish', 'cb/gold-progress']
+    branches: ['cb/home-new-series-row', 'cb/parity-step2', 'cb/character-page', 'cb/ios-screenshots', 'cb/library-header', 'cb/home-hero-credits', 'cb/explore-polish', 'cb/gold-progress']
   workflow_dispatch:
     inputs:
       suite:
@@ -150,7 +150,11 @@ jobs:
           if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/gold-progress" ]; then
             REQUESTED="gold-progress"
           fi
+          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/home-new-series-row" ]; then
+            REQUESTED="home-new-series-row"
+          fi
           case "$REQUESTED" in
+            home-new-series-row) SUITE="ComicsUITests/HomeNewSeriesRowScreenshotTests"; REQUIRED="01-home-new-series-row 02-home-new-series-scrolled" ;;
             parity-step2) SUITE="ComicsUITests/ParityStep2ScreenshotTests"; REQUIRED="01-home-long-press 02-library-long-press 03-search-long-press 04-creator-long-press" ;;
             gold-progress) SUITE="ComicsUITests/GoldProgressScreenshotTests"; REQUIRED="01-native-events-progress 02-native-reading-order-progress" ;;
             character-page) SUITE="ComicsUITests/CharacterPageScreenshotTests"; REQUIRED="08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll 15-events-after-change 15-events-timeline-start" ;;
