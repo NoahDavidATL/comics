@@ -25,6 +25,12 @@ final class ScreenshotTests: XCTestCase {
         continueAfterFailure = true
         app = XCUIApplication()
         app.launch()
+        // The first launch on a fresh simulator occasionally times out
+        // ("Timed out while launching application via Xcode"); try once more.
+        if app.state != .runningForeground {
+            print("SCREENSHOTS_NOTE: app not in foreground after launch (state \(app.state.rawValue)); relaunching")
+            app.launch()
+        }
     }
 
     override func tearDownWithError() throws {

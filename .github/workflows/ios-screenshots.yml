@@ -65,6 +65,8 @@ jobs:
           echo "$LIST" | grep "$UDID" || true
           test -n "$UDID"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          timeout 120 xcrun simctl bootstatus "$UDID" -b || true
           echo "----- displays (Duo outer/inner) -----"
           xcrun simctl io "$UDID" enumerate || true
 
@@ -83,6 +85,7 @@ jobs:
             -resultBundlePath screenshots.xcresult \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 240 \
+            -retry-tests-on-failure -test-iterations 2 \
             CODE_SIGNING_ALLOWED=NO
           echo "uitest_status=$?" >> "$GITHUB_ENV"
           set -e
