@@ -2004,7 +2004,9 @@ extension NativeSearchStore {
         guard ProcessInfo.processInfo.arguments.contains("-ComicsSeedReads") else { return }
         let root = khComicsRoot
         for rel in ["Marvel/Amazing Spider-Man (2022)/Amazing Spider-Man (2022) #1.pdf",
-                    "Marvel/Amazing Spider-Man (2022)/Amazing Spider-Man (2022) #2.pdf"] {
+                    "Marvel/Amazing Spider-Man (2022)/Amazing Spider-Man (2022) #2.pdf",
+                    "Marvel/Amazing Spider-Man: Full Circle (2019)/Amazing Spider-Man: Full Circle (2019) #1.pdf",
+                    "Marvel/Amazing Spider-Man: Going Big (2019)/Amazing Spider-Man: Going Big (2019) #1.pdf"] {
             readsBooks[root + rel] = KHReadState(page: 24, pages: 24, done: true)
         }
         readsDone = Set(readsBooks.filter { $0.value.done }.map { $0.key })

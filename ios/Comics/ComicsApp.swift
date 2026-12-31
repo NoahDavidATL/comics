@@ -13,6 +13,8 @@ enum KHScreenshotSeed {
         guard args.contains("-ComicsSeedDownloads") else { return }
         let store = OfflineComicStore.shared
         store.deleteAll()
+        // Keep Smart Downloads from adding issues during the capture.
+        UserDefaults.standard.set(false, forKey: "kh.smartEnabled")
         let books: [(String, String, String, String, Int64)] = [
             ("Marvel/Amazing Spider-Man (2022)/Amazing Spider-Man (2022) #3.pdf", "Amazing Spider-Man (2022) #3", "Amazing Spider-Man (2022)", "3", 48_300_000),
             ("Marvel/Amazing Spider-Man (2022)/Amazing Spider-Man (2022) #1.pdf", "Amazing Spider-Man (2022) #1", "Amazing Spider-Man (2022)", "1", 52_100_000),

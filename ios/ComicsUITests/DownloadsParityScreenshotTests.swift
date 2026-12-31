@@ -45,7 +45,13 @@ final class DownloadsParityScreenshotTests: XCTestCase {
 
         let edit = app.buttons["Edit downloads"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 10), "Pencil edit button missing")
-        edit.tap()
+        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let trash = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Delete '")).firstMatch
+        if !trash.waitForExistence(timeout: 5) {
+            edit.tap()
+            _ = trash.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(trash.exists, "Edit mode did not reveal trash buttons")
         settle(2)
         capture("03-downloads-edit-mode")
         let done = app.buttons["Done editing"].firstMatch
@@ -75,8 +81,17 @@ final class DownloadsParityScreenshotTests: XCTestCase {
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 20), "Search field not found")
         field.tap()
-        field.typeText("Amazing Spider-Man 2022 #")
-        settle(10)
+        field.typeText("Amazing Spider-Man Full Circle")
+        settle(8)
+        if app.keyboards.firstMatch.exists {
+            app.swipeUp()
+            settle(1)
+        }
+        let issues = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Issues'")).firstMatch
+        if issues.waitForExistence(timeout: 10) {
+            issues.swipeUp()
+        }
+        settle(3)
         capture("06-search-read-checks")
     }
 

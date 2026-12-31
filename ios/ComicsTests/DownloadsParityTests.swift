@@ -29,8 +29,11 @@ final class DownloadsParityTests: XCTestCase {
         XCTAssertTrue(khNdIsSingle(itemCount: 1, title: "Watchmen Complete Edition", series: "",
                                    seriesCount: nil, seriesNi: nil, seriesNb: nil))
         // A lone volume of a series that also has books.
-        XCTAssertFalse(khNdIsSingle(itemCount: 1, title: "Saga Vol. 2", series: "Saga",
-                                    seriesCount: 5, seriesNi: 0, seriesNb: 5))
+        // The web's volume rule applies regardless of series size.
+        XCTAssertTrue(khNdIsSingle(itemCount: 1, title: "Saga Vol. 2", series: "Saga",
+                                   seriesCount: 5, seriesNi: 0, seriesNb: 5))
+        XCTAssertFalse(khNdIsSingle(itemCount: 1, title: "Saga Vol. 2 #3", series: "Saga",
+                                    seriesCount: 5, seriesNi: 5, seriesNb: 0))
         XCTAssertTrue(khNdIsSingle(itemCount: 1, title: "Saga Vol. 2", series: "Saga",
                                    seriesCount: nil, seriesNi: nil, seriesNb: nil))
     }
