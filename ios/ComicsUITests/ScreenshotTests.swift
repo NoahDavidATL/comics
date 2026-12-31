@@ -42,80 +42,11 @@ final class ScreenshotTests: XCTestCase {
                     app.buttons["Start Reading"]], timeout: 60)
     }
 
-    /// Home, Explore Events, Library A-Z, Library Downloads, Search.
-    /// Runs first; the character screens are a separate test so a slow
-    /// character load can never cost these screenshots.
+    /// Home only, so this capture stays short.
     func testA_MainScreens() throws {
         launchToHome()
         settle(10) // let hero art load
         capture("01-home")
-        return
-
-        // 02 Explore Events grid
-        if tapFirst(app.buttons.matching(identifier: "safari.fill"), fallback: app.buttons["Explore"], timeout: 20) {
-            waitForAny([app.staticTexts["Events"], app.buttons["Events"]], timeout: 40)
-            // Wait for the decade heading ("2020s (80 Events)") so the grid is populated.
-            let decade = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' Events)'")).firstMatch
-            _ = decade.waitForExistence(timeout: 30)
-            settle(6)
-        }
-        capture("02-explore")
-
-        // 03 Library A-Z
-        if tapFirst(app.buttons.matching(identifier: "books.vertical.fill"), fallback: app.buttons["Library"], timeout: 20) {
-            waitForAny([app.staticTexts["A–Z"]], timeout: 40)
-            settle(8)
-        }
-        capture("03-library-az")
-
-        // 04 Library Downloads. The native pill is a StaticText; a "Downloads"
-        // Button also exists inside the web layer underneath and does nothing.
-        let pill = app.staticTexts["Downloads"].firstMatch
-        if pill.waitForExistence(timeout: 15) {
-            pill.tap()
-            settle(6)
-        } else {
-            print("SCREENSHOTS_NOTE: Downloads pill not found")
-        }
-        capture("04-library-downloads")
-
-        // 05 Search (toolbar magnifier presents the native search scene)
-        if tapFirst(app.buttons.matching(NSPredicate(format: "label == %@", "Search")), fallback: nil, timeout: 15) {
-            _ = app.textFields.firstMatch.waitForExistence(timeout: 20)
-            settle(3)
-        }
-        capture("05-search")
-    }
-
-    /// Explore > Characters grid and the first character's page header.
-    func testB_CharacterScreens() throws {
-        return
-        launchToHome()
-        guard tapFirst(app.buttons.matching(identifier: "safari.fill"), fallback: app.buttons["Explore"], timeout: 20) else { return }
-        let characters = app.buttons["Characters"].firstMatch
-        guard characters.waitForExistence(timeout: 15) else {
-            print("SCREENSHOTS_NOTE: Characters chip not found")
-            return
-        }
-        characters.tap()
-        let loading = app.staticTexts["Loading characters…"].firstMatch
-        let deadline = Date().addingTimeInterval(60)
-        settle(3)
-        while loading.exists && Date() < deadline { usleep(500_000) }
-        settle(6)
-        capture("07-explore-characters")
-
-        // Tiles are NavigationLinks; open the first one below the filter field.
-        let links = app.buttons.matching(NSPredicate(format: "label CONTAINS ' series'"))
-        let tile = links.firstMatch
-        if tile.waitForExistence(timeout: 10) {
-            tile.tap()
-        } else {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.42)).tap()
-        }
-        _ = app.buttons["Start Reading #1"].firstMatch.waitForExistence(timeout: 20)
-        settle(6)
-        capture("08-character")
     }
 
     // MARK: - Navigation helpers
