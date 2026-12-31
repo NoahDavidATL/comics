@@ -1160,67 +1160,120 @@ struct KHCredText: View {
     }
 }
 
-/// Build 101, Item 18: the hero credit block — the
-/// credits and the Released segment as ONE wrapping flow
-/// (khHeroCreditSegments), never two stacked lines.
-/// Creator names link to creator pages exactly as in
-/// KHCredText; the release year's digits link to that
-/// year in Explore Years. Both link kinds are white +
-/// underlined (Item 11); the surrounding text inherits
-/// the caller's font/color.
+/// The hero credits are one flowing paragraph: labels stay
+/// inline with their names. Two lines when collapsed; tapping
+/// the box expands or collapses it. Creator and year links keep
+/// their own actions and open the existing destinations.
 struct KHHeroCreditText: View {
     let segments: [KHCredSegment]
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.font) private var envFont
+    @State private var expanded = false
+    @State private var fullHeight: CGFloat = 0
+    @State private var collapsedHeight: CGFloat = 0
 
-    /// Build 105, Item 25: the credit labels render in
-    /// typographic small caps — the caller's font with
-    /// its small-caps variant; every other segment keeps
-    /// the caller's font untouched. Link segments are
-    /// never small-capped (khSmallCapCreditLabels only
-    /// marks plain ones).
-    private func segFont(_ seg: KHCredSegment) -> Font {
-        let base = envFont ?? .body
-        return seg.smallCaps ? base.smallCaps() : base
+    private var canExpand: Bool { fullHeight > collapsedHeight + 1 }
+
+    private var content: AttributedString {
+        var result = AttributedString()
+        let base = envFont ?? .caption
+        for (index, seg) in segments.enumerated() {
+            var text = seg.text
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+            if result.characters.isEmpty {
+                text = String(text.drop(while: { $0.isWhitespace }))
+            }
+            if text.isEmpty { continue }
+            var part = AttributedString(text)
+            part.font = seg.smallCaps ? base.smallCaps() : base
+            if seg.name != nil || seg.yearLink != nil {
+                part.link = URL(string: "khhero-credit://open/\(index)")
+                part.foregroundColor = .white
+                part.underlineStyle = Text.LineStyle.single
+            }
+            result.append(part)
+        }
+        return result
+    }
+
+    private func toggle() {
+        guard canExpand else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            expanded.toggle()
+        }
+    }
+
+    private func open(_ url: URL) -> OpenURLAction.Result {
+        guard url.scheme == "khhero-credit",
+              let index = Int(url.lastPathComponent),
+              segments.indices.contains(index) else { return .discarded }
+        let seg = segments[index]
+        if let name = seg.name {
+            if !router.presentNativeCreator(name) {
+                router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
+            }
+        } else if let year = seg.yearLink {
+            router.openExploreYear(year)
+        }
+        return .handled
     }
 
     var body: some View {
-        if segments.allSatisfy({ $0.name == nil && $0.yearLink == nil }) {
-            // One concatenated Text so the line wraps
-            // word-by-word; the small-caps labels carry
-            // their variant font per segment.
-            segments.reduce(Text("")) { acc, seg in
-                acc + Text(seg.text).font(segFont(seg))
-            }
-        } else {
-            KHFlowLayout(spacing: 0) {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                    if let name = seg.name {
-                        Button {
-                            if !router.presentNativeCreator(name) {
-                                router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
+        let text = content
+        HStack(alignment: .top, spacing: 6) {
+            Text(text)
+                .lineLimit(expanded ? nil : 2)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .tint(.white)
+                .environment(\.openURL, OpenURLAction { open($0) })
+                .accessibilityIdentifier("hero-credits-text")
+                .background(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        Text(text)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                fullHeight = $0
                             }
-                        } label: {
-                            Text(seg.text)
-                                .underline()
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.white)
-                    } else if let year = seg.yearLink {
-                        Button {
-                            router.openExploreYear(year)
-                        } label: {
-                            Text(seg.text)
-                                .underline()
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.white)
-                    } else {
-                        Text(seg.text)
-                            .font(segFont(seg))
+                        Text(text)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                collapsedHeight = $0
+                            }
                     }
+                    .hidden()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
+            if canExpand {
+                Button(action: toggle) {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 20, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "Collapse credits" : "Expand credits")
+                .accessibilityIdentifier("hero-credits-toggle")
             }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(white: 0.16),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture { toggle() }
+        .accessibilityAction(named: Text(expanded ? "Collapse credits" : "Expand credits")) {
+            toggle()
         }
     }
 }

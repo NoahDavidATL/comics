@@ -373,11 +373,18 @@ final class ChromeGeometryTests: XCTestCase {
                           "\(marker): card top corners not square for full-bleed art")
             XCTAssertTrue(slice.contains("khHeroMetaText"),
                           "\(marker): tag line not using the shared meta text")
-            XCTAssertTrue(slice.contains("Color(white: 0.16)"),
+            XCTAssertTrue(slice.contains("KHHeroCreditText(segments: credSegs)"),
                           "\(marker): credit container missing")
             XCTAssertTrue(slice.contains(".padding(.horizontal, 12)"),
                           "\(marker): text block lost its 12pt inset")
         }
+        let series = try comicsSource("NativeSeriesView.swift")
+        let creditStart = try XCTUnwrap(series.range(of: "struct KHHeroCreditText"))
+        let credit = series[creditStart.lowerBound...]
+        let creditEnd = credit.range(of: "// MARK: - Issue long-press menu")?.lowerBound ?? credit.endIndex
+        XCTAssertTrue(credit[..<creditEnd].contains("Color(white: 0.16)"),
+                      "The shared hero credit container is missing")
+
         let explore = try comicsSource("NativeExploreView.swift")
         XCTAssertTrue(explore.contains("ProposedViewSize(width: maxW, height: nil)"),
                       "KHFlowLayout does not re-measure over-wide subviews at the row width")

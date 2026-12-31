@@ -612,3 +612,98 @@ final class WideSpacingTests: XCTestCase {
                        "Creator Spotlight: Unknown")
     }
 }
+
+final class HeroCreditFallbackTests: XCTestCase {
+    private let root = "/Documents/Fun & Games/Comics/"
+
+    func testEmptyPitchCreditUsesIssueWritersAndArtists() {
+        let iss: [String: KHIssueMeta] = [
+            "Disney/Scrooge McDuck/a.pdf": KHIssueMeta(date: "2023-09-19", w: "Giovan Battista Carpi", a: "Giovan Battista Carpi"),
+            "Disney/Team-Ups & Anthologies/b.pdf": KHIssueMeta(date: "2023-03-21", w: "Alessandro Sisti, Guido Scala", a: "Andrea Freccero"),
+        ]
+        let text = khHeroCreditSource(
+            cr: "",
+            paths: [
+                root + "Disney/Scrooge McDuck/a.pdf",
+                root + "Disney/Team-Ups & Anthologies/b.pdf",
+            ],
+            iss: iss)
+        XCTAssertEqual(
+            text,
+            "Written by Giovan Battista Carpi, Alessandro Sisti and Guido Scala, drawn by Giovan Battista Carpi and Andrea Freccero.")
+        XCTAssertEqual(
+            khHeroCreditSource(cr: "Written by Jonathan Hickman, drawn by Stefano Caselli.", paths: [], iss: iss),
+            "Written by Jonathan Hickman, drawn by Stefano Caselli.")
+    }
+
+    func testEventReleaseUsesPitchYears() {
+        let r = khHeroShowcaseRelease(
+            isEvent: true, oneShot: false, years: "2023–2024",
+            paths: [], iss: [:])
+        XCTAssertEqual(r?.label, "2023–24")
+        XCTAssertEqual(r?.year, 2023)
+    }
+
+    func testShowcaseReleaseRangeFormatsAndSingleYears() {
+        let cases = [
+            ("2023–2024", "2023–24"),
+            ("2023-2024", "2023–24"),
+            ("2023–24", "2023–24"),
+            ("1999–2000", "1999–00"),
+            ("2023", "2023"),
+            ("2023–2023", "2023"),
+            ("2023–present", "2023–present"),
+        ]
+        for (input, expected) in cases {
+            let r = khHeroShowcaseRelease(
+                isEvent: true, oneShot: false, years: input,
+                paths: [], iss: [:])
+            XCTAssertEqual(r?.label, expected, input)
+        }
+    }
+
+    func testHeroCreatorLinksUseExistingLibraryCredits() {
+        let root = khComicsRoot
+        let iss: [String: KHIssueMeta] = [
+            "Disney/Scrooge McDuck/a.pdf": KHIssueMeta(date: "2023-09-19",
+                w: "Giovan Battista Carpi", a: "Giovan Battista Carpi"),
+            "Unknown/Series/b.pdf": KHIssueMeta(date: "2023-09-19",
+                w: "Missing Creator", a: nil),
+        ]
+        let pages = khHeroCreatorPageIndex(
+            iss: iss, validDirs: [root + "Disney/Scrooge McDuck"])
+        let credit = "Written by giovan battista carpi and Missing Creator, drawn by Giovan Battista Carpi."
+        let names = khHeroLinkedCreatorNames(cr: credit, pages: pages)
+        let segments = khHeroCreditSegments(cr: credit, names: names, release: nil)
+        XCTAssertEqual(segments.compactMap { $0.name },
+                       ["Giovan Battista Carpi", "Giovan Battista Carpi"])
+        XCTAssertNil(pages["missing creator"])
+    }
+
+    func testOneShotReleaseUsesMonthAndYear() {
+        let iss = ["S/a.pdf": KHIssueMeta(date: "2023-09-19")]
+        let r = khHeroShowcaseRelease(
+            isEvent: false, oneShot: true, years: "",
+            paths: [root + "S/a.pdf"], iss: iss)
+        XCTAssertEqual(r?.label, "Sep 2023")
+    }
+
+    func testSeriesSpanAbbreviatesEndYear() {
+        let iss = [
+            "S/a #1.pdf": KHIssueMeta(date: "2009-02-04"),
+            "S/a #2.pdf": KHIssueMeta(date: "2011-07-27"),
+        ]
+        let r = khHeroShowcaseRelease(
+            isEvent: false, oneShot: false, years: "",
+            paths: [root + "S/a #1.pdf", root + "S/a #2.pdf"], iss: iss)
+        XCTAssertEqual(r?.label, "2009–11")
+    }
+
+    func testRailInsetClearsFlushTrailingRail() {
+        // Closed Duo: strip about 72pt, text block already
+        // inset 12pt, card flush with the trailing edge.
+        let need = khHeroRailTrailingInset(strip: 72, outerTrailing: 12, cardTrailingGap: 0)
+        XCTAssertEqual(need, 68, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(need + 12, 72 + 8)
+    }
+}

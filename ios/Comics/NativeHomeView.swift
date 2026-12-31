@@ -410,13 +410,22 @@ struct NativeHomeView: View {
             }
             .padding(.horizontal, 16)
             .padding(.trailing, 44)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) {
+            if row.title == "New Series" {
+                VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
-                        EditionCardView(card: card, edition: ed)
+                        EditionCardView(card: card, edition: ed, newSeriesRow: true)
                     }
                 }
                 .padding(.horizontal, 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
+                            EditionCardView(card: card, edition: ed)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
             }
         }
     }
@@ -615,26 +624,39 @@ struct NativeHomeView: View {
             // Item 32: row header text keeps clear of the
             // right rail.
             .padding(.trailing, 44)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) {
-                    if !row.pitchIds.isEmpty && row.pitchIds.count == row.cards.count {
-                        // A full pitch row (New Series, Pitches
-                        // We Think You'll Like, Creator
-                        // Spotlight): the web renders these as
-                        // pitchCard WIDE tiles (item 31).
-                        ForEach(row.pitchIds, id: \.self) { pid in
-                            if let p = store.pitchesFull.first(where: { $0.id == pid }),
-                               let s = snap.byDir[p.dir] {
-                                WidePitchCardView(pitch: p, series: s)
-                            }
-                        }
-                    } else {
-                        ForEach(Array(row.cards.enumerated()), id: \.offset) { _, card in
-                            HomeCardView(card: card, siblings: row.cards)
+            if row.title == "New Series" && !row.pitchIds.isEmpty
+                && row.pitchIds.count == row.cards.count {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(row.pitchIds, id: \.self) { pid in
+                        if let p = store.pitchesFull.first(where: { $0.id == pid }),
+                           let series = snap.byDir[p.dir] {
+                            WidePitchCardView(pitch: p, series: series, fullWidth: true)
                         }
                     }
                 }
                 .padding(.horizontal, 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        if !row.pitchIds.isEmpty && row.pitchIds.count == row.cards.count {
+                            // A full pitch row (New Series, Pitches
+                            // We Think You'll Like, Creator
+                            // Spotlight): the web renders these as
+                            // pitchCard WIDE tiles (item 31).
+                            ForEach(row.pitchIds, id: \.self) { pid in
+                                if let p = store.pitchesFull.first(where: { $0.id == pid }),
+                                   let s = snap.byDir[p.dir] {
+                                    WidePitchCardView(pitch: p, series: s)
+                                }
+                            }
+                        } else {
+                            ForEach(Array(row.cards.enumerated()), id: \.offset) { _, card in
+                                HomeCardView(card: card, siblings: row.cards)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
             }
         }
     }
@@ -1099,6 +1121,10 @@ struct HeroCardView: View {
     /// Build 101: the card's measured width (for the text
     /// column), captured by onGeometryChange on the card.
     @State private var cardWidth: Double = 0
+    /// Distance from the hero card's trailing edge to the
+    /// window's trailing edge (0 when the card is full-bleed).
+    @State private var cardTrailingGap: Double = 0
+    @State private var trailingSafeInset: Double = 0
 
     /// heroCta's inputs: the series' books from the issue
     /// index (quickBooks) and the /api/last recent list.
@@ -1146,18 +1172,37 @@ struct HeroCardView: View {
     /// Names for credit linking (KD creators + the
     /// store's cached credit index).
     private var heroCreatorNames: [String] {
-        var names = Set(store.kdCreators.map { $0.name })
-        for n in store.creatorIndex().keys { names.insert(n) }
-        return Array(names)
+        store.heroCreatorPageNames(for: heroCreditText)
     }
 
     /// Item N: the hero's release label (shared
     /// formatter): the series' books, or the event's
     /// parts for an event hero.
+    /// Books the showcase credit and release describe:
+    /// an event's parts (pitch evparts, else the r10 event's
+    /// explicit paths), or the series' own books.
+    private var heroCreditPaths: [String] {
+        khHeroShowcasePaths(
+            pitch: pitch,
+            events: store.events,
+            iss: store.iss ?? [:],
+            seriesBooks: books)
+    }
+
+    private var heroCreditText: String {
+        khHeroCreditSource(cr: pitch.cr, paths: heroCreditPaths, iss: store.iss ?? [:])
+    }
+
+    /// Item N: the hero's release label. An issue / one-shot
+    /// shows its month and year; a series or event shows the
+    /// years it ran.
     private var heroRelease: (label: String, year: Int)? {
-        let paths = pitch.ev ? pitch.evparts.map(khFullPath)
-            : (books ?? [pitch.path])
-        return khReleaseLabel(iss: store.iss ?? [:], paths: paths)
+        khHeroShowcaseRelease(
+            isEvent: pitch.ev,
+            oneShot: pitch.oneShot,
+            years: pitch.years,
+            paths: heroCreditPaths,
+            iss: store.iss ?? [:])
     }
 
     private var artURL: String? {
@@ -1209,6 +1254,7 @@ struct HeroCardView: View {
             }
         }
         .background(Color(white: 0.07))
+        .coordinateSpace(.named("khHeroCard"))
         // Build 105, Item 21: full-bleed — the art reaches
         // the screen's edges, so the card's TOP corners are
         // square; only the bottom corners keep the radius.
@@ -1216,6 +1262,9 @@ struct HeroCardView: View {
                                           bottomLeadingRadius: 20,
                                           bottomTrailingRadius: 20,
                                           topTrailingRadius: 0))
+        .task(id: pitch.id) {
+            await store.ensureHeroCreditData(needsEvents: pitch.ev && pitch.evparts.isEmpty)
+        }
         .onGeometryChange(for: Double.self) { proxy in
             Double(proxy.size.width)
         } action: { newWidth in
@@ -1223,6 +1272,24 @@ struct HeroCardView: View {
                 cardWidth = newWidth
             }
         }
+        .onGeometryChange(for: Double.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            let windowWidth = Double(UIScreen.main.bounds.width)
+            return max(0, windowWidth - Double(frame.maxX))
+        } action: { gap in
+            if abs(gap - cardTrailingGap) > 0.5 {
+                cardTrailingGap = gap
+            }
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { trailingSafeInset = Double(proxy.safeAreaInsets.trailing) }
+                    .onChange(of: proxy.safeAreaInsets.trailing) { _, newValue in
+                        trailingSafeInset = Double(newValue)
+                    }
+            }
+        )
     }
 
     /// The art block's height: the art stands alone now,
@@ -1251,10 +1318,35 @@ struct HeroCardView: View {
     /// reading. Build 101: the column frames the text
     /// block BELOW the art instead of the overlay stack.
     private var column: (leading: Double, trailing: Double, width: Double) {
-        khHeroTextColumn(
+        var side = router.systemBarReading?.side
+        var strip = Double(router.systemBarReading?.occupiedStrip ?? 0)
+        // The closed Duo's rail is on the trailing edge. If the
+        // bar reading has not classified the rail yet, a large
+        // trailing safe-area inset is the same strip.
+        if side == nil && trailingSafeInset >= 44 {
+            side = .trailing
+            strip = max(strip, trailingSafeInset)
+        }
+        var col = khHeroTextColumn(
             cardWidth: textAreaWidth,
-            railSide: router.systemBarReading?.side,
-            railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
+            railSide: side,
+            railStrip: strip)
+        if side == .trailing && strip > 0 {
+            // The text block already adds 12pt outside the
+            // column. Clear the rail from the window's trailing
+            // edge, including when the card itself is flush
+            // with that edge.
+            let need = khHeroRailTrailingInset(
+                strip: strip,
+                outerTrailing: 12,
+                cardTrailingGap: cardTrailingGap)
+            if need > col.trailing {
+                let extra = need - col.trailing
+                col.trailing = need
+                col.width = max(0, col.width - extra)
+            }
+        }
+        return col
     }
 
     /// The hero's open action (web's data-hseries on the
@@ -1282,6 +1374,10 @@ struct HeroCardView: View {
     /// #12: fanImg/fillFan — center = the CTA book, sides
     /// = the series' next books), centered in the block;
     /// a lone book shows its art full-bleed instead.
+    private func heroArtWidth(_ geo: GeometryProxy) -> CGFloat {
+        max(geo.size.width, CGFloat(cardWidth))
+    }
+
     private var heroArtBlock: some View {
         // Build 105, Item 21: the art is sized from a
         // GeometryReader so the image gets a DEFINITE
@@ -1297,12 +1393,12 @@ struct HeroCardView: View {
         GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
                 if isCustom {
-                    KHRemoteImage(urlString: artURL)
-                        .frame(width: geo.size.width, height: Self.artHeight)
+                    KHRemoteImage(urlString: artURL, fillsContainer: true)
+                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
                         .clipped()
                 } else {
-                    KHRemoteImage(urlString: artURL)
-                        .frame(width: geo.size.width, height: Self.artHeight)
+                    KHRemoteImage(urlString: artURL, fillsContainer: true)
+                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
                         .clipped()
                         .blur(radius: 28)
                         .opacity(0.55)
@@ -1319,10 +1415,10 @@ struct HeroCardView: View {
                                     .shadow(color: .black.opacity(0.5), radius: 8, x: 0, y: 4)
                             }
                         }
-                        .frame(width: geo.size.width, height: Self.artHeight)
+                        .frame(width: heroArtWidth(geo), height: Self.artHeight)
                     } else {
-                        KHRemoteImage(urlString: artURL)
-                            .frame(width: geo.size.width, height: Self.artHeight)
+                        KHRemoteImage(urlString: artURL, fillsContainer: true)
+                            .frame(width: heroArtWidth(geo), height: Self.artHeight)
                             .clipped()
                     }
                 }
@@ -1339,7 +1435,7 @@ struct HeroCardView: View {
                     // most 48% of the block tall, .fit so
                     // the whole mark stays inside (Item 1).
                     KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                        .frame(width: min(geo.size.width * 0.54, 340),
+                        .frame(width: min(heroArtWidth(geo) * 0.54, 340),
                                height: Self.artHeight * 0.48,
                                alignment: .bottomLeading)
                         .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
@@ -1347,9 +1443,14 @@ struct HeroCardView: View {
                         .padding(.bottom, 10)
                 }
             }
+            // Anchor the artwork to the full card, including the
+            // area under the closed Duo's right-hand rail.
+            .frame(width: heroArtWidth(geo), height: Self.artHeight,
+                   alignment: .bottomLeading)
+            .clipped()
+            .offset(x: -geo.frame(in: .named("khHeroCard")).minX)
         }
         .frame(height: Self.artHeight)
-        .clipped()
         .contentShape(Rectangle())
         .onTapGesture { openHero() }
     }
@@ -1376,18 +1477,12 @@ struct HeroCardView: View {
                         .background(Color.white.opacity(0.2), in: Capsule())
                     // The web tag line: publisher, then the
                     // One-Shot badge and meta (items 19/20).
-                    Text(pitch.pub)
+                    // One inline span, as on the web: "Disney · 3 Parts".
+                    Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
                         .textCase(.uppercase)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
-                    if !metaText.isEmpty {
-                        Text(metaText)
-                            .textCase(.uppercase)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
-                    }
                 }
                 Text(pitch.name)
                     // Build 99, Item 2 (Noah): "Make the
@@ -1537,7 +1632,7 @@ struct HeroCardView: View {
                 // white + underlined like the web's links
                 // (Item 11).
                 let credSegs = khHeroCreditSegments(
-                    cr: pitch.cr, names: heroCreatorNames,
+                    cr: heroCreditText, names: heroCreatorNames,
                     release: heroRelease)
                 if !credSegs.isEmpty {
                     // Build 105, Item 25 (Noah): the credit
@@ -1549,12 +1644,6 @@ struct HeroCardView: View {
                     KHHeroCreditText(segments: credSegs)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(white: 0.16),
-                                    in: RoundedRectangle(cornerRadius: 10,
-                                                         style: .continuous))
                 }
         }
         // Build 99, Items 1+2: the text block is a HARD
@@ -2065,6 +2154,7 @@ func khBundledAppIcon() -> UIImage? {
 struct WidePitchCardView: View {
     let pitch: KHPitch
     let series: KHSeriesLite
+    var fullWidth: Bool = false
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
 
@@ -2093,7 +2183,7 @@ struct WidePitchCardView: View {
                                 .foregroundStyle(.green)
                         }
                     }
-                    Text(pitch.name + " · " + pitch.pub)
+                    Text((pitch.name.isEmpty ? series.n : pitch.name) + " · " + pitch.pub)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
@@ -2110,8 +2200,11 @@ struct WidePitchCardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(10)
-            .frame(width: 280, height: 158)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+            .frame(minWidth: fullWidth ? nil : 280, maxWidth: fullWidth ? .infinity : 280,
+                   minHeight: 158, maxHeight: fullWidth ? nil : 158)
+            .background(fullWidth ? Color(red: 28/255, green: 28/255, blue: 30/255)
+                                  : Color.white.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
     }
@@ -2149,6 +2242,10 @@ struct EditionHeroView: View {
     /// Build 101: the card's measured width (for the text
     /// column), captured by onGeometryChange on the card.
     @State private var cardWidth: Double = 0
+    /// Distance from the hero card's trailing edge to the
+    /// window's trailing edge (0 when the card is full-bleed).
+    @State private var cardTrailingGap: Double = 0
+    @State private var trailingSafeInset: Double = 0
 
     private var artURL: String? {
         if let u = khEditionAbsURL(art) { return u }
@@ -2167,14 +2264,28 @@ struct EditionHeroView: View {
     private var isSaved: Bool { store.savedDirs.contains(pitch.dir) }
 
     private var heroCreatorNames: [String] {
-        var names = Set(store.kdCreators.map { $0.name })
-        for n in store.creatorIndex().keys { names.insert(n) }
-        return Array(names)
+        store.heroCreatorPageNames(for: heroCreditText)
+    }
+
+    private var heroCreditPaths: [String] {
+        khHeroShowcasePaths(
+            pitch: pitch,
+            events: store.events,
+            iss: store.iss ?? [:],
+            seriesBooks: nil)
+    }
+
+    private var heroCreditText: String {
+        khHeroCreditSource(cr: pitch.cr, paths: heroCreditPaths, iss: store.iss ?? [:])
     }
 
     private var heroRelease: (label: String, year: Int)? {
-        let paths = pitch.ev ? pitch.evparts.map(khFullPath) : [pitch.path]
-        return khReleaseLabel(iss: store.iss ?? [:], paths: paths)
+        khHeroShowcaseRelease(
+            isEvent: pitch.ev,
+            oneShot: pitch.oneShot,
+            years: pitch.years,
+            paths: heroCreditPaths,
+            iss: store.iss ?? [:])
     }
 
     /// Build 101, Item 19: same restructure as
@@ -2188,6 +2299,7 @@ struct EditionHeroView: View {
             heroTextBlock
         }
         .background(Color(white: 0.07))
+        .coordinateSpace(.named("khHeroCard"))
         // Build 105, Item 21: full-bleed like the local
         // hero — square top corners, radius only at the
         // bottom.
@@ -2195,6 +2307,9 @@ struct EditionHeroView: View {
                                           bottomLeadingRadius: 16,
                                           bottomTrailingRadius: 16,
                                           topTrailingRadius: 0))
+        .task(id: pitch.id) {
+            await store.ensureHeroCreditData(needsEvents: pitch.ev && pitch.evparts.isEmpty)
+        }
         .onGeometryChange(for: Double.self) { proxy in
             Double(proxy.size.width)
         } action: { newWidth in
@@ -2202,6 +2317,24 @@ struct EditionHeroView: View {
                 cardWidth = newWidth
             }
         }
+        .onGeometryChange(for: Double.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            let windowWidth = Double(UIScreen.main.bounds.width)
+            return max(0, windowWidth - Double(frame.maxX))
+        } action: { gap in
+            if abs(gap - cardTrailingGap) > 0.5 {
+                cardTrailingGap = gap
+            }
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { trailingSafeInset = Double(proxy.safeAreaInsets.trailing) }
+                    .onChange(of: proxy.safeAreaInsets.trailing) { _, newValue in
+                        trailingSafeInset = Double(newValue)
+                    }
+            }
+        )
     }
 
     /// The art block's height (see HeroCardView).
@@ -2220,10 +2353,35 @@ struct EditionHeroView: View {
     /// local hero (khHeroTextColumn), now framing the
     /// text block below the art.
     private var column: (leading: Double, trailing: Double, width: Double) {
-        khHeroTextColumn(
+        var side = router.systemBarReading?.side
+        var strip = Double(router.systemBarReading?.occupiedStrip ?? 0)
+        // The closed Duo's rail is on the trailing edge. If the
+        // bar reading has not classified the rail yet, a large
+        // trailing safe-area inset is the same strip.
+        if side == nil && trailingSafeInset >= 44 {
+            side = .trailing
+            strip = max(strip, trailingSafeInset)
+        }
+        var col = khHeroTextColumn(
             cardWidth: textAreaWidth,
-            railSide: router.systemBarReading?.side,
-            railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0))
+            railSide: side,
+            railStrip: strip)
+        if side == .trailing && strip > 0 {
+            // The text block already adds 12pt outside the
+            // column. Clear the rail from the window's trailing
+            // edge, including when the card itself is flush
+            // with that edge.
+            let need = khHeroRailTrailingInset(
+                strip: strip,
+                outerTrailing: 12,
+                cardTrailingGap: cardTrailingGap)
+            if need > col.trailing {
+                let extra = need - col.trailing
+                col.trailing = need
+                col.width = max(0, col.width - extra)
+            }
+        }
+        return col
     }
 
     /// Build 105, Item 24 (Noah: "The word one shot is
@@ -2250,6 +2408,10 @@ struct EditionHeroView: View {
     /// most 48% of the block tall, .fit — Item 1's
     /// no-clip rule applied to the art block). No text
     /// anywhere on the art.
+    private func heroArtWidth(_ geo: GeometryProxy) -> CGFloat {
+        max(geo.size.width, CGFloat(cardWidth))
+    }
+
     private var heroArtBlock: some View {
         // Build 105, Items 21+22: same as HeroCardView —
         // a definite (width × height) frame from a
@@ -2259,12 +2421,12 @@ struct EditionHeroView: View {
         // alignment with a small padding inset.
         GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
-                KHRemoteImage(urlString: artURL)
-                    .frame(width: geo.size.width, height: Self.artHeight)
+                KHRemoteImage(urlString: artURL, fillsContainer: true)
+                    .frame(width: heroArtWidth(geo), height: Self.artHeight)
                     .clipped()
                 if let logoURL {
                     KHRemoteImage(urlString: logoURL, contentMode: .fit)
-                        .frame(width: min(geo.size.width * 0.54, 340),
+                        .frame(width: min(heroArtWidth(geo) * 0.54, 340),
                                height: Self.artHeight * 0.48,
                                alignment: .bottomLeading)
                         .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
@@ -2272,9 +2434,14 @@ struct EditionHeroView: View {
                         .padding(.bottom, 10)
                 }
             }
+            // Anchor the artwork to the full card, including the
+            // area under the closed Duo's right-hand rail.
+            .frame(width: heroArtWidth(geo), height: Self.artHeight,
+                   alignment: .bottomLeading)
+            .clipped()
+            .offset(x: -geo.frame(in: .named("khHeroCard")).minX)
         }
         .frame(height: Self.artHeight)
-        .clipped()
         .contentShape(Rectangle())
         .onTapGesture { openHero() }
     }
@@ -2296,22 +2463,16 @@ struct EditionHeroView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(Color.white.opacity(0.2), in: Capsule())
-                        Text(pitch.pub)
-                            .textCase(.uppercase)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .lineLimit(1)
                         // Build 105, Item 24: the format
                         // (khHeroMetaText) — the local
                         // hero's tag line has always had
                         // it; this one never rendered it.
-                        if !metaText.isEmpty {
-                            Text(metaText)
-                                .textCase(.uppercase)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .lineLimit(1)
-                        }
+                        // One inline span, as on the web: "Disney · 3 Parts".
+                        Text([pitch.pub, metaText].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+                            .textCase(.uppercase)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
                     }
                     Text(pitch.name)
                         // Build 99, Item 2: smaller title
@@ -2384,7 +2545,7 @@ struct EditionHeroView: View {
                     // (This hero previously showed the raw
                     // credit sentence ABOVE the buttons.)
                     let credSegs = khHeroCreditSegments(
-                        cr: pitch.cr, names: heroCreatorNames,
+                        cr: heroCreditText, names: heroCreatorNames,
                         release: heroRelease)
                     if !credSegs.isEmpty {
                         // Build 105, Items 25+26: the
@@ -2393,12 +2554,6 @@ struct EditionHeroView: View {
                         KHHeroCreditText(segments: credSegs)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.65))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(white: 0.16),
-                                        in: RoundedRectangle(cornerRadius: 10,
-                                                             style: .continuous))
                     }
         }
         // Build 99, Items 1+2: hard column frame +
@@ -2425,8 +2580,28 @@ struct EditionHeroView: View {
 struct EditionCardView: View {
     let card: KHEditionCard
     let edition: KHHomeEdition
+    var newSeriesRow: Bool = false
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+
+    private var newSeriesPitch: KHPitch? {
+        if let pid = card.pid {
+            if let p = edition.pitches[pid] ?? store.pitchesFull.first(where: { $0.id == pid }) {
+                return p
+            }
+        }
+        let dir = card.series.map(khFullPath)
+        let path = card.path.map(khFullPath)
+        let candidates = (store.pitchesFull + edition.pitches.values.filter { _ in true })
+            .filter { p in
+                if let dir { return khFullPath(p.dir) == dir }
+                if let path { return khFullPath(p.path) == path }
+                return false
+            }
+        return candidates.first(where: {
+            $0.head.caseInsensitiveCompare(card.t) == .orderedSame && !$0.hook.isEmpty
+        }) ?? candidates.first(where: { !$0.hook.isEmpty }) ?? candidates.first
+    }
 
     private func open() {
         if let dir = card.series ?? (card.pid != nil ? edition.pitches[card.pid ?? ""]?.dir : nil) {
@@ -2468,7 +2643,19 @@ struct EditionCardView: View {
     }
 
     var body: some View {
-        if let pid = card.pid, let pitch = edition.pitches[pid] {
+        if newSeriesRow {
+            let pitch = newSeriesPitch
+            let desc = pitch?.hook.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            Button(action: open) {
+                KHNewSeriesCardContent(
+                    imageURL: khEditionAbsURL(card.img),
+                    title: card.t.isEmpty ? (pitch?.head ?? "") : card.t,
+                    subtitle: card.mt ?? "",
+                    description: desc,
+                    issueBlurbPath: pitch?.path ?? card.path ?? card.series.flatMap { store.byDir[$0]?.f })
+            }
+            .buttonStyle(.plain)
+        } else if let pid = card.pid, let pitch = edition.pitches[pid] {
             Button(action: open) {
                 HStack(alignment: .top, spacing: 10) {
                     KHRemoteImage(urlString: khEditionAbsURL(card.img))
@@ -2521,3 +2708,55 @@ struct EditionCardView: View {
         }
     }
 }
+
+private struct KHNewSeriesCardContent: View {
+    let imageURL: String?
+    let title: String
+    let subtitle: String
+    let description: String
+    let issueBlurbPath: String?
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    private var text: String {
+        if !description.isEmpty { return description }
+        guard let path = issueBlurbPath else { return "" }
+        let rel = path.hasPrefix(khComicsRoot) ? String(path.dropFirst(khComicsRoot.count)) : path
+        return ((store.iss ?? [:])[rel] ?? (store.iss ?? [:])[path])?.blurb?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            KHRemoteImage(urlString: imageURL)
+                .frame(width: 92, height: 138)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(2)
+                        .padding(.top, 2)
+                }
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(4)
+                        .padding(.top, 5)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 158, alignment: .topLeading)
+        .background(Color(red: 28/255, green: 28/255, blue: 30/255),
+                    in: RoundedRectangle(cornerRadius: 14))
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+

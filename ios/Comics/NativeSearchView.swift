@@ -232,14 +232,26 @@ struct KHRemoteImage: View {
     /// scales inside its box — .fill let a wide logo's
     /// aspect width run past the hero card and clip.
     var contentMode: ContentMode = .fill
+    /// Showcase artwork: cover every point of the container.
+    var fillsContainer: Bool = false
     @State private var image: UIImage? = nil
 
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
+                if fillsContainer && contentMode == .fill {
+                    Color.clear
+                        .overlay {
+                            Image(uiImage: image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        }
+                        .clipped()
+                } else {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                }
             } else {
                 Rectangle().fill(Color.secondary.opacity(0.15))
             }

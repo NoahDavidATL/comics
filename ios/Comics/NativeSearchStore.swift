@@ -302,6 +302,35 @@ final class NativeSearchStore: ObservableObject {
         return idx
     }
 
+    private var heroCreatorPagesCache: [String: String]? = nil
+    private var heroCreatorPagesGen = -1
+    private var heroCreatorSelection: [String: [String]] = [:]
+
+    /// Hero links use the same library credits as the native
+    /// creator page, plus the existing curated creator directory.
+    func heroCreatorPageNames(for cr: String) -> [String] {
+        guard !cr.isEmpty else { return [] }
+        if heroCreatorPagesCache == nil || heroCreatorPagesGen != generation {
+            var pages = khHeroCreatorPageIndex(iss: iss ?? [:], validDirs: Set(byDir.keys))
+            func add(_ name: String) {
+                let key = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                if key.count >= 4 && pages[key] == nil { pages[key] = name }
+            }
+            for c in kdCreators { add(c.name) }
+            for n in variantArtists.keys { add(n) }
+            for n in variantArtistData.keys { add(n) }
+            for n in notesCr.keys { add(n) }
+            heroCreatorPagesCache = pages
+            heroCreatorPagesGen = generation
+            heroCreatorSelection = [:]
+        }
+        if let cached = heroCreatorSelection[cr] { return cached }
+        let selected = khHeroLinkedCreatorNames(cr: cr, pages: heroCreatorPagesCache ?? [:])
+        if heroCreatorSelection.count >= 20 { heroCreatorSelection = [:] }
+        heroCreatorSelection[cr] = selected
+        return selected
+    }
+
     private func loadRecentsFromDefaults() {
         recents = UserDefaults.standard.stringArray(forKey: "kh.nativeSearchRecents") ?? []
     }
@@ -585,6 +614,48 @@ final class NativeSearchStore: ObservableObject {
                                 b: khJStr(g["b"]))
         }
         bump()
+    }
+
+    private var heroCreditDataTask: Task<Void, Never>? = nil
+
+    /// The edition showcase appears before the secondary datasets.
+    /// Start loading its real writer/artist and release data right
+    /// away rather than waiting behind discover and the other feeds.
+    @MainActor
+    func ensureHeroCreditData(needsEvents: Bool) async {
+        if let running = heroCreditDataTask {
+            await running.value
+            if iss != nil && (!needsEvents || !events.isEmpty) { return }
+        }
+        if iss != nil && (!needsEvents || !events.isEmpty) { return }
+        let task = Task { @MainActor in
+            for delay in [0.0, 4.0, 12.0] {
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                if self.assetVersion == nil {
+                    await self.resolveAssetVersion()
+                }
+                async let eventsLoad: Void = self.loadHeroEventsIfNeeded(needsEvents)
+                if self.iss == nil && !self.servingCache {
+                    await self.loadIssuesJSON()
+                }
+                await eventsLoad
+                if self.iss != nil && (!needsEvents || !self.events.isEmpty) {
+                    return
+                }
+            }
+        }
+        heroCreditDataTask = task
+        await task.value
+        heroCreditDataTask = nil
+    }
+
+    @MainActor
+    private func loadHeroEventsIfNeeded(_ needed: Bool) async {
+        if needed && events.isEmpty && !servingCache {
+            await loadEvents()
+        }
     }
 
     private func loadIssuesJSON() async {
