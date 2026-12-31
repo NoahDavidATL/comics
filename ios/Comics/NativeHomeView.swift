@@ -695,46 +695,18 @@ struct NativeHomeView: View {
     /// rotating row generators.
     private func buildPersonalSnapshot() -> KHHomeSnapshot {
         let edition = khEdition(at: Date())
-        let liteSeries = store.series.map { lite($0) }
-        var byDir: [String: KHSeriesLite] = [:]
-        byDir.reserveCapacity(store.byDir.count)
-        for row in store.byDir.values { byDir[row.d] = lite(row) }
         let downloads = OfflineComicStore.shared.entries().sorted { $0.savedAt > $1.savedAt }
 
-        var followedRow: KHHomeRow? = nil
-        if !store.follows.isEmpty {
-            let cards = store.follows.map { f -> KHHomeCard in
-                let ownedF = liteSeries.contains { s in
-                    var name = s.n.lowercased()
-                    var year = ""
-                    if let range = name.range(of: #"\(\d{4}[^)]*\)\s*$"#, options: .regularExpression) {
-                        year = String(name[range.lowerBound...].dropFirst().prefix(4))
-                        name = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-                    }
-                    return name == f.t.lowercased() && (f.y.isEmpty || year == f.y)
-                }
-                return KHHomeCard(
-                    seriesDir: "", title: f.t + (f.y.isEmpty ? "" : " (\(f.y))") + (f.no.isEmpty ? "" : " " + f.no),
-                    subtitle: khFollowStatus(owned: ownedF, fri: f.fri, today: Date()),
-                    badge: khInDays(fri: f.fri), coverKey: "", coverVersion: nil,
-                    hasLargeCover: false, done: false,
-                    imageURL: f.img.isEmpty ? nil : f.img,
-                    dropId: Int(f.id), follow: f)
-            }
-            followedRow = KHHomeRow(title: "Followed Issues",
-                                    subtitle: "\(store.follows.count) followed", cards: cards)
-        }
+        // CB-169: personal rows start from the reader's own
+        // lists (follows, My List, recents) and look up only
+        // the series those lists name. No copy of the whole
+        // series list or by-dir map is made here.
+        let followedRow = khPersonalFollowedRow(
+            follows: store.follows,
+            ownedIndex: store.follows.isEmpty ? [:] : store.followOwnedIndex())
 
         var savedRow: KHHomeRow? = nil
         if !store.savedList.isEmpty {
-            let emptyEngine = KHRatingsEngine(ratings: [:], series: [], chars: [], events: [], issues: [:])
-            let minimalComposer = KHHomeComposer(
-                series: liteSeries, byDir: byDir, reads: store.readsBooks, pitches: [],
-                chars: [], creators: [], eventsNamed: [],
-                ratings: emptyEngine, edition: edition, heroDir: nil, nameByRegex: [:],
-                iss: [:], eisner: [], r9CharNames: [], charIntros: [:],
-                creatorIndex: [:], issuePaths: [], coverPaths: [],
-                yrs: [:], events: [], eventOwned: [:], locations: [])
             var upsMap = Dictionary(uniqueKeysWithValues:
                 (store.dropsLatest + store.dropsSoon).flatMap { w in
                     w.issues.map { (id: $0.id, hit: (issue: $0, fri: w.fri)) }
@@ -751,13 +723,17 @@ struct NativeHomeView: View {
                                  fri: m.fri)
                 }
             }
-            savedRow = minimalComposer.savedRow(savedList: store.savedList, ups: upsMap)
+            savedRow = khPersonalSavedRow(
+                savedList: store.savedList,
+                seriesForDir: { [self] dir in store.byDir[dir].map { lite($0) } },
+                reads: store.readsBooks,
+                ups: upsMap)
         }
 
         return KHHomeSnapshot(
             edition: edition, hero: nil, hero2: nil, three: [], threeN: 0,
             continueItems: KHContinue.items(recent: store.lastItems, last: store.lastSingle),
-            rows: [], newSeries: [], downloads: downloads, byDir: byDir,
+            rows: [], newSeries: [], downloads: downloads, byDir: [:],
             eventNames: [],
             savedRow: savedRow,
             newSeriesRow: nil, millerRow: nil, milestonesRow: nil,

@@ -110,7 +110,10 @@ final class NativeSearchStore: ObservableObject {
     private var didServeCache = false
     @Published private(set) var recents: [String] = []
 
-    private(set) var series: [KHSeriesRow] = []
+    private(set) var series: [KHSeriesRow] = [] {
+        didSet { seriesRev += 1 }
+    }
+    private var seriesRev = 0
     private(set) var byDir: [String: KHSeriesRow] = [:]
     private(set) var covers: [String: String] = [:]
     private(set) var large: [String: String] = [:]
@@ -318,6 +321,22 @@ final class NativeSearchStore: ObservableObject {
     private var heroCreatorPagesCache: [String: String] = [:]
     private var heroCreatorSelection: [String: [String]] = [:]
     private var heroCreatorIndexTask: Task<Void, Never>? = nil
+
+    /// CB-169: follow name -> years of library series with that
+    /// name, for the Followed Issues "owned" subtitle. Built once
+    /// per series list (lazily, the first time Followed Issues
+    /// needs it) instead of scanning every series per follow on
+    /// every Home rebuild.
+    private var followOwnedCache: [String: Set<String>]? = nil
+    private var followOwnedCacheRev = -1
+
+    func followOwnedIndex() -> [String: Set<String>] {
+        if let c = followOwnedCache, followOwnedCacheRev == seriesRev { return c }
+        let idx = khFollowOwnedIndex(seriesNames: series.map { $0.n })
+        followOwnedCache = idx
+        followOwnedCacheRev = seriesRev
+        return idx
+    }
 
     /// O(1) lookup for a series directory's issue paths from issues.json
     /// (pre-grouped off the main thread when issues.json loads).

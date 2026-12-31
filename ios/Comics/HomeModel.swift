@@ -2415,6 +2415,88 @@ extension KHHomeComposer {
                          subtitle: "Landmark Issues · #100 to #1000", cards: cards)
     }
 
+// MARK: - Personal rows from the reader's history (CB-169)
+//
+// With a Home Edition on screen, Home only needs the personal
+// rows (Continue Reading, My List, Followed Issues). Those start
+// from the reader's own lists — a few hundred entries at most —
+// and look up only the series those lists name, through the
+// by-dir index and a lazily built follow-name index. Nothing
+// here walks the whole series list or the ~20k issue list.
+
+/// The (name, year) a series display name splits into for the
+/// Followed Issues "owned" check: a trailing "(YYYY…)" is the
+/// year, compared case-insensitively on the lowercased name.
+func khFollowNameYear(_ seriesName: String) -> (name: String, year: String) {
+    var name = seriesName.lowercased()
+    var year = ""
+    if let range = name.range(of: #"\(\d{4}[^)]*\)\s*$"#, options: .regularExpression) {
+        year = String(name[range.lowerBound...].dropFirst().prefix(4))
+        name = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+    }
+    return (name, year)
+}
+
+/// Follow name -> the years of library series with that name
+/// ("" for a series without a trailing year). Built once per
+/// series list, off the Home rebuild path.
+func khFollowOwnedIndex(seriesNames: [String]) -> [String: Set<String>] {
+    var idx: [String: Set<String>] = [:]
+    for n in seriesNames {
+        let k = khFollowNameYear(n)
+        idx[k.name, default: []].insert(k.year)
+    }
+    return idx
+}
+
+/// Same answer as scanning every series for
+/// name == follow title && (follow year empty || year matches).
+func khFollowOwned(_ f: KHPrefFollow, index: [String: Set<String>]) -> Bool {
+    guard let years = index[f.t.lowercased()] else { return false }
+    return f.y.isEmpty || years.contains(f.y)
+}
+
+/// My List, built from the saved list alone. `seriesForDir`
+/// is the by-dir index lookup (converted to the lite row).
+func khPersonalSavedRow(savedList: [String],
+                        seriesForDir: (String) -> KHSeriesLite?,
+                        reads: [String: KHReadState],
+                        ups: [Int: (issue: KHDropIssue, fri: String)]) -> KHHomeRow? {
+    guard !savedList.isEmpty else { return nil }
+    var byDir: [String: KHSeriesLite] = [:]
+    for entry in savedList where !entry.hasPrefix("bk:") && !entry.hasPrefix("up:") {
+        if byDir[entry] == nil, let s = seriesForDir(entry) { byDir[entry] = s }
+    }
+    let composer = KHHomeComposer(
+        series: [], byDir: byDir, reads: reads, pitches: [],
+        chars: [], creators: [], eventsNamed: [],
+        ratings: KHRatingsEngine(ratings: [:], series: [], chars: [], events: [], issues: [:]),
+        edition: khEdition(at: Date()), heroDir: nil, nameByRegex: [:],
+        iss: [:], eisner: [], r9CharNames: [], charIntros: [:],
+        creatorIndex: [:], issuePaths: [], coverPaths: [],
+        yrs: [:], events: [], eventOwned: [:], locations: [])
+    return composer.savedRow(savedList: savedList, ups: ups)
+}
+
+/// Followed Issues, built from the follows list alone.
+func khPersonalFollowedRow(follows: [KHPrefFollow],
+                          ownedIndex: [String: Set<String>],
+                          today: Date = Date()) -> KHHomeRow? {
+    guard !follows.isEmpty else { return nil }
+    let cards = follows.map { f -> KHHomeCard in
+        let ownedF = khFollowOwned(f, index: ownedIndex)
+        return KHHomeCard(
+            seriesDir: "", title: f.t + (f.y.isEmpty ? "" : " (" + f.y + ")") + (f.no.isEmpty ? "" : " " + f.no),
+            subtitle: khFollowStatus(owned: ownedF, fri: f.fri, today: today),
+            badge: khInDays(fri: f.fri), coverKey: "", coverVersion: nil,
+            hasLargeCover: false, done: false,
+            imageURL: f.img.isEmpty ? nil : f.img,
+            dropId: Int(f.id), follow: f)
+    }
+    return KHHomeRow(title: "Followed Issues",
+                     subtitle: "\(follows.count) followed", cards: cards)
+}
+
     /// My List (savedRow): the saved series, in saved order.
     /// The web row also leads with individually saved BOOKS
     /// and appends saved upcoming releases — neither exists

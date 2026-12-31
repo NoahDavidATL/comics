@@ -7,7 +7,7 @@ name: iOS Screenshots
 
 on:
   push:
-    branches: ['cb/home-new-series-row', 'cb/parity-step2', 'cb/character-page', 'cb/ios-screenshots', 'cb/library-header', 'cb/home-hero-credits', 'cb/explore-polish', 'cb/gold-progress', 'cb/fix-launch-freeze']
+    branches: ['cb/home-new-series-row', 'cb/parity-step2', 'cb/character-page', 'cb/ios-screenshots', 'cb/library-header', 'cb/home-hero-credits', 'cb/explore-polish', 'cb/gold-progress', 'cb/fix-launch-freeze', 'cb/home-personal-from-history']
   workflow_dispatch:
     inputs:
       suite:
@@ -117,6 +117,23 @@ jobs:
           done
           xcrun simctl terminate "$UDID" "$COMICS_BUNDLE_ID" 2>/dev/null || true
 
+      - name: Run unit tests (ComicsTests)
+        working-directory: ios
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild test             -project Comics.xcodeproj             -scheme Comics             -destination "platform=iOS Simulator,id=$UDID"             -derivedDataPath "$RUNNER_TEMP/comics-derived-unit"             -only-testing:ComicsTests             CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../unit-tests.log
+          grep -E "CB169|Executed" ../unit-tests.log || true
+
+      - name: Upload unit test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unit-tests
+          path: unit-tests.log
+          if-no-files-found: warn
+
       - name: Run UI screenshot tests (ComicsUITests)
         working-directory: ios
         env:
@@ -152,6 +169,9 @@ jobs:
           fi
           if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/home-new-series-row" ]; then
             REQUESTED="home-new-series-row"
+          fi
+          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/home-personal-from-history" ]; then
+            REQUESTED="home-hero-credits"
           fi
           if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/fix-launch-freeze" ]; then
             REQUESTED="home-hero-credits"
