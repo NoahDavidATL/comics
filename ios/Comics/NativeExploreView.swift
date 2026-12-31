@@ -1833,16 +1833,12 @@ struct NativeCharView: View {
                 HStack(alignment: .center, spacing: 8) {
                     Text(name).font(.title2.bold()).foregroundStyle(.white)
                     if let pw = fact?.pw, !pw.isEmpty {
-                        // Item 15 (owner-directed, supersedes
-                        // items 27/28's web-parity fa-info):
-                        // Noah picked the white FA6 solid
-                        // BOLT for this button — "I like a
-                        // white lightning bolt instead of the
-                        // i" — and then, "No circle. Just
-                        // the bolt": the glyph is BARE, no
-                        // border, no background, with an
-                        // invisible 44pt tap area. It still
-                        // toggles the Powers & Abilities box.
+                        // Item 15 (owner-directed): the bare white
+                        // FA6 bolt toggles Powers & Abilities. It
+                        // sits a small gap after the name. The 44pt
+                        // tap area stays, but negative padding keeps
+                        // that invisible area from pushing the glyph
+                        // away from the end of the text.
                         Button {
                             withAnimation { showPowers.toggle() }
                         } label: {
@@ -1852,6 +1848,7 @@ struct NativeCharView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .padding(.horizontal, -13)
                         .accessibilityLabel("Powers and Abilities")
                     }
                     Spacer()
@@ -1971,10 +1968,17 @@ struct NativeCharView: View {
             }
             if let f, !f.cr.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Created By").font(.caption.bold())
+                    Text("Created By")
+                        .font(.caption.bold().smallCaps())
                         .foregroundStyle(.white.opacity(0.55))
+                        .accessibilityLabel("Created By")
                     KHCredText(text: f.cr, names: khCreatedByNames(f.cr))
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(white: 0.16),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
     }
@@ -1986,130 +1990,118 @@ struct NativeCharView: View {
         }
     }
 
-    /// The appearances row — the web's .apps.cf-apps layout
-    /// exactly (items 24 + 29): First Appearance tile on the
-    /// left, the events COVER FLOW in the middle (flex), the
-    /// Latest Appearance tile on the right. Tiles are the
-    /// web's 72×108. (The old middle element was a single
-    /// static cover labeled "Events" — not the web's flow,
-    /// and it rendered as an empty dark box whenever the
-    /// first event had no lead cover.)
+    /// The appearances row — the web's .apps.cf-apps layout:
+    /// First Appearance tile on the left, the compact events
+    /// Cover Flow in the middle, Latest Appearance tile on the
+    /// right. Cover width is the web's compact measure, shared
+    /// by the side tiles and the center cover.
     @ViewBuilder private var appearances: some View {
         let tl = charTlData
         if !tl.isEmpty || debut != nil || latest != nil {
-            // Item F layout (Noah's spec): First Appearance
-            // flush LEFT (label and comic name left-aligned),
-            // Latest Appearance flush RIGHT (right-aligned),
-            // the Cover Flow in the middle.
-            HStack(alignment: .top, spacing: 6) {
-                faTile
-                if !tl.isEmpty {
+            KHCharAppearancesRow(
+                hasLeft: debut != nil,
+                hasRight: latest != nil,
+                fa: { cw in faTile(width: cw) },
+                latest: { cw in latestTile(width: cw) },
+                flow: { geom in
                     let apps = khCfEventsForApps(tl, debut: debut,
                                                  debutResolved: debutResolved,
                                                  latest: latest)
                     if !apps.isEmpty {
-                        charCfStrip(apps: apps)
-                            .frame(maxWidth: .infinity)
+                        KHCharCompactCoverFlow(
+                            items: apps.map { a in
+                                KHCharCoverFlowItem(
+                                    id: a.id,
+                                    title: a.title,
+                                    years: a.years,
+                                    total: a.total,
+                                    coverURL: a.cover.flatMap {
+                                        store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                                    })
+                            },
+                            geom: geom
+                        ) { item in
+                            mode = "events"
+                            scrollTarget = item.id
+                        }
+                        // The web lines the center cover up with
+                        // the side covers, which sit under a
+                        // two-line label (14pt line + 6pt gap).
+                        .padding(.top, 34 - 6)
                     }
                 }
-                latestTile
-            }
+            )
         }
     }
 
-    /// The middle of the appearances row. Build 99, Item
-    /// 10 (Noah, with the web page as the spec): the web's
-    /// cf-mid is a horizontally scrollable strip of
-    /// FULL-SIZE covers — the character's event covers in
-    /// timeline order, between the First and Latest tiles.
-    /// The build-98 miniature angled fan is replaced by
-    /// that strip: covers at the same 72x108 as the
-    /// flanking tiles, in khCfEventsForApps order (already
-    /// the web's filter: timeline events, deduplicated
-    /// against First/Latest), starting at the first cover.
-    /// Tapping a cover keeps the web's behavior — switch
-    /// to Events mode scrolled to that event.
-    private func charCfStrip(apps: [KHCharTlItem]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 8) {
-                ForEach(apps, id: \.id) { a in
-                    Button {
-                        mode = "events"
-                        scrollTarget = a.id
-                    } label: {
-                        KHRemoteImage(urlString: a.cover.flatMap {
-                            store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
-                        })
-                        .frame(width: 72, height: 108)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(a.title)
-                }
-            }
-        }
+    private func appearanceLabel(_ text: String, width: CGFloat) -> some View {
+        Text(text.uppercased())
+            .font(.system(size: 11, weight: .semibold))
+            .tracking(0.22)
+            .foregroundStyle(.white.opacity(0.55))
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .frame(width: width, alignment: .center)
     }
 
-    @ViewBuilder private var faTile: some View {
+    @ViewBuilder private func faTile(width: CGFloat) -> some View {
         if let d = debut {
-            // Flush LEFT against the left rail (Item F):
-            // label and comic name both left-aligned.
-            VStack(alignment: .leading, spacing: 4) {
-                Text("First Appearance").font(.caption2.bold())
-                    .foregroundStyle(.white.opacity(0.55))
-                    .multilineTextAlignment(.leading)
-                    .frame(width: 76, alignment: .leading)
+            VStack(alignment: .center, spacing: 6) {
+                appearanceLabel("First Appearance", width: width)
                 if let p = debutResolved {
                     Button { openBook(p) } label: {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .center, spacing: 6) {
                             KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
-                                .frame(width: 72, height: 108)
+                                .frame(width: width, height: (width * 1.5).rounded())
+                                .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .shadow(color: .black.opacity(0.6), radius: 9, y: 6)
                             Text(khDebutLabel(title: d.title, year: d.year))
-                                .font(.caption2).foregroundStyle(.white.opacity(0.6))
-                                .multilineTextAlignment(.leading)
-                                .frame(width: 72, alignment: .leading).lineLimit(2)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color(red: 161/255, green: 161/255, blue: 166/255))
+                                .multilineTextAlignment(.center)
+                                .frame(width: width, alignment: .center).lineLimit(2)
                         }
                     }
                     .buttonStyle(.plain)
                 } else if let art = store.debutArtURL(name: name) {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .center, spacing: 6) {
                         KHRemoteImage(urlString: art)
-                            .frame(width: 72, height: 108)
+                            .frame(width: width, height: (width * 1.5).rounded())
+                            .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .shadow(color: .black.opacity(0.6), radius: 9, y: 6)
                         Text(khDebutLabel(title: d.title, year: d.year))
-                            .font(.caption2).foregroundStyle(.white.opacity(0.6))
-                            .multilineTextAlignment(.leading)
-                            .frame(width: 72, alignment: .leading).lineLimit(2)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(red: 161/255, green: 161/255, blue: 166/255))
+                            .multilineTextAlignment(.center)
+                            .frame(width: width, alignment: .center).lineLimit(2)
                     }
                 } else {
                     Text(khDebutLabel(title: d.title, year: d.year))
                         .font(.caption).foregroundStyle(.white)
-                        .frame(width: 72, alignment: .leading)
+                        .frame(width: width, alignment: .center)
                 }
             }
         }
     }
 
-    @ViewBuilder private var latestTile: some View {
+    @ViewBuilder private func latestTile(width: CGFloat) -> some View {
         if let p = latest {
-            // Flush RIGHT against the right rail (Item F):
-            // label and comic name both right-aligned.
-            VStack(alignment: .trailing, spacing: 4) {
-                Text("Latest Appearance").font(.caption2.bold())
-                    .foregroundStyle(.white.opacity(0.55))
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 76, alignment: .trailing)
+            VStack(alignment: .center, spacing: 6) {
+                appearanceLabel("Latest Appearance", width: width)
                 Button { openBook(p) } label: {
-                    VStack(alignment: .trailing, spacing: 4) {
+                    VStack(alignment: .center, spacing: 6) {
                         KHRemoteImage(urlString: store.coverCardURL(path: p) ?? store.coverURL(path: p))
-                            .frame(width: 72, height: 108)
+                            .frame(width: width, height: (width * 1.5).rounded())
+                            .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .shadow(color: .black.opacity(0.6), radius: 9, y: 6)
                         Text(khBookName(p))
-                            .font(.caption2).foregroundStyle(.white.opacity(0.6))
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 72, alignment: .trailing).lineLimit(2)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(red: 161/255, green: 161/255, blue: 166/255))
+                            .multilineTextAlignment(.center)
+                            .frame(width: width, alignment: .center).lineLimit(2)
                     }
                 }
                 .buttonStyle(.plain)
@@ -2127,6 +2119,8 @@ struct NativeCharView: View {
                 if hasEv { Text("Events").tag("events") }
             }
             .pickerStyle(.segmented)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
