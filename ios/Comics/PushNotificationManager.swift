@@ -112,6 +112,7 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
         let waiters = tokenWaiters
         tokenWaiters.removeAll()
         waiters.forEach { $0(hex) }
+        KHFollowPush.tokenArrived(hex)
         onEvent?(["type": "push", "status": "granted", "token": hex])
     }
 

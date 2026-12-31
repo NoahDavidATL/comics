@@ -2207,6 +2207,8 @@ struct WidePitchCardView: View {
                         in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
+        // Pitch cards are the web's .card[data-series] (pitchCard).
+        .khSeriesCardMenu(dir: series.d, openFrom: "home")
     }
 }
 
@@ -2642,7 +2644,17 @@ struct EditionCardView: View {
         }
     }
 
+    /// The series or book this edition card stands for, if any
+    /// (event, character, creator and place cards have no card menu).
+    private var menuSeriesDir: String? {
+        if let dir = card.series ?? (card.pid != nil ? edition.pitches[card.pid ?? ""]?.dir : nil) {
+            return dir
+        }
+        return nil
+    }
+
     var body: some View {
+        Group {
         if newSeriesRow {
             let pitch = newSeriesPitch
             let desc = pitch?.hook.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -2706,6 +2718,25 @@ struct EditionCardView: View {
             }
             .buttonStyle(.plain)
         }
+        }
+        .modifier(KHEditionCardMenu(seriesDir: menuSeriesDir,
+                                    path: menuSeriesDir == nil && card.evid == nil && card.charName == nil
+                                        && card.creator == nil && card.loc == nil ? card.path : nil))
+    }
+}
+
+private struct KHEditionCardMenu: ViewModifier {
+    let seriesDir: String?
+    let path: String?
+
+    func body(content: Content) -> some View {
+        if let dir = seriesDir {
+            content.khSeriesCardMenu(dir: dir, openFrom: "home")
+        } else if let path {
+            content.khBookCardMenu(path: path, openFrom: "home")
+        } else {
+            content
+        }
     }
 }
 
@@ -2760,3 +2791,119 @@ private struct KHNewSeriesCardContent: View {
     }
 }
 
+
+// MARK: - Shared card long-press menus
+
+/// The web's series card menu (openCardMenu's data-series
+/// branch) for series cards outside Home: Open, Mark All as
+/// Read / Mark as Read, Mark All as Unread / Mark as Unread
+/// (confirmed when the series has more than one book), Rate.
+struct KHSeriesMenuItems: View {
+    let dir: String
+    @Binding var confirmUnread: Bool
+    var openFrom: String = "library"
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
+
+    private var multiBook: Bool { (store.byDir[dir]?.c ?? 0) > 1 }
+
+    var body: some View {
+        Button {
+            if !router.presentNativeSeries(dir) {
+                let spec: [String: Any] = ["kind": "series", "dir": dir]
+                switch openFrom {
+                case "search": router.openFromNativeSearch(spec) { _ in }
+                case "explore": router.openFromNativeExplore(spec) { _ in }
+                case "home": router.openFromNativeHome(spec) { _ in }
+                default: router.openFromNativeLibrary(spec) { _ in }
+                }
+            }
+        } label: {
+            Label("Open", systemImage: "book")
+        }
+        Button {
+            markAll(read: true)
+        } label: {
+            Label(multiBook ? "Mark All as Read" : "Mark as Read",
+                  systemImage: "checkmark.circle")
+        }
+        Button {
+            if multiBook { confirmUnread = true } else { markAll(read: false) }
+        } label: {
+            Label(multiBook ? "Mark All as Unread" : "Mark as Unread",
+                  systemImage: "arrow.uturn.backward.circle")
+        }
+        KHRateMenuItems(ratingKey: khRkSeries(dir))
+    }
+
+    private func markAll(read: Bool) {
+        let dir = dir
+        Task {
+            if let books = await store.loadBooks(dir: dir) {
+                await store.setReads(paths: books.map { $0.path }, read: read)
+            }
+        }
+    }
+}
+
+private struct KHSeriesCardMenu: ViewModifier {
+    let dir: String
+    let openFrom: String
+    @State private var confirmUnread = false
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                KHSeriesMenuItems(dir: dir, confirmUnread: $confirmUnread, openFrom: openFrom)
+            }
+            .confirmationDialog(
+                store.byDir[dir].map { "Mark all \($0.c) books in \($0.n) as unread?" } ?? "",
+                isPresented: $confirmUnread, titleVisibility: .visible
+            ) {
+                Button("Mark All as Unread", role: .destructive) {
+                    let dir = dir
+                    Task {
+                        if let books = await store.loadBooks(dir: dir) {
+                            await store.setReads(paths: books.map { $0.path }, read: false)
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+    }
+}
+
+private struct KHBookCardMenu: ViewModifier {
+    let path: String
+    let openFrom: String
+    @ObservedObject private var router = AppRouter.shared
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            KHBookMenuItems(path: path) {
+                if !router.presentNativeIssue(path) {
+                    let spec: [String: Any] = ["kind": "issue", "path": path]
+                    switch openFrom {
+                    case "search": router.openFromNativeSearch(spec) { _ in }
+                    case "explore": router.openFromNativeExplore(spec) { _ in }
+                    case "home": router.openFromNativeHome(spec) { _ in }
+                    default: router.openFromNativeLibrary(spec) { _ in }
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// Long-press menu matching the web's series card menu.
+    func khSeriesCardMenu(dir: String, openFrom: String = "library") -> some View {
+        modifier(KHSeriesCardMenu(dir: dir, openFrom: openFrom))
+    }
+
+    /// Long-press menu matching the web's book card menu.
+    func khBookCardMenu(path: String, openFrom: String = "library") -> some View {
+        modifier(KHBookCardMenu(path: path, openFrom: openFrom))
+    }
+}

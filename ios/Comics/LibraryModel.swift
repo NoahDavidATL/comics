@@ -620,3 +620,26 @@ func khSearchRowIsRead(id: String, seriesDir: String?, issuePath: String?,
     }
     return false
 }
+
+// MARK: - Card long-press menu contents (home.js openCardMenu)
+
+func khSeriesCardMenuLabels(bookCount: Int) -> [String] {
+    ["Open", bookCount > 1 ? "Mark All as Read" : "Mark as Read",
+     bookCount > 1 ? "Mark All as Unread" : "Mark as Unread", "Rate"]
+}
+
+func khBookCardMenuLabels(inContinue: Bool) -> [String] {
+    ["Open", "Mark as Read", "Mark as Unread"] + (inContinue ? ["Remove"] : []) + ["Rate"]
+}
+
+func khSeriesMenuConfirmsUnread(bookCount: Int) -> Bool { bookCount > 1 }
+
+/// A follow asks for push alerts only when it turns on.
+func khFollowShouldAskPush(wasOn: Bool, isOn: Bool) -> Bool { !wasOn && isOn }
+
+/// The body the web's nativePushPost sends.
+func khPushSubBody(token: String, follows: [[String: Any]], creators: [String],
+                   chars: [String], locs: [String], series: [String]) -> [String: Any] {
+    ["apns": token, "follows": follows, "creators": creators,
+     "chars": chars, "locs": locs, "series": series]
+}

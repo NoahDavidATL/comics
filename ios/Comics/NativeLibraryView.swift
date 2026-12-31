@@ -541,6 +541,7 @@ struct KHLibraryCoverTile: View {
             }
         }
         .buttonStyle(.plain)
+        .khSeriesCardMenu(dir: lite.d, openFrom: "library")
     }
 }
 
@@ -1012,6 +1013,7 @@ private struct LibrarySeriesRowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .khSeriesCardMenu(dir: lite.d, openFrom: "library")
     }
 }
 
@@ -1352,13 +1354,9 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
                                     }
                                 }
                                 .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button(role: .destructive) {
-                                        store.toggleSavedBook(path: path)
-                                    } label: {
-                                        Label("Remove from My List", systemImage: "bookmark.slash")
-                                    }
-                                }
+                                // The web's My List books are a.card[data-path]:
+                                // the book card menu.
+                                .khBookCardMenu(path: path, openFrom: "library")
                             }
                         }
                         .padding(.horizontal, 16)

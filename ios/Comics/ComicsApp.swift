@@ -74,9 +74,22 @@ struct ComicsApp: App {
 private struct KHProgressScreenshotRoot: View {
     @State private var showProgress = false
     @State private var rx = ""
+    @State private var showCreator = false
 
     var body: some View {
         ComicsTabShell()
+        #if DEBUG
+            .fullScreenCover(isPresented: $showCreator) {
+                NavigationStack {
+                    NativeCreatorView(name: "Todd Nauck")
+                }
+            }
+            .task {
+                guard ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotCreator") else { return }
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                showCreator = true
+            }
+        #endif
         #if targetEnvironment(simulator) && DEBUG
             .fullScreenCover(isPresented: $showProgress) {
                 NavigationStack {
