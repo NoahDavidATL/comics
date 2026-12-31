@@ -49,9 +49,12 @@ private struct KHCompactHeaderProbe: UIViewControllerRepresentable {
 
 final class KHCompactHeaderController: UIViewController {
     /// Move the whole bar up into the empty band at the top of the closed Duo.
-    private static let lift: CGFloat = 22
+    private static let lift: CGFloat = 26
     /// Further amount cut from the space below the title.
-    private static let bottomTrim: CGFloat = 6
+    private static let bottomTrim: CGFloat = 12
+    /// Black space below the header band. With the pill rows' own
+    /// 3–4 pt inset, Library and Explore pills sit 11–12 pt below it.
+    private static let contentGap: CGFloat = 8
 
     private weak var observedBar: UINavigationBar?
     private var observation: NSKeyValueObservation?
@@ -146,7 +149,7 @@ final class KHCompactHeaderController: UIViewController {
         adjustedBar = bar
 
         // Hide the bottom strip of the bar's background so the dark band
-        // ends where the moved-up content begins.
+        // ends closer to the title, leaving a black gap above the content.
         let visibleBottom = bar.bounds.height - Self.bottomTrim
         let maskFrame = CGRect(x: -100, y: -200,
                                width: bar.bounds.width + 200,
@@ -167,7 +170,7 @@ final class KHCompactHeaderController: UIViewController {
                 adjustedHost = host
                 adjustedHostOriginalInset = host.additionalSafeAreaInsets.top
             }
-            let target = adjustedHostOriginalInset - (Self.lift + Self.bottomTrim)
+            let target = adjustedHostOriginalInset - (Self.lift + Self.bottomTrim) + Self.contentGap
             if abs(host.additionalSafeAreaInsets.top - target) > 0.5 {
                 host.additionalSafeAreaInsets.top = target
             }
