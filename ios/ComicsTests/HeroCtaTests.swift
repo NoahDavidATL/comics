@@ -215,6 +215,32 @@ final class HeroCtaTests: XCTestCase {
                        "One-Shot")
     }
 
+    func testHeroMetaDropsRedundantOneShotCounts() {
+        let series = KHSeriesLite(d: "/x/S", n: "S", p: "Marvel", c: 1, k: "k",
+                                  v: nil, lg: false, f: "/x/S #1.pdf", m: false, one: true,
+                                  ni: 1, nb: 0, dup: false, deep: false, hasCover: true)
+        func pitch(_ kicker: String, oneShot: Bool, ev: Bool = false) -> KHPitch {
+            KHPitch(id: "x", pub: "Marvel", ev: ev, name: "X",
+                    kicker: kicker, head: "", hook: "", cr: "",
+                    cta: "", path: "", dir: "/x/S", n: 1, years: "",
+                    k: "", tag: nil, evid: nil, evparts: [],
+                    oneShot: oneShot, sheetOnly: false, new: nil)
+        }
+        let one = pitch("Marvel · One-Shot · New Series", oneShot: true)
+        XCTAssertEqual(khHeroMeta(one, series: series), "One-Shot")
+        XCTAssertEqual(khHeroMetaText(one, series: series), "One-Shot")
+        XCTAssertEqual(khHeroMetaText(pitch("Marvel · 1 Issue", oneShot: true), series: series), "One-Shot")
+        XCTAssertEqual(khHeroMeta(pitch("Marvel · One-Shot · 1 Book", oneShot: true), series: nil), "One-Shot")
+        XCTAssertEqual(khHeroMeta(pitch("", oneShot: true), series: series), "")
+        XCTAssertEqual(khHeroMetaText(pitch("", oneShot: true), series: series), "One-Shot")
+        XCTAssertEqual(khHeroMetaText(pitch("Marvel · Halloween Special", oneShot: true), series: series),
+                       "One-Shot · Halloween Special")
+        XCTAssertEqual(khHeroMeta(pitch("Marvel · 12 Issues", oneShot: false), series: series), "1 Issue")
+        XCTAssertEqual(khHeroMeta(pitch("Marvel · New Series", oneShot: false), series: series), "1 Issue")
+        XCTAssertEqual(khHeroMeta(pitch("Marvel · Event · 19 Parts", oneShot: false, ev: true), series: series),
+                       "Event · 19 Parts")
+    }
+
     // MARK: sortSeriesBooks / quickBooks
 
     func testIssueNumOf() {

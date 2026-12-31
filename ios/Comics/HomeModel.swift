@@ -3326,16 +3326,27 @@ func khHeroMeta(_ p: KHPitch, series: KHSeriesLite?) -> String {
     if let r = meta.range(of: "·") {
         meta = String(meta[r.upperBound...]).trimmingCharacters(in: .whitespaces)
     }
-    // Item N (owner-directed divergence from web): the
-    // hero tag line never carries the "New Series"
-    // marker — Noah: "I don't think I need to say new
-    // series if it's a Marvel one-shot." Web still shows
-    // it in the kicker-derived meta; native strips the
-    // segment here so both hero paths lose it.
+    // Item N: the native hero tag line never carries the
+    // "New Series" marker — Noah: "I don't think I need
+    // to say new series if it's a Marvel one-shot." The
+    // web hero also omits it for one-shots.
     meta = meta.split(separator: "\u{00B7}")
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { $0.caseInsensitiveCompare("New Series") != .orderedSame }
         .joined(separator: " \u{00B7} ")
+    if p.oneShot {
+        // The One-Shot label already identifies the format; omit redundant
+        // counts, including a bare fallback count when there is no kicker.
+        if p.kicker.isEmpty { return "" }
+        return meta.split(separator: "\u{00B7}")
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter {
+                !$0.isEmpty &&
+                $0.range(of: #"^\d[\d,]*\s+(?:books?|issues?|omnibus(?:es)?)$"#,
+                         options: [.regularExpression, .caseInsensitive]) == nil
+            }
+            .joined(separator: " \u{00B7} ")
+    }
     if !p.ev, let s = series {
         let cnt = khHeroCounts(s)
         if !cnt.isEmpty {
