@@ -47,7 +47,15 @@ final class ScreenshotTests: XCTestCase {
         let prev = app.buttons["cf-prev"].firstMatch
         XCTAssertTrue(next.waitForExistence(timeout: 15), "Cover Flow next button missing")
 
-        // Start is pinned to the first event.
+        // Walk back to the first event so this shot is the
+        // First Appearance end even if the start was not pinned.
+        var back = 0
+        while prev.exists && prev.isEnabled && back < 80 {
+            prev.tap()
+            settle(0.3)
+            back += 1
+        }
+        settle(1)
         capture("09-coverflow-first")
 
         if next.exists && next.isEnabled {
@@ -89,7 +97,7 @@ final class ScreenshotTests: XCTestCase {
 
         let flow = app.otherElements["Events Cover Flow"].firstMatch
         if flow.waitForExistence(timeout: 8) {
-            flow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+            flow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
         } else {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.48)).tap()
         }

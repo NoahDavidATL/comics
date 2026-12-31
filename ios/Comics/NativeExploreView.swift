@@ -1436,6 +1436,7 @@ struct NativeCharView: View {
     @State private var tlOpen: Set<String> = []
     @State private var tlAll: Set<String> = []
     @State private var scrollTarget: String? = nil
+    @State private var scrollAnchor: String? = nil
     @State private var orderPush: Int? = nil
     /// Item M: the derived page model (nil while computing).
     @State private var model: KHCharModel? = nil
@@ -1738,7 +1739,9 @@ struct NativeCharView: View {
                     placesChips
                 }
                 .padding(16)
+                .scrollTargetLayout()
             }
+            .scrollPosition(id: $scrollAnchor, anchor: .top)
             .onChange(of: scrollTarget) { _, t in
                 scrollToTarget(proxy, t)
             }
@@ -1803,10 +1806,11 @@ struct NativeCharView: View {
     /// before that row exists; retries cover that gap.
     private func scrollToTarget(_ proxy: ScrollViewProxy, _ t: String?) {
         guard let t else { return }
-        for delay in [0.0, 0.15, 0.4, 0.8] {
+        for delay in [0.05, 0.25, 0.55, 0.95] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 withAnimation(.easeInOut(duration: 0.45)) {
                     proxy.scrollTo(t, anchor: .top)
+                    scrollAnchor = t
                 }
             }
         }
@@ -2066,7 +2070,9 @@ struct NativeCharView: View {
             .foregroundStyle(.white.opacity(0.55))
             .multilineTextAlignment(.center)
             .lineLimit(2)
-            .frame(width: width, alignment: .center)
+            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: max(width, 92), alignment: .center)
     }
 
     @ViewBuilder private func faTile(width: CGFloat) -> some View {
