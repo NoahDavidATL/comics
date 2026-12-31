@@ -56,7 +56,6 @@ struct NativeLibraryView: View {
     /// permutation), and the info sheet.
     @State private var userTouchedTab = false
     @State private var dragOrder: [KHLibraryTab]? = nil
-    @State private var showInfo = false
 
     /// The server section key for each tab (prefs.libOrder).
     static func key(of tab: KHLibraryTab) -> String {
@@ -128,7 +127,6 @@ struct NativeLibraryView: View {
                 selection: $tab,
                 canReorder: canReorder,
                 onPick: { userTouchedTab = true },
-                onGuestHold: { showInfo = true },
                 onReorder: { newTabs in
                     dragOrder = newTabs
                 },
@@ -176,6 +174,7 @@ struct NativeLibraryView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
 
             // The web Library's version footer (the audit
             // flagged it missing): native shows its own
@@ -185,7 +184,10 @@ struct NativeLibraryView: View {
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.4))
                 .frame(maxWidth: .infinity)
+                .padding(.top, 12)
                 .padding(.bottom, 10)
+                .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+                .zIndex(1)
         }
         .onChange(of: store.savedList) { _, next in
             if next.isEmpty && tab == .myList { tab = .az }
@@ -224,9 +226,6 @@ struct NativeLibraryView: View {
                 }
             }
             .khHideToolbarGlass()
-        }
-        .sheet(isPresented: $showInfo) {
-            KHLibraryInfoView(signedIn: store.signedIn)
         }
         // The Home Screen Downloads Quick Action lands here.
         .onChange(of: router.downloadsShortcutToken) { _, _ in
@@ -285,7 +284,6 @@ struct KHLibraryPillRow: View {
     @Binding var selection: KHLibraryTab
     let canReorder: Bool
     let onPick: () -> Void
-    let onGuestHold: () -> Void
     let onReorder: ([KHLibraryTab]) -> Void
     let onCommit: ([KHLibraryTab]) -> Void
     let onCancelDrag: () -> Void
@@ -293,7 +291,6 @@ struct KHLibraryPillRow: View {
     @State private var dragging: KHLibraryTab? = nil
     @State private var dragX: CGFloat = 0
     @State private var frames: [KHLibraryTab: CGRect] = [:]
-    @State private var guestHoldFired = false
 
     private struct FrameKey: PreferenceKey {
         static var defaultValue: [KHLibraryTab: CGRect] = [:]
@@ -358,22 +355,13 @@ struct KHLibraryPillRow: View {
         LongPressGesture(minimumDuration: 0.5)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("libPills")))
             .onEnded { _ in
-                guestHoldFired = false
                 if dragging == t {
                     dragging = nil
                     onCommit(tabs)
                 }
             }
             .onChanged { value in
-                guard canReorder else {
-                    if case .first(true) = value, !guestHoldFired {
-                        // A guest's hold: surface the info
-                        // sheet (Item E) rather than arming.
-                        guestHoldFired = true
-                        onGuestHold()
-                    }
-                    return
-                }
+                guard canReorder else { return }
                 switch value {
                 case .first(true):
                     if dragging == nil {
@@ -407,41 +395,6 @@ struct KHLibraryPillRow: View {
             next.insert(t, at: target)
             onReorder(next)
         }
-    }
-}
-
-/// Item E's info sheet: the Library's gestures in plain
-/// language, web-parity tone, plus the guest line.
-struct KHLibraryInfoView: View {
-    let signedIn: Bool
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Press and hold a tab pill, then drag to reorder the tabs. The Library opens on whichever tab is first.")
-                Text("Tap the icon beside All / Books / Issues to switch between list and cover views.")
-                Text("Use the letter rail on the right edge of the A–Z cover view to jump straight to a letter.")
-                if !signedIn {
-                    Text("Reordering is saved to your account, so it needs sign-in.")
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-                Spacer()
-            }
-            .font(.body)
-            .foregroundStyle(.white)
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
-            .navigationTitle("Using the Library")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -660,6 +613,8 @@ final class KHLibraryAZGridContainer: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         collection.backgroundColor = .clear
+        clipsToBounds = true
+        collection.clipsToBounds = true
         collection.alwaysBounceVertical = true
         collection.contentInsetAdjustmentBehavior = .automatic
         collection.translatesAutoresizingMaskIntoConstraints = false

@@ -45,6 +45,57 @@ struct KHAZSection: Equatable {
     var rows: [KHSeriesLite]
 }
 
+private func khIsLowerASCII(_ ch: Character) -> Bool {
+    guard ch.unicodeScalars.count == 1, let v = ch.unicodeScalars.first?.value else { return false }
+    return v >= 97 && v <= 122
+}
+
+private let khAZMonths: [String: Int] = [
+    "january": 1, "february": 2, "march": 3, "april": 4,
+    "may": 5, "june": 6, "july": 7, "august": 8,
+    "september": 9, "october": 10, "november": 11, "december": 12
+]
+
+/// The web's plain(): drop a trailing year and "(Omnibus)".
+private func khAZPlain(_ name: String) -> String {
+    name
+        .replacingOccurrences(of: #"\s*\((?:19|20)\d\d[^)]*\)\s*$"#, with: "", options: .regularExpression)
+        .replacingOccurrences(of: #"\s*\(Omnibus\)$"#, with: "", options: .regularExpression)
+        .lowercased()
+}
+
+private struct KHAZSortKey {
+    let words: [String]
+    let months: [Int?]
+    init(_ name: String) {
+        words = khAZPlain(name).components(separatedBy: " ")
+        months = words.map { word in
+            // Filtering only allocates when there is punctuation to remove.
+            if let m = khAZMonths[word] {
+                return m
+            }
+            if !word.contains(where: { ch in !khIsLowerASCII(ch) }) {
+                return nil
+            }
+            let letters = String(word.filter { ch in khIsLowerASCII(ch) })
+            return khAZMonths[letters]
+        }
+    }
+}
+
+/// True/false when two titles differ only by a month name, ordering
+/// those titles January through December; nil otherwise (web monthCmp).
+private func khAZMonthCompare(_ a: KHAZSortKey, _ b: KHAZSortKey) -> Bool? {
+    guard a.words.count == b.words.count else { return nil }
+    var d = -1
+    for i in a.words.indices where a.words[i] != b.words[i] {
+        if d >= 0 { return nil }
+        d = i
+    }
+    guard d >= 0, let ma = a.months[d], let mb = b.months[d], ma != mb else { return nil }
+    return ma < mb
+}
+
 func khAZSections(_ series: [KHSeriesLite]) -> [KHAZSection] {
     var byKey: [String: [KHSeriesLite]] = [:]
     for s in series { byKey[khAZKey(s.n), default: []].append(s) }
@@ -54,10 +105,12 @@ func khAZSections(_ series: [KHSeriesLite]) -> [KHAZSection] {
         return a < b
     }
     return letters.map { letter in
-        KHAZSection(letter: letter,
-                    rows: byKey[letter]!.sorted {
-                        $0.n.localizedCaseInsensitiveCompare($1.n) == .orderedAscending
-                    })
+        let keyed = byKey[letter]!.map { (row: $0, key: KHAZSortKey($0.n)) }
+        let sorted = keyed.sorted { a, b in
+            if let before = khAZMonthCompare(a.key, b.key) { return before }
+            return a.row.n.localizedCaseInsensitiveCompare(b.row.n) == .orderedAscending
+        }
+        return KHAZSection(letter: letter, rows: sorted.map { $0.row })
     }
 }
 

@@ -88,7 +88,7 @@ final class ScreenshotTests: XCTestCase {
 
     /// Library A-Z letter rail: drag down the rail to a later letter and
     /// capture where the grid landed, to check tap-and-drag scrubbing.
-    func testC_LibraryLetterScrub() throws {
+    func test0_LibraryLetterScrub() throws {
         launchToHome()
         if tapFirst(app.buttons.matching(identifier: "books.vertical.fill"), fallback: app.buttons["Library"], timeout: 20) {
             waitForAny([app.staticTexts["A–Z"]], timeout: 40)
@@ -102,7 +102,7 @@ final class ScreenshotTests: XCTestCase {
             start.press(forDuration: 0.1, thenDragTo: end)
             settle(3)
         } else {
-            print("SCREENSHOTS_NOTE: letter rail not found")
+            XCTFail("Library letter rail not found")
         }
         capture("06-library-scrub-drag")
 
