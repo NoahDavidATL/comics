@@ -11,6 +11,13 @@ final class OfflineComicReaderViewController: UIViewController {
 
     private let pdfView = PDFView()
     private let topBar = UIView()
+    private let readerNavBar = UINavigationBar()
+    private var fillTrailing: NSLayoutConstraint?
+    private var sliderTrailing: NSLayoutConstraint?
+    private var sliderLeading: NSLayoutConstraint?
+    private var modeLeading: NSLayoutConstraint?
+    private var navLeading: NSLayoutConstraint?
+    private var navTrailing: NSLayoutConstraint?
     private let bottomBar = UIView()
     private let titleLabel = UILabel()
     private let pageLabel = UILabel()
@@ -142,6 +149,7 @@ final class OfflineComicReaderViewController: UIViewController {
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     override var prefersStatusBarHidden: Bool { !chromeVisible }
+    override var prefersHomeIndicatorAutoHidden: Bool { !chromeVisible }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -274,30 +282,36 @@ final class OfflineComicReaderViewController: UIViewController {
         topBar.backgroundColor = barColor
         view.addSubview(topBar)
 
-        let closeButton = UIButton(type: .system)
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
-        closeButton.tintColor = .white
-        closeButton.accessibilityLabel = "Close Comic Reader"
-        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        titleLabel.isHidden = true
 
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = entry.title.isEmpty ? (entry.path as NSString).lastPathComponent : entry.title
-        titleLabel.textColor = .white
-        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.textAlignment = .center
-
-        let shareButton = UIButton(type: .system)
-        shareButton.translatesAutoresizingMaskIntoConstraints = false
-        shareButton.setImage(UIImage(systemName: "square.and.arrow.up"), for: .normal)
-        shareButton.tintColor = .white
-        shareButton.accessibilityLabel = "Share Current Page"
-        shareButton.addTarget(self, action: #selector(shareCurrentPage), for: .touchUpInside)
-
-        topBar.addSubview(closeButton)
-        topBar.addSubview(titleLabel)
-        topBar.addSubview(shareButton)
+        // System navigation bar: iOS lays its items out inside the safe
+        // area, so Share stays clear of the Duo's right-edge status/nav
+        // rail in open landscape (and of the status strip in portrait).
+        readerNavBar.translatesAutoresizingMaskIntoConstraints = false
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithTransparentBackground()
+        appearance.titleTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 16, weight: .semibold)]
+        readerNavBar.standardAppearance = appearance
+        readerNavBar.scrollEdgeAppearance = appearance
+        readerNavBar.compactAppearance = appearance
+        readerNavBar.tintColor = .white
+        let item = UINavigationItem(title: entry.title.isEmpty ? (entry.path as NSString).lastPathComponent : entry.title)
+        let backLabel = UIButton(type: .system)
+        var backConfig = UIButton.Configuration.plain()
+        backConfig.image = UIImage(systemName: "chevron.backward")
+        backConfig.title = "Library"
+        backConfig.imagePadding = 3
+        backConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 4)
+        backConfig.baseForegroundColor = .white
+        backLabel.configuration = backConfig
+        backLabel.accessibilityLabel = "Back to Library"
+        backLabel.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        item.leftBarButtonItem = UIBarButtonItem(customView: backLabel)
+        let shareItem = UIBarButtonItem(image: UIImage(systemName: "square.and.arrow.up"), style: .plain, target: self, action: #selector(shareCurrentPage))
+        shareItem.accessibilityLabel = "Share Current Page"
+        item.rightBarButtonItem = shareItem
+        readerNavBar.items = [item]
+        view.addSubview(readerNavBar)
 
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.backgroundColor = barColor
@@ -378,7 +392,9 @@ final class OfflineComicReaderViewController: UIViewController {
         bottomBar.addSubview(spreadButton)
         updateModeButtons()
 
-        scrubView.translatesAutoresizingMaskIntoConstraints = false
+        // Positioned with a frame while dragging. Leaving it under Auto
+        // Layout let the next layout pass move it back to the origin.
+        scrubView.translatesAutoresizingMaskIntoConstraints = true
         scrubView.backgroundColor = UIColor(red: 23/255, green: 23/255, blue: 31/255, alpha: 0.97)
         scrubView.layer.cornerRadius = 8
         scrubView.isHidden = true
@@ -402,25 +418,27 @@ final class OfflineComicReaderViewController: UIViewController {
         emptyLabel.isHidden = true
         view.addSubview(emptyLabel)
 
+        sliderLeading = pageSlider.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 16)
+        sliderTrailing = pageSlider.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16)
+        modeLeading = modeButton.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 10)
+        fillTrailing = fillButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -10)
+        navLeading = readerNavBar.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        navTrailing = readerNavBar.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        let sliderLeadingC = sliderLeading!
+        let sliderTrailingC = sliderTrailing!
+        let modeLeadingC = modeLeading!
+        let fillTrailingC = fillTrailing!
+
         NSLayoutConstraint.activate([
+            readerNavBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            navLeading!,
+            navTrailing!,
+
             topBar.topAnchor.constraint(equalTo: view.topAnchor),
             topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             topBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 52),
 
-            closeButton.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 16),
-            closeButton.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -8),
-            closeButton.widthAnchor.constraint(equalToConstant: 36),
-            closeButton.heightAnchor.constraint(equalToConstant: 36),
-
-            shareButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -16),
-            shareButton.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -8),
-            shareButton.widthAnchor.constraint(equalToConstant: 36),
-            shareButton.heightAnchor.constraint(equalToConstant: 36),
-
-            titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 10),
-            titleLabel.trailingAnchor.constraint(equalTo: shareButton.leadingAnchor, constant: -10),
-            titleLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
 
             bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -441,13 +459,11 @@ final class OfflineComicReaderViewController: UIViewController {
             stripContent.trailingAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.trailingAnchor),
             stripContent.heightAnchor.constraint(equalTo: stripScroll.frameLayoutGuide.heightAnchor),
 
-            pageSlider.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 16),
-            pageSlider.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16),
+            sliderLeadingC,
+            sliderTrailingC,
             pageSlider.topAnchor.constraint(equalTo: stripScroll.bottomAnchor, constant: 4),
             pageSlider.heightAnchor.constraint(equalToConstant: 28),
 
-            scrubView.widthAnchor.constraint(equalToConstant: 96),
-            scrubView.heightAnchor.constraint(equalToConstant: 150),
             scrubImage.topAnchor.constraint(equalTo: scrubView.topAnchor, constant: 6),
             scrubImage.centerXAnchor.constraint(equalTo: scrubView.centerXAnchor),
             scrubImage.widthAnchor.constraint(equalToConstant: 84),
@@ -456,7 +472,7 @@ final class OfflineComicReaderViewController: UIViewController {
             scrubLabel.leadingAnchor.constraint(equalTo: scrubView.leadingAnchor),
             scrubLabel.trailingAnchor.constraint(equalTo: scrubView.trailingAnchor),
 
-            modeButton.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 10),
+            modeLeadingC,
             modeButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
             modeButton.widthAnchor.constraint(equalToConstant: 84),
 
@@ -476,7 +492,7 @@ final class OfflineComicReaderViewController: UIViewController {
             nextButton.widthAnchor.constraint(equalToConstant: 44),
             nextButton.heightAnchor.constraint(equalToConstant: 44),
 
-            fillButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -10),
+            fillTrailingC,
             fillButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
             fillButton.widthAnchor.constraint(equalToConstant: 76),
 
@@ -716,6 +732,55 @@ final class OfflineComicReaderViewController: UIViewController {
         scrubView.isHidden = true
     }
 
+
+    /// Trailing space the Duo's right-edge status/nav rail takes, and the
+    /// leading space a left rail takes. The safe area usually reports it;
+    /// the shell's measured system bar covers poses where it does not.
+    private func readerRailInsets() -> (left: CGFloat, right: CGFloat) {
+        var left = view.safeAreaInsets.left
+        var right = view.safeAreaInsets.right
+        if let reading = AppRouter.shared.systemBarReading, reading.form == .sidebar {
+            if reading.side == .trailing { right = max(right, reading.occupiedStrip) }
+            if reading.side == .leading { left = max(left, reading.occupiedStrip) }
+        }
+        return (left, right)
+    }
+
+    private func applyReaderRailInsets() {
+        let rail = readerRailInsets()
+        // The navigation bar already keeps its items inside the safe area,
+        // so only add whatever part of the rail the safe area misses.
+        navLeading?.constant = max(0, rail.left - view.safeAreaInsets.left)
+        navTrailing?.constant = -max(0, rail.right - view.safeAreaInsets.right)
+        fillTrailing?.constant = -(10 + rail.right)
+        sliderTrailing?.constant = -(16 + rail.right)
+        sliderLeading?.constant = 16 + rail.left
+        modeLeading?.constant = 10 + rail.left
+        // The strip itself may run under the rail, but its last thumbnails
+        // and their page numbers can be scrolled clear of it.
+        if abs(stripScroll.contentInset.right - rail.right) > 0.5 {
+            stripScroll.contentInset.right = rail.right
+        }
+        if abs(stripScroll.contentInset.left - rail.left) > 0.5 {
+            stripScroll.contentInset.left = rail.left
+        }
+    }
+
+    private func setChromeVisible(_ visible: Bool) {
+        chromeVisible = visible
+        UIView.animate(withDuration: 0.2) {
+            self.topBar.alpha = visible ? 1 : 0
+            self.readerNavBar.alpha = visible ? 1 : 0
+            self.bottomBar.alpha = visible ? 1 : 0
+            self.setNeedsStatusBarAppearanceUpdate()
+        }
+        topBar.isUserInteractionEnabled = visible
+        readerNavBar.isUserInteractionEnabled = visible
+        bottomBar.isUserInteractionEnabled = visible
+        if !visible { resetScrubPreview() }
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if !pageSlider.isTracking {
@@ -725,6 +790,7 @@ final class OfflineComicReaderViewController: UIViewController {
         }
         dimView.frame = pdfView.frame
         guidedContainer.frame = pdfView.frame
+        applyReaderRailInsets()
         guard pdfDocument != nil else { return }
         // The first layout is when the real size is known. A reader
         // opened already wide must switch to two-page view then,
@@ -1128,8 +1194,12 @@ final class OfflineComicReaderViewController: UIViewController {
         let image = page.thumbnail(of: targetSize, for: .mediaBox)
         let sheet = UIActivityViewController(activityItems: [image], applicationActivities: nil)
         if let pop = sheet.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: 80, width: 1, height: 1)
+            if let shareItem = readerNavBar.items?.first?.rightBarButtonItem {
+                pop.barButtonItem = shareItem
+            } else {
+                pop.sourceView = view
+                pop.sourceRect = CGRect(x: view.bounds.midX, y: 80, width: 1, height: 1)
+            }
         }
         present(sheet, animated: true)
     }
@@ -1467,12 +1537,7 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     @objc private func toggleChromeCommand() {
-        chromeVisible.toggle()
-        UIView.animate(withDuration: 0.2) {
-            self.topBar.alpha = self.chromeVisible ? 1 : 0
-            self.bottomBar.alpha = self.chromeVisible ? 1 : 0
-            self.setNeedsStatusBarAppearanceUpdate()
-        }
+        setChromeVisible(!chromeVisible)
     }
 
     @objc private func firstPageCommand() { goToPage(1) }
@@ -1539,12 +1604,7 @@ final class OfflineComicReaderViewController: UIViewController {
         } else if loc.x > w - edge {
             nextTapped()
         } else {
-            chromeVisible.toggle()
-            UIView.animate(withDuration: 0.2) {
-                self.topBar.alpha = self.chromeVisible ? 1 : 0
-                self.bottomBar.alpha = self.chromeVisible ? 1 : 0
-                self.setNeedsStatusBarAppearanceUpdate()
-            }
+            setChromeVisible(!chromeVisible)
         }
     }
 }
