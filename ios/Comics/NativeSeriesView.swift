@@ -964,7 +964,7 @@ struct NativeIssueView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.55))
                 .frame(width: 76, alignment: .leading)
-            KHCredText(text: value, names: creatorNames)
+            KHCredText(text: value, names: creatorNames, role: khCreatorRoleLabel(label))
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.9))
         }
@@ -1053,7 +1053,7 @@ struct NativeIssueView: View {
                 .foregroundStyle(.white.opacity(0.55))
                 .frame(width: 76, alignment: .leading)
             if link {
-                KHCredText(text: value, names: creatorNames)
+                KHCredText(text: value, names: creatorNames, role: khCreatorRoleLabel(label))
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.9))
             } else {
@@ -1104,6 +1104,8 @@ struct NativeIssueView: View {
 struct KHCredText: View {
     let text: String
     let names: [String]
+    /// Known role of this credit line, when the label is outside the text.
+    var role: String? = nil
     @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
@@ -1124,7 +1126,8 @@ struct KHCredText: View {
                 ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
                     if let name = seg.name {
                         Button {
-                            if !router.presentNativeCreator(name) {
+                            let section = role ?? khCreatorRole(before: seg.text, in: text)
+                            if !router.presentNativeCreator(name, section: section) {
                                 router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
                             }
                         } label: {
@@ -1193,7 +1196,9 @@ struct KHHeroCreditText: View {
               segments.indices.contains(index) else { return .discarded }
         let seg = segments[index]
         if let name = seg.name {
-            if !router.presentNativeCreator(name) {
+            let before = segments.prefix(index).map(\.text).joined()
+            let section = khCreatorRole(before: "", in: before + " ")
+            if !router.presentNativeCreator(name, section: section) {
                 router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
             }
         } else if let year = seg.yearLink {
@@ -1349,4 +1354,35 @@ func khOpenIssueFromOrder(_ path: String, groupName: String,
     khSaveReadingOrder(name: groupName, paths: paths)
     if router.presentNativeIssue(path) { return }
     router.openFromNativeHome(["kind": "issue", "path": path]) { _ in }
+}
+
+
+/// Maps a credit label to the creator-page section it should open.
+func khCreatorRoleLabel(_ label: String) -> String? {
+    let l = label.lowercased()
+    if l.contains("cover") { return "covers" }
+    if l.contains("writ") { return "writer" }
+    if l.contains("art") || l.contains("drawn") { return "artist" }
+    return nil
+}
+
+/// Role implied by the credit wording immediately before a name.
+func khCreatorRole(before name: String, in text: String) -> String? {
+    let low = text.lowercased()
+    let needle = name.lowercased()
+    let idx = needle.isEmpty ? low.endIndex : (low.range(of: needle)?.lowerBound ?? low.endIndex)
+    let prefix = String(low[..<idx])
+    let markers: [(String, String)] = [
+        ("cover artist", "covers"), ("cover by", "covers"), ("covers by", "covers"),
+        ("written by", "writer"), ("writer", "writer"),
+        ("art by", "artist"), ("drawn by", "artist"), ("artist", "artist"),
+    ]
+    var best: (Int, String)? = nil
+    for (m, role) in markers {
+        if let r = prefix.range(of: m, options: .backwards) {
+            let pos = prefix.distance(from: prefix.startIndex, to: r.lowerBound)
+            if best == nil || pos > best!.0 { best = (pos, role) }
+        }
+    }
+    return best?.1
 }

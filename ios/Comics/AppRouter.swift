@@ -1002,8 +1002,13 @@ final class AppRouter: ObservableObject {
     }
 
     /// Open a creator page natively if a presenter is registered.
-    func presentNativeCreator(_ name: String) -> Bool {
-        nativeCreatorPresenter?(name) ?? false
+    /// Section a creator page should open on: "writer", "artist",
+    /// or "covers". Nil opens at the top. Sections are never reordered.
+    var creatorEntrySection: String? = nil
+
+    func presentNativeCreator(_ name: String, section: String? = nil) -> Bool {
+        creatorEntrySection = section
+        return nativeCreatorPresenter?(name) ?? false
     }
 
     /// Open a character/topic shelf natively if registered.

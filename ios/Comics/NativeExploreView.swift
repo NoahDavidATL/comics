@@ -4754,6 +4754,16 @@ struct NativeCreatorView: View {
     @AppStorage(KHLibraryViewMode.defaultsKey) private var libModeRaw: String = KHLibraryViewMode.cover.rawValue
     @AppStorage("kh.fmt") private var fmt = "all"
     @State private var seriesGridWidth: CGFloat = 0
+    @State private var writerDirs: [String] = []
+    @State private var artistDirs: [String] = []
+    @State private var writerMode = KHLibraryViewMode.cover.rawValue
+    @State private var artistMode = KHLibraryViewMode.cover.rawValue
+    @State private var writerFmt = "all"
+    @State private var artistFmt = "all"
+    @State private var activeSection = "writer"
+    @State private var entrySection: String? = nil
+    @State private var entryApplied = false
+    @State private var sectionTops: [String: CGFloat] = [:]
     private var libMode: KHLibraryViewMode {
         KHLibraryViewMode(rawValue: libModeRaw) ?? .cover
     }
@@ -4769,6 +4779,16 @@ struct NativeCreatorView: View {
         creditedState = khCreatorDirs(
             issues: iss.map { (path: khFullPath($0.key), w: $0.value.w, a: $0.value.a, c: $0.value.cover) },
             name: name)
+        var writers = Set<String>()
+        var artists = Set<String>()
+        for (key, e) in iss {
+            let dir = (khFullPath(key) as NSString).deletingLastPathComponent
+            guard store.byDir[dir] != nil else { continue }
+            if khCreditMatch(e.w, name: name) { writers.insert(dir) }
+            if khCreditMatch(e.a, name: name) { artists.insert(dir) }
+        }
+        writerDirs = Array(writers)
+        artistDirs = Array(artists)
     }
     /// Item H #3/#11: the web falls back to the creator's
     /// PITCH dirs when the credits index has nothing (or
@@ -4826,28 +4846,34 @@ struct NativeCreatorView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         List {
             headerSection
-            if !displayDirs.isEmpty {
+            if creatorSections.count > 1 {
                 Section {
-                    HStack(alignment: .center, spacing: 8) {
-                        KHCompactOptionBar(options: [(value: "all", label: "All"),
-                                                     (value: "books", label: "Books"),
-                                                     (value: "issues", label: "Issues")],
-                                           selection: $fmt)
-                        Spacer()
-                        KHLibraryModeToggle(modeRaw: $libModeRaw)
-                    }
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                    if libMode == .cover {
-                        creatorCoverGrid(shownSeries)
-                    } else {
-                        ForEach(shownSeries, id: \.d) { lite in
-                            creatorSeriesRow(lite)
-                        }
-                    }
+                    EmptyView()
                 } header: {
-                    Text("Series")
+                    creatorSegmentBar(proxy: proxy)
+                }
+            }
+            if !writerDirs.isEmpty {
+                roleSeriesSection(id: "writer", title: "Writer", subtitle: "Series they wrote", dirs: writerDirs, modeRaw: $writerMode, fmt: $writerFmt)
+            }
+            if !artistDirs.isEmpty {
+                roleSeriesSection(id: "artist", title: "Artist", subtitle: "Series with interior art by them", dirs: artistDirs, modeRaw: $artistMode, fmt: $artistFmt)
+            }
+            if hasCoversSection {
+                Section {
+                    Text("Covers")
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                        .id("covers")
+                        .background(sectionMarker("covers"))
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 2, trailing: 16))
+                    Text("Regular covers, variants, and connecting covers")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
                 }
             }
             // Item 4: the web creator page has NO "Showcases"
@@ -4888,6 +4914,12 @@ struct NativeCreatorView: View {
         .background(khBG)
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
+        .coordinateSpace(name: "creatorList")
+        .onPreferenceChange(KHCreatorSectionTops.self) { tops in
+            sectionTops = tops
+            let visible = creatorSections.filter { (tops[$0] ?? 9999) <= 72 }
+            if let last = visible.last, last != activeSection { activeSection = last }
+        }
         .fullScreenCover(item: $gallery) { req in
             KHCXGalleryView(artist: vaKey ?? name, entries: req.entries, start: req.index)
         }
@@ -4901,7 +4933,138 @@ struct NativeCreatorView: View {
         // first paint, once per data generation.
         .task(id: "\(name)|\(store.generation)") {
             computeCredited()
+            applyEntryScroll(proxy)
         }
+        .opacity(entryApplied ? 1 : 0)
+        .onAppear {
+            if entrySection == nil { entrySection = router.creatorEntrySection }
+            router.creatorEntrySection = nil
+        }
+        }
+    }
+
+    private var hasCoversSection: Bool {
+        !vaOwned.isEmpty || !creditedCoverPaths.isEmpty || khCXArtist(forName: name, alias: store.cxAlias) != nil
+    }
+
+    private var creatorSections: [String] {
+        var out: [String] = []
+        if !writerDirs.isEmpty { out.append("writer") }
+        if !artistDirs.isEmpty { out.append("artist") }
+        if hasCoversSection { out.append("covers") }
+        return out
+    }
+
+    private func applyEntryScroll(_ proxy: ScrollViewProxy) {
+        guard !entryApplied else { return }
+        guard store.iss != nil else { return }
+        entryApplied = true
+        let wanted = entrySection
+        let target: String?
+        if let wanted, creatorSections.contains(wanted) {
+            target = wanted
+        } else {
+            target = creatorSections.first
+        }
+        guard let target else { return }
+        activeSection = target
+        guard target != creatorSections.first else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
+    }
+
+    private func creatorSegmentBar(proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 4) {
+            ForEach(creatorSections, id: \.self) { id in
+                Button {
+                    activeSection = id
+                    withAnimation(.easeInOut(duration: 0.28)) {
+                        proxy.scrollTo(id, anchor: .top)
+                    }
+                } label: {
+                    Text(id == "writer" ? "Writer" : id == "artist" ? "Artist" : "Covers")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(activeSection == id ? .black : .white.opacity(0.85))
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background(activeSection == id ? Color.white : Color.clear, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color.white.opacity(0.10), in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(khBG)
+    }
+
+    private func sectionMarker(_ id: String) -> some View {
+        GeometryReader { geo in
+            Color.clear.preference(key: KHCreatorSectionTops.self, value: [id: geo.frame(in: .named("creatorList")).minY])
+        }
+    }
+
+    @ViewBuilder
+    private func roleSeriesSection(id: String, title: String, subtitle: String, dirs: [String], modeRaw: Binding<String>, fmt: Binding<String>) -> some View {
+        let mode = KHLibraryViewMode(rawValue: modeRaw.wrappedValue) ?? .cover
+        let shown = orderedRoleSeries(dirs).filter { khFmtVisible($0, fmt: fmt.wrappedValue) }
+        Section {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.title3.bold()).foregroundStyle(.white)
+                Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.6))
+            }
+            .id(id)
+            .background(sectionMarker(id))
+            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 4, trailing: 16))
+            HStack(alignment: .center, spacing: 8) {
+                KHCompactOptionBar(options: [(value: "all", label: "All"),
+                                             (value: "books", label: "Books"),
+                                             (value: "issues", label: "Issues")],
+                                   selection: fmt)
+                Spacer()
+                Text("Oldest First")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.55))
+                KHCreatorViewSwitch(modeRaw: modeRaw)
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            if mode == .cover {
+                creatorCoverGrid(shown)
+            } else {
+                ForEach(shown, id: \.d) { lite in
+                    creatorSeriesRow(lite)
+                }
+            }
+        }
+    }
+
+    private func orderedRoleSeries(_ dirs: [String]) -> [KHSeriesLite] {
+        var list = dirs.compactMap { dir -> KHSeriesLite? in
+            guard let row = store.byDir[dir] else { return nil }
+            return khExploreLite(row, store: store)
+        }
+        list.sort { a, b in
+            let ya = khYearOf(a.n), yb = khYearOf(b.n)
+            if ya != yb { return ya < yb }
+            return khPlain(a.n).localizedCaseInsensitiveCompare(khPlain(b.n)) == .orderedAscending
+        }
+        let engine = KHRatingsEngine(
+            ratings: store.ratingsRaw,
+            series: store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) },
+            chars: store.kdChars.map { (name: $0.name, rx: $0.rx) },
+            events: store.kdEvents.map { (name: $0.name, rx: $0.rx) },
+            issues: (store.iss ?? [:]).mapValues { KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover) })
+        if engine.affinity().n > 0 {
+            list = list.enumerated().map { (s: $0.element, i: $0.offset, tier: khTierOf(engine.seriesFactor($0.element))) }
+                .sorted { a, b in a.tier != b.tier ? a.tier > b.tier : a.i < b.i }
+                .map { $0.s }
+        }
+        if let start = creatorStartDir, let idx = list.firstIndex(where: { $0.d == start }) {
+            let item = list.remove(at: idx)
+            list.insert(item, at: 0)
+        }
+        return list
     }
 
 
@@ -5391,5 +5554,37 @@ private struct KHCreatorGridWidthKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
+    }
+}
+
+private struct KHCreatorSectionTops: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// Two-icon grid/list switch. Both icons stay visible; the selected one is filled.
+struct KHCreatorViewSwitch: View {
+    @Binding var modeRaw: String
+    private var mode: KHLibraryViewMode { KHLibraryViewMode(rawValue: modeRaw) ?? .cover }
+    var body: some View {
+        HStack(spacing: 2) {
+            icon(.cover, KHFA.grip, "Cover View")
+            icon(.list, KHFA.listUl, "List View")
+        }
+        .padding(3)
+        .background(Color.white.opacity(0.10), in: Capsule())
+    }
+    private func icon(_ value: KHLibraryViewMode, _ def: KHFAIconDef, _ label: String) -> some View {
+        Button { modeRaw = value.rawValue } label: {
+            KHFAIcon(def: def, height: 14)
+                .foregroundStyle(mode == value ? .black : .white)
+                .frame(width: 36, height: 30)
+                .background(mode == value ? Color.white : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(mode == value ? [.isSelected] : [])
     }
 }
