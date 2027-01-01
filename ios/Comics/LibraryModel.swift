@@ -114,6 +114,35 @@ func khAZSections(_ series: [KHSeriesLite]) -> [KHAZSection] {
     }
 }
 
+/// Index order follows the Library itself: A through Z, then "#"
+/// (numeric and other titles), matching the system section index.
+func khLibraryIndexLetters(_ present: [String]) -> [String] {
+    let alphabet = (65...90).map { String(UnicodeScalar($0)!) }
+    return alphabet + present.filter { !alphabet.contains($0) }
+}
+
+/// The section for a touched index letter, or the nearest existing
+/// section when that letter has nothing visible. Ties go forward.
+func khLibraryNearestSection(to letter: String, sections: [String]) -> Int? {
+    guard !sections.isEmpty else { return nil }
+    if let exact = sections.firstIndex(of: letter) { return exact }
+    let order = khLibraryIndexLetters(sections)
+    guard let want = order.firstIndex(of: letter) else { return nil }
+    var best: Int?
+    var bestPosition = 0
+    var bestDistance = Int.max
+    for (index, section) in sections.enumerated() {
+        guard let position = order.firstIndex(of: section) else { continue }
+        let distance = abs(position - want)
+        if distance < bestDistance || (distance == bestDistance && position > bestPosition) {
+            best = index
+            bestPosition = position
+            bestDistance = distance
+        }
+    }
+    return best
+}
+
 struct KHPublisherGroup: Equatable {
     var name: String
     var series: [KHSeriesLite]
