@@ -205,3 +205,126 @@ final class ScreenshotTests: XCTestCase {
         return dirs
     }
 }
+
+final class LibraryIndexScrubUITests: XCTestCase {
+    func testDragAndTapInGridAndList() throws {
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+        let library = app.buttons.matching(NSPredicate(format: "label == %@ OR identifier == %@", "Library", "books.vertical.fill")).firstMatch
+        XCTAssertTrue(library.waitForExistence(timeout: 60))
+        library.tap()
+
+        let coverToggle = app.buttons["Switch to Cover View"].firstMatch
+        let listToggle = app.buttons["Switch to List View"].firstMatch
+        _ = listToggle.waitForExistence(timeout: 15)
+        if coverToggle.exists { coverToggle.tap() }
+        let rail = app.otherElements["library-letter-rail"].firstMatch
+        XCTAssertTrue(rail.waitForExistence(timeout: 60), "Library letter rail not found")
+        guard rail.exists else { return }
+        settle(3)
+        save("01-grid-start")
+        let f = rail.frame
+        print("LIBRARY_INDEX grid rail=\(f) app=\(app.frame)")
+        XCTAssertTrue(app.frame.contains(f))
+
+        // 27 entries: A...Z and #. Press A and drag to J without lifting.
+        point(rail, 0).press(forDuration: 0.1, thenDragTo: point(rail, 9),
+                             withVelocity: .slow, thenHoldForDuration: 0.3)
+        settle(2)
+        save("02-grid-drag-j")
+        XCTAssertEqual(rail.value as? String, "J")
+        assertVisible(app, "J")
+
+        point(rail, 22).tap()
+        settle(2)
+        save("03-grid-tap-w")
+        XCTAssertEqual(rail.value as? String, "W")
+        assertVisible(app, "W")
+
+        point(rail, 22).press(forDuration: 0.1, thenDragTo: point(rail, 2),
+                              withVelocity: .slow, thenHoldForDuration: 0.3)
+        settle(2)
+        save("04-grid-drag-back-c")
+        XCTAssertEqual(rail.value as? String, "C")
+        assertVisible(app, "C")
+
+        let toggle = app.buttons["Switch to List View"].firstMatch
+        XCTAssertTrue(toggle.exists)
+        toggle.tap()
+        let table = app.tables["library-indexed-list"].firstMatch
+        XCTAssertTrue(table.waitForExistence(timeout: 20))
+        settle(2)
+        save("05-list-start")
+        print("LIBRARY_INDEX list table=\(table.frame)")
+        print(app.debugDescription)
+
+        // UITableView exposes its built-in index through several possible
+        // accessibility elements. Prefer the index itself when available.
+        var index: XCUIElement?
+        let candidates = [
+            app.otherElements.matching(NSPredicate(format: "label CONTAINS[c] 'index'")).allElementsBoundByIndex,
+            table.otherElements.allElementsBoundByIndex
+        ].flatMap { $0 }
+        for c in candidates where c.exists {
+            let cf = c.frame
+            if cf.width > 0 && cf.width < 70 && cf.height > 150 && cf.minX > table.frame.midX {
+                index = c
+                break
+            }
+        }
+
+        if let index {
+            print("LIBRARY_INDEX list native=\(index.frame) label=\(index.label)")
+            let s = index.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02))
+            let e = index.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38))
+            s.press(forDuration: 0.1, thenDragTo: e, withVelocity: .slow, thenHoldForDuration: 0.3)
+        } else {
+            // Fallback based on the same trailing edge as the grid index.
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let x = f.midX - app.frame.minX
+            let tf = table.frame
+            let s = origin.withOffset(CGVector(dx: x, dy: tf.midY - 250 - app.frame.minY))
+            let e = origin.withOffset(CGVector(dx: x, dy: tf.midY - 60 - app.frame.minY))
+            s.press(forDuration: 0.1, thenDragTo: e, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        settle(2)
+        save("06-list-drag")
+        let headers = table.staticTexts.allElementsBoundByIndex.filter {
+            $0.exists && $0.label.count == 1 && $0.frame.intersects(table.frame) && $0.frame.minY < table.frame.minY + 120
+        }.map { $0.label }
+        print("LIBRARY_INDEX list headers after drag: \(headers)")
+        XCTAssertFalse(headers.contains("A") && !headers.contains(where: { $0 != "A" }),
+                       "Dragging the list index left the list at A")
+    }
+
+    private func point(_ rail: XCUIElement, _ index: Int) -> XCUICoordinate {
+        rail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: (Double(index) + 0.5) / 27.0))
+    }
+
+    private func assertVisible(_ app: XCUIApplication, _ letter: String) {
+        let collection = app.collectionViews["library-cover-grid"].firstMatch
+        let headers = collection.staticTexts.matching(NSPredicate(format: "label == %@", letter)).allElementsBoundByIndex
+        let found = headers.contains { $0.exists && $0.frame.intersects(collection.frame) }
+        if !found { print(app.debugDescription) }
+        XCTAssertTrue(found, "Section \(letter) is not visible after using the index")
+    }
+
+    private func settle(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: .now().addingTimeInterval(seconds))
+    }
+
+    private func save(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let env = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] {
+            let dir = URL(fileURLWithPath: env)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? shot.pngRepresentation.write(to: dir.appendingPathComponent(name + ".png"))
+        }
+    }
+}
