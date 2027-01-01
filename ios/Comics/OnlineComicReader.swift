@@ -489,10 +489,11 @@ final class KHReaderLoadingViewController: UIViewController {
                 group.addTask { [weak self] in
                     while true {
                         try Task.checkCancellation()
-                        stateLock.lock()
-                        let i = nextIdx
-                        if i < ranges.count { nextIdx += 1 }
-                        stateLock.unlock()
+                        let i = stateLock.withLock { () -> Int in
+                            let cur = nextIdx
+                            if cur < ranges.count { nextIdx += 1 }
+                            return cur
+                        }
                         if i >= ranges.count { return }
 
                         let range = ranges[i]
@@ -523,10 +524,10 @@ final class KHReaderLoadingViewController: UIViewController {
                             cursor += Int64(piece.count)
                             attempt = 0
 
-                            stateLock.lock()
-                            doneBytes += Int64(piece.count)
-                            let fraction = totalSize > 0 ? Float(doneBytes) / Float(totalSize) : 0
-                            stateLock.unlock()
+                            let fraction = stateLock.withLock { () -> Float in
+                                doneBytes += Int64(piece.count)
+                                return totalSize > 0 ? Float(doneBytes) / Float(totalSize) : 0
+                            }
                             await MainActor.run { self?.progressView.progress = fraction }
                         }
                     }

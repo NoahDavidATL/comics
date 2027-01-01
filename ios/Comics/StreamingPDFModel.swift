@@ -471,13 +471,9 @@ final class KHStreamingPDFSource {
     /// reader can open immediately without waiting for the rest of the PDF.
     func prepareInitialPage(index: Int) async -> Bool {
         let target = max(0, min(pageCount - 1, index))
-        lock.lock()
-        currentPageIndex = target
-        lock.unlock()
+        lock.withLock { currentPageIndex = target }
         let img = await renderPageImageAsync(index: target)
-        lock.lock()
-        if img != nil { firstPageRendered = true }
-        lock.unlock()
+        if img != nil { lock.withLock { firstPageRendered = true } }
         return img != nil
     }
 
@@ -554,8 +550,9 @@ final class KHStreamingPDFSource {
             return
         }
         currentPageIndex = max(0, min(pageCount - 1, prioritizingPage))
-        let task = Task(priority: .utility) { [weak self] in
-            await self?.runBackgroundDownloadPool()
+        let task: Task<Void, Never> = Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            await self.runBackgroundDownloadPool()
         }
         bgTask = task
         lock.unlock()
@@ -931,9 +928,7 @@ final class KHStreamingPDFSource {
                 cursor += Int64(slice.count)
                 attempt = 0
             case .changed:
-                lock.lock()
-                let fatal = onFatalError
-                lock.unlock()
+                let fatal = lock.withLock { onFatalError }
                 if let fatal {
                     DispatchQueue.main.async { fatal(.changed) }
                 }
