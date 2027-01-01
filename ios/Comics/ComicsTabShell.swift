@@ -63,6 +63,11 @@ struct ComicsTabShell: View {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
                 tabContent { tabStack(.home) }
             }
+            if router.searchIsNavigationTab {
+                Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
+                    tabContent { SearchSceneView(embeddedInTab: true) }
+                }
+            }
             Tab("Explore", systemImage: "safari.fill", value: AppTab.explore) {
                 tabContent { tabStack(.explore) }
             }
@@ -71,8 +76,15 @@ struct ComicsTabShell: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .background {
+            KHSearchNavigationProbe()
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        }
         .onAppear { router.installNativePresenters() }
-        .fullScreenCover(isPresented: $router.searchPresented) {
+        .fullScreenCover(isPresented: $router.searchPresented, onDismiss: {
+            router.searchCoverDismissed()
+        }) {
             SearchSceneView()
         }
     }
@@ -140,15 +152,116 @@ struct ComicsTabShell: View {
                             .accessibilityLabel("Back")
                         }
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            router.presentSearch()
-                        } label: {
-                            Image(systemName: "magnifyingglass")
+                    if !router.searchIsNavigationTab {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                router.presentSearch()
+                            } label: {
+                                Image(systemName: "magnifyingglass")
+                            }
+                            .accessibilityLabel("Search")
                         }
-                        .accessibilityLabel("Search")
                     }
                 }
+        }
+    }
+}
+
+/// Detects the layout without wrapping or changing the system tab bar.
+/// The closed Duo (right-edge rail only) always keeps its original rail.
+enum KHSearchNavigation {
+    static func currentWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            if let window = scene.windows.first(where: { $0.isKeyWindow }) {
+                return window
+            }
+        }
+        return scenes.flatMap { $0.windows }.first
+    }
+
+    static func usesBottomNavigation(_ window: UIWindow, previous: Bool?) -> Bool? {
+        let size = window.bounds.size
+        guard size.width > 0, size.height > 0 else { return previous }
+        let insets = window.safeAreaInsets
+        if size.height > size.width && insets.right >= 24 && insets.left < 20 {
+            return false
+        }
+        if let frame = ComicsWebViewController.renderedTabBarFrame(in: window) {
+            return SystemBarGeometry.reading(tabBarFrame: frame, windowSize: size).form == .bottomBar
+        }
+        if let previous { return previous }
+        // The reader hides the bar. A narrow portrait screen without a
+        // measured bar keeps the initial state conservative is avoided:
+        // portrait layouts other than the closed Duo use the bottom bar.
+        if size.height > size.width { return true }
+        return AppRouter.shared.chromeForm == .sidebar ? false : true
+    }
+}
+
+private struct KHSearchNavigationProbe: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.schedule()
+    }
+
+    final class Controller: UIViewController {
+        private var lastSize: CGSize = .zero
+        private var pending = false
+
+        override func loadView() {
+            let probe = ProbeView()
+            probe.controller = self
+            probe.isUserInteractionEnabled = false
+            probe.backgroundColor = .clear
+            view = probe
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            schedule()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            schedule()
+        }
+
+        func schedule() {
+            guard !pending else { return }
+            pending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pending = false
+                self.update()
+            }
+        }
+
+        private func update() {
+            guard let window = view.window else { return }
+            let router = AppRouter.shared
+            let resized = lastSize != window.bounds.size
+            lastSize = window.bounds.size
+            let previous = resized ? nil : router.bottomSearchNavigation
+            if let enabled = KHSearchNavigation.usesBottomNavigation(window, previous: previous) {
+                router.updateSearchNavigation(enabled)
+            }
+        }
+    }
+
+    final class ProbeView: UIView {
+        weak var controller: Controller?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            controller?.schedule()
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            controller?.schedule()
+        }
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            controller?.schedule()
         }
     }
 }

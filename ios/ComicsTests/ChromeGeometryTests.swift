@@ -271,15 +271,20 @@ final class ChromeGeometryTests: XCTestCase {
         let shell = try comicsSource("ComicsTabShell.swift")
         XCTAssertFalse(shell.contains("TabSection"),
                        "sidebar-only destinations are banned (build 27)")
-        XCTAssertEqual(shell.components(separatedBy: "value: AppTab.").count - 1, 3)
+        XCTAssertEqual(shell.components(separatedBy: "value: AppTab.").count - 1, 4)
         XCTAssertTrue(shell.contains("sidebarAdaptable"))
     }
 
-    func testSearchIsPresentedNotATab() throws {
+    func testSearchIsBottomTabAndSeparateOnSideRail() throws {
         let shell = try comicsSource("ComicsTabShell.swift")
         XCTAssertTrue(shell.contains("fullScreenCover"))
         XCTAssertTrue(shell.contains("presentSearch()"))
-        XCTAssertFalse(shell.contains("value: AppTab.search"))
+        XCTAssertTrue(shell.contains("if router.searchIsNavigationTab"))
+        XCTAssertTrue(shell.contains("if !router.searchIsNavigationTab"))
+        XCTAssertEqual(TabLayout.bottomNavigationTabs, [.home, .search, .explore, .library])
+        let search = try XCTUnwrap(shell.range(of: "value: AppTab.search"))
+        let explore = try XCTUnwrap(shell.range(of: "value: AppTab.explore"))
+        XCTAssertLessThan(search.lowerBound, explore.lowerBound)
     }
 
     // MARK: Reader chrome (build 27)

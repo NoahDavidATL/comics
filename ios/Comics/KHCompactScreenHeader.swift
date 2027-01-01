@@ -23,7 +23,7 @@ extension View {
     /// bold, similar in weight to Evening Edition on Home but a bit
     /// smaller"), and a more compact header area on the closed Duo.
     /// contentInset is the space already inside the screen above its
-    /// first control. The resulting black gap to that control is 11 pt.
+    /// first control. The resulting black gap to that control is 16 pt.
     func khCompactScreenHeader(contentInset: CGFloat = 3) -> some View {
         modifier(KHCompactHeaderSpacing(contentInset: contentInset))
     }
@@ -81,7 +81,7 @@ final class KHCompactHeaderController: UIViewController {
     /// Further amount cut from the space below the title.
     private static let bottomTrim: CGFloat = 12
     /// Black space between the header band and the first control.
-    private static let contentGap: CGFloat = 11
+    private static let contentGap: CGFloat = 16
     /// Visible lower strip removed from the header band.
     private static let visibleBottomTrim: CGFloat = 8
 
@@ -110,6 +110,11 @@ final class KHCompactHeaderController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        scheduleApply()
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
         scheduleApply()
     }
 
@@ -164,7 +169,16 @@ final class KHCompactHeaderController: UIViewController {
 
         guard isClosedDuo(window) else {
             restoreSpacing()
-            onPadding?(0)
+            // The open Duo and other wide layouts need the same black
+            // gap below the system header; only compact the bar itself
+            // on the closed Duo.
+            if isViewLoaded, view.window != nil, view.bounds.height > 0 {
+                let contentTop = view.convert(view.bounds, to: window).minY
+                let visibleBottom = bar.convert(bar.bounds, to: window).maxY
+                let desiredTop = visibleBottom + Self.contentGap - contentInset
+                let padding = max(0, min(80, desiredTop - contentTop))
+                onPadding?((padding * window.screen.scale).rounded() / window.screen.scale)
+            }
             return
         }
 

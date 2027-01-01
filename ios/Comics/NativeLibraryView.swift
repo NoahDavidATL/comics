@@ -162,8 +162,8 @@ struct NativeLibraryView: View {
                 .frame(maxWidth: .infinity, minHeight: 36)
                 .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
+                .padding(.top, 13)
+                .padding(.bottom, 12)
             }
 
             Group {
@@ -590,6 +590,62 @@ private func khLibraryAZCoverWidth(_ width: CGFloat) -> CGFloat {
     return max(1, floor(available / cols))
 }
 
+
+/// A–Z list and grid sit below the Library filters. Their top must not
+/// repeat the window/navigation safe area. Automatic adjustment remains
+/// in charge of the bottom and the side rail.
+private func khRemoveLibraryTopInset(_ scroll: UIScrollView) {
+    let inheritedTop = scroll.adjustedContentInset.top - scroll.contentInset.top
+    let target = -max(0, inheritedTop)
+    guard abs(scroll.contentInset.top - target) > 0.25 else { return }
+    let oldTop = scroll.adjustedContentInset.top
+    let offset = scroll.contentOffset
+    let wasAtTop = offset.y <= -oldTop + 1 && !scroll.isTracking
+    scroll.contentInset.top = target
+    scroll.verticalScrollIndicatorInsets.top = target
+    let newTop = scroll.adjustedContentInset.top
+    if wasAtTop {
+        scroll.contentOffset = CGPoint(x: offset.x, y: -newTop)
+    }
+}
+
+private final class KHLibraryCollectionView: UICollectionView {
+    override func layoutSubviews() {
+        khRemoveLibraryTopInset(self)
+        super.layoutSubviews()
+        khRemoveLibraryTopInset(self)
+    }
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        khRemoveLibraryTopInset(self)
+        setNeedsLayout()
+    }
+}
+
+private final class KHLibraryTableView: UITableView {
+    override func layoutSubviews() {
+        khRemoveLibraryTopInset(self)
+        super.layoutSubviews()
+        khRemoveLibraryTopInset(self)
+    }
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        khRemoveLibraryTopInset(self)
+        setNeedsLayout()
+    }
+}
+
+private enum KHLibraryLetter {
+    static func font(_ traits: UITraitCollection) -> UIFont {
+        let base = UIFont.systemFont(ofSize: 16, weight: .semibold)
+        return UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: base, compatibleWith: traits)
+    }
+    static func headerHeight(section: Int, traits: UITraitCollection) -> CGFloat {
+        // The list cell adds 8 pt above its cover.
+        (section == 0 ? 0 : 8) + ceil(font(traits).lineHeight) + 8
+    }
+}
+
 /// Deterministic grid: every section and every row starts at the same
 /// 16pt leading inset. Loaded cover images never change cell positions.
 private final class KHLibraryAZLayout: UICollectionViewLayout {
@@ -626,14 +682,16 @@ private final class KHLibraryAZLayout: UICollectionViewLayout {
         items = []
         headers = []
         var y: CGFloat = 0
+        let title = UIFont.preferredFont(forTextStyle: .title3, compatibleWith: cv.traitCollection)
+        let letterHeight = ceil(title.lineHeight)
         for section in 0..<cv.numberOfSections {
             let kind = UICollectionView.elementKindSectionHeader
             let header = UICollectionViewLayoutAttributes(
                 forSupplementaryViewOfKind: kind,
                 with: IndexPath(item: 0, section: section))
-            header.frame = CGRect(x: 0, y: y, width: width, height: 34)
+            header.frame = CGRect(x: 0, y: y, width: width, height: letterHeight)
             headers.append(header)
-            y += 44
+            y += letterHeight + 16
 
             let n = cv.numberOfItems(inSection: section)
             var row: [UICollectionViewLayoutAttributes] = []
@@ -714,7 +772,7 @@ final class KHLibraryAZGridContainer: UIView {
 
     override init(frame: CGRect) {
         let layout = KHLibraryAZLayout()
-        collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collection = KHLibraryCollectionView(frame: .zero, collectionViewLayout: layout)
         super.init(frame: frame)
         backgroundColor = .clear
         collection.backgroundColor = .clear
@@ -825,7 +883,7 @@ final class KHLibraryAZGridContainer: UIView {
                 Text(letter)
                     .font(.title3.bold())
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.horizontal, 16)
             }
             .margins(.all, 0)
@@ -1051,7 +1109,8 @@ private struct LibraryAZView: View, KHLibraryModeHost {
                     KHLibraryModeToggle(modeRaw: $modeRaw)
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+                .padding(.top, store.readsSettled && !store.signedIn ? 0 : 9)
+                .padding(.bottom, 12)
                 if mode == .cover {
                     KHLibraryCoverGrid(sections: sections)
                 } else {
@@ -1085,7 +1144,13 @@ private struct KHIndexedSeriesList: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITableView {
-        let table = UITableView(frame: .zero, style: .plain)
+        let table = KHLibraryTableView(frame: .zero, style: .plain)
+        // iOS adds its own padding above plain-table section headers.
+        // The Library controls the distance from the filters to the
+        // first letter itself.
+        table.sectionHeaderTopPadding = 0
+        table.sectionHeaderHeight = KHLibraryLetter.headerHeight(section: 0, traits: table.traitCollection)
+        table.estimatedSectionHeaderHeight = 40
         table.backgroundColor = UIColor(red: 11 / 255, green: 11 / 255, blue: 15 / 255, alpha: 1)
         table.sectionIndexColor = .white
         table.sectionIndexBackgroundColor = .clear
@@ -1126,6 +1191,40 @@ private struct KHIndexedSeriesList: UIViewRepresentable {
             sections[section].letter
         }
 
+        func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+            let header = UIView()
+            header.backgroundColor = UIColor(red: 11 / 255, green: 11 / 255, blue: 15 / 255, alpha: 1)
+            let label = UILabel()
+            label.text = sections[section].letter
+            label.font = KHLibraryLetter.font(tableView.traitCollection)
+            label.textColor = .secondaryLabel
+            label.accessibilityTraits = .header
+            label.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: header.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: header.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+                label.topAnchor.constraint(equalTo: header.topAnchor, constant: section == 0 ? 0 : 8)
+            ])
+            return header
+        }
+
+        func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+            KHLibraryLetter.headerHeight(section: section, traits: tableView.traitCollection)
+        }
+
+        func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat {
+            KHLibraryLetter.headerHeight(section: section, traits: tableView.traitCollection)
+        }
+
+        func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
+            .leastNormalMagnitude
+        }
+
+        func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
+            nil
+        }
+
         func sectionIndexTitles(for tableView: UITableView) -> [String]? {
             sections.map { $0.letter }
         }
@@ -1158,6 +1257,11 @@ private struct KHIndexedSeriesList: UIViewRepresentable {
                     }
                 }
             }
+            // Preserve the horizontal alignment supplied by the system.
+            var margins = cell.defaultContentConfiguration().directionalLayoutMargins
+            margins.top = 8
+            margins.bottom = 8
+            config.directionalLayoutMargins = margins
             cell.contentConfiguration = config
             cell.backgroundColor = .clear
             cell.accessoryType = .disclosureIndicator
@@ -1188,7 +1292,8 @@ private struct LibraryPublishersView: View {
                 Spacer()
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            .padding(.top, store.readsSettled && !store.signedIn ? 0 : 9)
+            .padding(.bottom, 12)
             let rows = khPublisherRows(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) },
                                        format: format)
             List {

@@ -137,7 +137,7 @@ struct NativeExploreView: View {
             // Breathing room between the category chips and the
             // filter/search bar (Noah, Dec 30 2026).
             .padding(.top, 12)
-            .padding(.bottom, 8)
+            .padding(.bottom, 16)
 
             Group {
                 if gsActive {

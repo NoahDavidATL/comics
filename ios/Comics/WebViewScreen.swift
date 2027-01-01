@@ -813,6 +813,14 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         if let window = view.window, let frame = Self.renderedTabBarFrame(in: window) {
             AppRouter.shared.updateSystemBar(frame: frame, windowSize: window.bounds.size, for: appTab)
         }
+        // Also follows the tab bar after the reader hides and restores it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.view.window else { return }
+            let router = AppRouter.shared
+            if let enabled = KHSearchNavigation.usesBottomNavigation(window, previous: router.bottomSearchNavigation) {
+                router.updateSearchNavigation(enabled)
+            }
+        }
         let form = AppRouter.shared.chromeForm
         let strip = Self.chromeStrip()
         if form != reportedChromeForm || strip != reportedChromeStrip {
