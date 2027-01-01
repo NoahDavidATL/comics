@@ -182,6 +182,7 @@ jobs:
             gold-progress) SUITE="ComicsUITests/GoldProgressScreenshotTests"; REQUIRED="01-native-events-progress 02-native-reading-order-progress" ;;
             character-page) SUITE="ComicsUITests/CharacterPageScreenshotTests"; REQUIRED="08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll 15-events-after-change 15-events-timeline-start" ;;
             home-hero-credits) SUITE="ComicsUITests/HomeHeroCreditsScreenshotTests"; REQUIRED="01-home 02-home-credits 03-home-credits-expanded 04-home-new-series" ;;
+            issue-rows) SUITE="ComicsUITests/IssueRowsScreenshotTests"; REQUIRED="01-issue-rows 03-issue-info-expanded" ;;
             explore-polish) SUITE="ComicsUITests/ExplorePolishScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 04-library-downloads 05-search 07-explore-characters 08-character" ;;
             *) SUITE="ComicsUITests/ScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 06-library-scrub-drag 06-library-scrub-tap 04-library-downloads 05-search 07-explore-characters 08-character" ;;
           esac

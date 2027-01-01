@@ -61,6 +61,9 @@ struct NativeSeriesView: View {
     @State private var flowStart: Int? = nil
     @State private var dlStartedFor: String? = nil
     @State private var confirmMarkAllUnread = false
+    /// CB-194: the one issue row whose inline info is open.
+    @State private var expandedIssuePath: String? = nil
+    @State private var coverViewerBook: KHBookRow? = nil
     @State private var seriesReadHeight: CGFloat = 44
     /// Item I: the Details panel lives in the ⋮ menu as a
     /// sheet now, not as an inline expander in the body.
@@ -259,6 +262,14 @@ struct NativeSeriesView: View {
                     loadFailed = !hadQuick
                     if books == nil { books = [] }
                 }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { coverViewerBook != nil },
+            set: { if !$0 { coverViewerBook = nil } }
+        )) {
+            if let b = coverViewerBook {
+                KHIssueCoverViewer(book: b) { coverViewerBook = nil }
             }
         }
         .fullScreenCover(item: Binding(
@@ -739,19 +750,15 @@ struct KHSeriesDetailsSheet: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(displayBooks, id: \.path) { book in
-                        NavigationLink {
-                            NativeIssueView(book: book, dir: dir,
-                                            seriesName: series?.n ?? pitch?.name ?? "")
-                        } label: {
-                            issueRow(book)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            KHIssueMenuItems(book: book, dir: dir,
-                                             seriesName: series?.n ?? pitch?.name ?? "")
-                        }
-                        Divider().background(Color.white.opacity(0.12))
-                            .padding(.leading, 76)
+                        // CB-194: +, download and info buttons on each row; a row
+                        // tap opens the reader instead of the separate issue page.
+                        KHIssueRowBlock(book: book, dir: dir,
+                                        seriesName: series?.n ?? pitch?.name ?? "",
+                                        expandedPath: $expandedIssuePath,
+                                        onOpen: { path in
+                                            khOpenIssue(path, router: router) { dismiss() }
+                                        },
+                                        onCover: { b in coverViewerBook = b })
                     }
                 }
             }

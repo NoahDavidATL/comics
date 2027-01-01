@@ -1,0 +1,461 @@
+import SwiftUI
+import UIKit
+
+// MARK: - CB-194: series list issue-row actions (Noah, Jan 1 2027)
+//
+// Every issue row in a series' list view carries three circled
+// buttons on the right, in the order + (My List), download, info.
+// The info button expands the row inline with the issue's cover,
+// credits, release date, description, Read Issue and Mark as Read.
+// Tapping the larger cover opens a full-screen high-resolution
+// cover viewer with Save Image. Tapping the row itself opens the
+// reader (the separate issue page is no longer pushed from rows).
+
+/// Download state of one issue, polled from the download manager.
+struct KHRowDownloadState: Equatable {
+    enum Kind { case idle, downloading, waiting, downloaded, failed }
+    var kind: Kind = .idle
+    var pct: Int = 0
+
+    static func current(_ path: String) -> KHRowDownloadState {
+        if OfflineComicStore.shared.has(path) { return KHRowDownloadState(kind: .downloaded, pct: 100) }
+        if let live = BackgroundDownloadManager.shared.liveStates()[path] {
+            switch live.state {
+            case "downloading": return KHRowDownloadState(kind: .downloading, pct: live.pct)
+            case "failed": return KHRowDownloadState(kind: .failed, pct: 0)
+            default: return KHRowDownloadState(kind: .waiting, pct: 0)
+            }
+        }
+        return KHRowDownloadState(kind: .idle, pct: 0)
+    }
+}
+
+private let khRowGreen = Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255)
+private let khRowGold = Color(red: 201 / 255, green: 162 / 255, blue: 39 / 255)
+
+/// One circled row button, matching the series page's circled + / download.
+private struct KHRowRing<Content: View>: View {
+    var done = false
+    var active = false
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        content()
+            .foregroundStyle(done ? khRowGreen : .white)
+            .frame(width: 36, height: 36)
+            .background(done ? khRowGreen.opacity(0.1) : (active ? Color.white.opacity(0.16) : Color.black.opacity(0.18)), in: Circle())
+            .overlay { Circle().strokeBorder(done ? khRowGreen : Color.white.opacity(0.72), lineWidth: 1.5) }
+            .contentShape(Circle())
+    }
+}
+
+/// The row plus its inline info panel.
+struct KHIssueRowBlock: View {
+    let book: KHBookRow
+    let dir: String
+    let seriesName: String
+    @Binding var expandedPath: String?
+    let onOpen: (String) -> Void
+    let onCover: (KHBookRow) -> Void
+
+    @ObservedObject private var store = NativeSearchStore.shared
+    @State private var dl = KHRowDownloadState()
+    @State private var showDoneMenu = false
+    @State private var confirmDelete = false
+
+    private var onList: Bool { store.savedList.contains("bk:" + book.path) }
+    private var state: KHReadState? { store.readsBooks[book.path] }
+    private var expanded: Bool { expandedPath == book.path }
+    private var meta: KHIssueMeta? { store.issMeta(forPath: book.path) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { onOpen(book.path) } label: { rowBody }
+                    .buttonStyle(.plain)
+                actions
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 12)
+            .padding(.vertical, 10)
+            if expanded {
+                KHIssueInlineInfo(book: book, dir: dir, seriesName: seriesName,
+                                  siblings: [], onOpen: onOpen, onCover: onCover)
+                    .transition(.opacity)
+            }
+            Divider().background(Color.white.opacity(0.12))
+                .padding(.leading, 76)
+        }
+        .contextMenu {
+            KHIssueMenuItems(book: book, dir: dir, seriesName: seriesName)
+        }
+        .onAppear { dl = KHRowDownloadState.current(book.path) }
+        .onReceive(Timer.publish(every: 0.8, on: .main, in: .common).autoconnect()) { _ in
+            let next = KHRowDownloadState.current(book.path)
+            if next != dl { dl = next }
+        }
+        .confirmationDialog(book.t, isPresented: $showDoneMenu, titleVisibility: .visible) {
+            Button("Read") { onOpen(book.path) }
+            Button("Delete Download", role: .destructive) { confirmDelete = true }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Delete \(book.t) from this device?", isPresented: $confirmDelete) {
+            Button("Delete Download", role: .destructive) {
+                BackgroundDownloadManager.shared.delete(path: book.path)
+                dl = KHRowDownloadState.current(book.path)
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var rowBody: some View {
+        let lgy = khLgyTag(book.path)
+        let label = khBookLabel(book.path, siblings: [], iss: store.iss ?? [:])
+        let partly = state != nil && state?.done != true && (state?.page ?? 0) > 1
+        return HStack(spacing: 12) {
+            KHRemoteImage(urlString: store.cardCoverURL(k: book.k, v: book.v))
+                .frame(width: 48, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(book.t)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    if !lgy.isEmpty {
+                        Text(lgy)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                if !label.isEmpty {
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                HStack(spacing: 6) {
+                    if let d = meta?.date, !d.isEmpty {
+                        Text(String(d.prefix(10)))
+                    }
+                    if dl.kind == .downloading {
+                        Text("· Downloading · \(dl.pct)%").foregroundStyle(khRowGreen)
+                    }
+                    if state?.done == true {
+                        Text("· Read")
+                    } else if partly {
+                        Text("· Partly Read").fontWeight(.semibold).foregroundStyle(khRowGold)
+                    }
+                    if onList {
+                        Text("· On My List")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.6))
+                if let state, !state.done, state.page > 1, state.pages > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.22))
+                            Rectangle().fill(Color.white)
+                                .frame(width: geo.size.width * CGFloat(state.page) / CGFloat(state.pages))
+                        }
+                    }
+                    .frame(height: 3)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Button {
+                store.toggleSavedBook(path: book.path)
+            } label: {
+                KHRowRing {
+                    KHFAIcon(def: onList ? KHFA.check : KHFA.plus, height: 13)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(onList ? "Remove from My List: \(book.t)" : "Add to My List: \(book.t)")
+
+            Button {
+                switch dl.kind {
+                case .downloaded:
+                    showDoneMenu = true
+                case .downloading, .waiting:
+                    BackgroundDownloadManager.shared.cancel(path: book.path)
+                case .idle, .failed:
+                    BackgroundDownloadManager.shared.start(
+                        BackgroundDownloadManager.Request(
+                            path: book.path, title: book.t, series: seriesName,
+                            seriesDir: dir, issueNum: khIssLabel(book.path),
+                            coverUrl: store.cardCoverURL(k: book.k, v: book.v) ?? "",
+                            smart: false, pages: meta?.pg))
+                }
+                dl = KHRowDownloadState.current(book.path)
+            } label: {
+                KHRowRing(done: dl.kind == .downloaded) {
+                    switch dl.kind {
+                    case .downloaded:
+                        KHFAIcon(def: KHFA.check, height: 14)
+                    case .downloading, .waiting:
+                        ZStack {
+                            Circle().stroke(Color.white.opacity(0.18), lineWidth: 2.5)
+                            Circle().trim(from: 0, to: max(0.03, CGFloat(dl.pct) / 100))
+                                .stroke(khRowGreen, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            RoundedRectangle(cornerRadius: 1.5).fill(Color.white).frame(width: 8, height: 8)
+                        }
+                        .padding(3)
+                    case .idle, .failed:
+                        KHFAIcon(def: KHFA.arrowDown, height: 14)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(dl.kind == .downloaded ? "Downloaded: \(book.t)" : "Download \(book.t)")
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    expandedPath = expanded ? nil : book.path
+                }
+            } label: {
+                KHRowRing(active: expanded) {
+                    KHFAIcon(def: KHFA.info, height: 14)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Info for \(book.t)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        }
+    }
+}
+
+/// Inline issue info under the row.
+struct KHIssueInlineInfo: View {
+    let book: KHBookRow
+    let dir: String
+    let seriesName: String
+    let siblings: [String]
+    let onOpen: (String) -> Void
+    let onCover: (KHBookRow) -> Void
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    private var meta: KHIssueMeta? { store.issMeta(forPath: book.path) }
+    private var state: KHReadState? { store.readsBooks[book.path] }
+
+    private var creatorNames: [String] {
+        var names = Set(store.kdCreators.map { $0.name })
+        for n in store.variantArtists.keys { names.insert(n) }
+        return Array(names)
+    }
+
+    private var kicker: String {
+        let pub = store.byDir[dir]?.p ?? ""
+        let no = khIssLabel(book.path)
+        let issue = no.hasPrefix("#") ? "Issue " + no : no
+        return [pub, issue].filter { !$0.isEmpty }.joined(separator: " · ").uppercased()
+    }
+
+    private var title: String {
+        var t = book.t
+        if let r = t.range(of: #"\s*#.*$"#, options: .regularExpression) { t.removeSubrange(r) }
+        return khPlain(t)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 16) {
+                Button { onCover(book) } label: {
+                    KHRemoteImage(urlString: store.coverCardURL(path: book.path)
+                        ?? store.cardCoverURL(k: book.k, v: book.v))
+                        .frame(width: 128, height: 194)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View the full-size cover of \(book.t)")
+                VStack(alignment: .leading, spacing: 6) {
+                    if !kicker.isEmpty {
+                        Text(kicker)
+                            .font(.caption.weight(.semibold))
+                            .kerning(1.2)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Text(title)
+                        .font(.title2.bold())
+                        .foregroundStyle(.white)
+                        .padding(.bottom, 6)
+                    if let w = meta?.w, !w.isEmpty { line("Written by", w, link: true) }
+                    if let a = meta?.a, !a.isEmpty { line("Art by", a, link: true) }
+                    if let c = meta?.cover, !c.isEmpty { line("Cover by", c, link: true) }
+                    if let d = meta?.date, !d.isEmpty { line("Released", khFullDate(d), link: false) }
+                }
+                Spacer(minLength: 0)
+            }
+            if let b = meta?.blurb, !b.isEmpty {
+                Text(b)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.86))
+            }
+            HStack(spacing: 10) {
+                Button { onOpen(book.path) } label: {
+                    Text(state?.done == true ? "Read Again" : (state?.page ?? 0) > 1 ? "Continue Reading" : "Read Issue")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 46)
+                        .background(Color.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                Button {
+                    Task { await store.setReads(paths: [book.path], read: state?.done != true) }
+                } label: {
+                    Label(state?.done == true ? "Mark as Unread" : "Mark as Read",
+                          systemImage: state?.done == true ? "arrow.uturn.backward.circle" : "checkmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 46)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 16)
+        .background(Color.white.opacity(0.035))
+    }
+
+    private func line(_ label: String, _ value: String, link: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 84, alignment: .leading)
+            if link {
+                KHCredText(text: value, names: creatorNames, role: khCreatorRoleLabel(label))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+            } else {
+                Text(value)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+            }
+        }
+    }
+}
+
+func khFullDate(_ iso: String) -> String {
+    let inFmt = DateFormatter()
+    inFmt.locale = Locale(identifier: "en_US_POSIX")
+    inFmt.timeZone = TimeZone(secondsFromGMT: 0)
+    inFmt.dateFormat = iso.count == 7 ? "yyyy-MM" : "yyyy-MM-dd"
+    guard let d = inFmt.date(from: String(iso.prefix(iso.count == 7 ? 7 : 10))) else { return iso }
+    let out = DateFormatter()
+    out.locale = Locale(identifier: "en_US")
+    out.timeZone = TimeZone(secondsFromGMT: 0)
+    out.dateFormat = iso.count == 7 ? "MMMM yyyy" : "MMMM d, yyyy"
+    return out.string(from: d)
+}
+
+/// Full-screen high-resolution cover viewer with Save Image.
+struct KHIssueCoverViewer: View {
+    let book: KHBookRow
+    let onClose: () -> Void
+    @ObservedObject private var store = NativeSearchStore.shared
+    @State private var full: UIImage? = nil
+    @State private var loading = true
+    @State private var saving = false
+    @State private var saveError = false
+    @State private var shareItems: [Any]? = nil
+
+    var body: some View {
+        ZStack {
+            Color(red: 5 / 255, green: 5 / 255, blue: 7 / 255).ignoresSafeArea()
+            VStack(spacing: 8) {
+                HStack {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .overlay { Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1.5) }
+                    }
+                    .accessibilityLabel("Close")
+                    Spacer()
+                    VStack(spacing: 2) {
+                        Text(book.t).font(.headline).foregroundStyle(.white).lineLimit(1)
+                        if let c = store.issMeta(forPath: book.path)?.cover, !c.isEmpty {
+                            Text("Cover by \(c)").font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Color.clear.frame(width: 44, height: 44)
+                }
+                .padding(.horizontal, 14)
+                ZStack {
+                    if let full {
+                        Image(uiImage: full).resizable().scaledToFit()
+                    } else {
+                        KHRemoteImage(urlString: store.coverCardURL(path: book.path)
+                            ?? store.cardCoverURL(k: book.k, v: book.v))
+                            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    }
+                    if loading { ProgressView().tint(.white) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 16)
+                Button { save() } label: {
+                    HStack(spacing: 8) {
+                        if saving {
+                            ProgressView().tint(.black)
+                        } else {
+                            Image(systemName: "arrow.down")
+                        }
+                        Text("Save Image")
+                    }
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 28)
+                    .frame(minHeight: 46)
+                    .background(Color.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(saving)
+                .accessibilityLabel(saving ? "Saving full-resolution image" : "Save Image")
+                .padding(.bottom, 18)
+            }
+        }
+        .task {
+            if let u = khGalleryHiresURL(path: book.path, size: "full"),
+               let req = store.imageRequest(u),
+               let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let img = UIImage(data: data) {
+                full = img
+            }
+            loading = false
+        }
+        .sheet(isPresented: Binding(get: { shareItems != nil }, set: { if !$0 { shareItems = nil } })) {
+            if let shareItems { KHShareSheet(items: shareItems) }
+        }
+        .alert("Couldn't Save the Full-Resolution Cover", isPresented: $saveError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The full-resolution image could not be downloaded. Try Save Image again.")
+        }
+    }
+
+    private func save() {
+        guard !saving else { return }
+        saving = true
+        Task {
+            let file = await KHGallerySave.fullResFile(path: book.path, variantURL: "", name: book.t)
+            await MainActor.run {
+                saving = false
+                if let file { shareItems = [file] } else { saveError = true }
+            }
+        }
+    }
+}
