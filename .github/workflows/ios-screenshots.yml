@@ -188,7 +188,7 @@ jobs:
           esac
           echo "SUITE_REQUIRED=$REQUIRED" >> "$GITHUB_ENV"
           set +e
-          run_tests -only-testing:"$SUITE"
+          run_tests -only-testing:"$SUITE" -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests
           STATUS=$?
           MISSING=0
           for f in $REQUIRED; do
@@ -200,7 +200,7 @@ jobs:
             xcrun simctl boot "$UDID" || true
             xcrun simctl bootstatus "$UDID" -b || true
             mv screenshots.xcresult screenshots-first.xcresult 2>/dev/null || true
-            run_tests -only-testing:"$SUITE"
+            run_tests -only-testing:"$SUITE" -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests
             STATUS=$?
           fi
           echo "uitest_status=$STATUS" >> "$GITHUB_ENV"

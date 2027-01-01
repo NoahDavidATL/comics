@@ -96,8 +96,27 @@ struct KHHomeSnapshot {
     var feed: [KHFeedItem] = []
 }
 
+private struct KHHomeViewportSizeKey: EnvironmentKey {
+    static let defaultValue: CGSize = .zero
+}
+
+extension EnvironmentValues {
+    var khHomeViewportSize: CGSize {
+        get { self[KHHomeViewportSizeKey.self] }
+        set { self[KHHomeViewportSizeKey.self] = newValue }
+    }
+}
+
+/// Two-column showcase when the laid-out Home viewport is wider than it is tall.
+/// Uses the view's own size, which SwiftUI updates on rotation and fold changes.
+/// UIScreen.main.bounds is not layout state and can stay portrait-shaped.
+func khHeroUsesColumns(_ size: CGSize) -> Bool {
+    size.width > size.height && size.width >= 600
+}
+
 struct NativeHomeView: View {
     @ObservedObject private var store = NativeSearchStore.shared
+    @State private var homeViewport: CGSize = .zero
     @ObservedObject private var router = AppRouter.shared
     @State private var snapshot: KHHomeSnapshot? = nil
     @State private var snapshotGeneration = -1
@@ -131,6 +150,12 @@ struct NativeHomeView: View {
         }
         }
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+        .onGeometryChange(for: CGSize.self) { proxy in proxy.size } action: { size in
+            if size.width > 0, size.height > 0, size != homeViewport {
+                homeViewport = size
+            }
+        }
+        .environment(\.khHomeViewportSize, homeViewport)
         .onAppear { rebuildIfNeeded(); consumeContinueShortcut() }
         .onChange(of: store.generation) { _, _ in rebuildIfNeeded() }
         .onChange(of: router.continueShortcutToken) { _, _ in consumeContinueShortcut() }
@@ -1315,7 +1340,17 @@ struct HeroCardView: View {
         return khHeroFocalOverride(id: pitch.id, fallback: f)
     }
 
-    private var wideHero: Bool { UIScreen.main.bounds.width > UIScreen.main.bounds.height }
+    @Environment(\.khHomeViewportSize) private var homeViewportSize
+    private var wideHero: Bool {
+        if homeViewportSize.width > 0, homeViewportSize.height > 0 {
+            return khHeroUsesColumns(homeViewportSize)
+        }
+        // Before the first layout pass, fall back to the window's laid-out bounds.
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow }) ?? scenes.first?.windows.first
+        let size = window?.bounds.size ?? .zero
+        return khHeroUsesColumns(size)
+    }
 
     var body: some View {
         Group {
@@ -1407,44 +1442,11 @@ struct HeroCardView: View {
     /// reading. Build 101: the column frames the text
     /// block BELOW the art instead of the overlay stack.
     private var column: (leading: Double, trailing: Double, width: Double) {
-        if !wideHero {
-            return khHeroStackedTextColumn(
-                cardWidth: textAreaWidth,
-                railSide: router.systemBarReading?.side,
-                railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0),
-                trailingSafeInset: trailingSafeInset,
-                cardTrailingGap: cardTrailingGap,
-                artworkWidth: measuredCardWidth)
-        }
-        var side = router.systemBarReading?.side
-        var strip = Double(router.systemBarReading?.occupiedStrip ?? 0)
-        // The closed Duo's rail is on the trailing edge. If the
-        // bar reading has not classified the rail yet, a large
-        // trailing safe-area inset is the same strip.
-        if side == nil && trailingSafeInset >= 44 {
-            side = .trailing
-            strip = max(strip, trailingSafeInset)
-        }
-        var col = khHeroTextColumn(
-            cardWidth: textAreaWidth,
-            railSide: side,
-            railStrip: strip)
-        if side == .trailing && strip > 0 {
-            // The text block already adds 12pt outside the
-            // column. Clear the rail from the window's trailing
-            // edge, including when the card itself is flush
-            // with that edge.
-            let need = khHeroRailTrailingInset(
-                strip: strip,
-                outerTrailing: 12,
-                cardTrailingGap: cardTrailingGap)
-            if need > col.trailing {
-                let extra = need - col.trailing
-                col.trailing = need
-                col.width = max(0, col.width - extra)
-            }
-        }
-        return col
+        // Equal insets on both sides. The right rail sits outside the
+        // showcase, so the text and credits bar must not reserve a gutter.
+        let leading = 16.0
+        let trailing = 16.0
+        return (leading, trailing, max(0, textAreaWidth - leading - trailing))
     }
 
     /// The hero's open action (web's data-hseries on the
@@ -1506,7 +1508,7 @@ struct HeroCardView: View {
                 }
             }
             .overlay(alignment: khHeroLogoPlacement(for: pitch.id).alignment) {
-                if !wideHero, isCustom, let logoURL {
+                if isCustom, let logoURL {
                     let place = khHeroLogoPlacement(for: pitch.id)
                     KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
                         .frame(width: logoW * place.scale,
@@ -1517,7 +1519,7 @@ struct HeroCardView: View {
                 }
             }
             .overlay(alignment: KHHeroLogoPlacement.parse(khHeroLogo2Codes[pitch.id]).alignment) {
-                if !wideHero, let code = khHeroLogo2Codes[pitch.id] {
+                if let code = khHeroLogo2Codes[pitch.id] {
                     let place = KHHeroLogoPlacement.parse(code)
                     KHRemoteImage(urlString: khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo2&v=21", contentMode: .fit, maxPixelSize: 900)
                         .frame(width: logoW * place.scale,
@@ -1588,7 +1590,7 @@ struct HeroCardView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if wideHero, let logoURL {
+                if false, wideHero, let logoURL {
                     let place = khHeroLogoPlacement(for: pitch.id)
                     KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
                         .frame(width: min(CGFloat(textAreaWidth) * 0.72, 280) * place.scale,
@@ -1779,8 +1781,7 @@ struct HeroCardView: View {
         // Stacked (open Duo portrait, closed phones): fill the card.
         // A fixed column width could stay at the side-by-side half
         // width, which left the description at about half the screen.
-        .frame(width: wideHero ? CGFloat(column.width) : nil, alignment: .leading)
-        .frame(maxWidth: wideHero ? nil : .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, column.leading)
         .padding(.trailing, column.trailing)
         .padding(.vertical, 14)
@@ -2449,7 +2450,17 @@ struct EditionHeroView: View {
     /// it) stands alone with nothing overlaid on it, and
     /// the text block sits below it on the card's
     /// background.
-    private var wideHero: Bool { UIScreen.main.bounds.width > UIScreen.main.bounds.height }
+    @Environment(\.khHomeViewportSize) private var homeViewportSize
+    private var wideHero: Bool {
+        if homeViewportSize.width > 0, homeViewportSize.height > 0 {
+            return khHeroUsesColumns(homeViewportSize)
+        }
+        // Before the first layout pass, fall back to the window's laid-out bounds.
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow }) ?? scenes.first?.windows.first
+        let size = window?.bounds.size ?? .zero
+        return khHeroUsesColumns(size)
+    }
 
     var body: some View {
         Group {
@@ -2523,44 +2534,11 @@ struct EditionHeroView: View {
     /// local hero (khHeroTextColumn), now framing the
     /// text block below the art.
     private var column: (leading: Double, trailing: Double, width: Double) {
-        if !wideHero {
-            return khHeroStackedTextColumn(
-                cardWidth: textAreaWidth,
-                railSide: router.systemBarReading?.side,
-                railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0),
-                trailingSafeInset: trailingSafeInset,
-                cardTrailingGap: cardTrailingGap,
-                artworkWidth: measuredCardWidth)
-        }
-        var side = router.systemBarReading?.side
-        var strip = Double(router.systemBarReading?.occupiedStrip ?? 0)
-        // The closed Duo's rail is on the trailing edge. If the
-        // bar reading has not classified the rail yet, a large
-        // trailing safe-area inset is the same strip.
-        if side == nil && trailingSafeInset >= 44 {
-            side = .trailing
-            strip = max(strip, trailingSafeInset)
-        }
-        var col = khHeroTextColumn(
-            cardWidth: textAreaWidth,
-            railSide: side,
-            railStrip: strip)
-        if side == .trailing && strip > 0 {
-            // The text block already adds 12pt outside the
-            // column. Clear the rail from the window's trailing
-            // edge, including when the card itself is flush
-            // with that edge.
-            let need = khHeroRailTrailingInset(
-                strip: strip,
-                outerTrailing: 12,
-                cardTrailingGap: cardTrailingGap)
-            if need > col.trailing {
-                let extra = need - col.trailing
-                col.trailing = need
-                col.width = max(0, col.width - extra)
-            }
-        }
-        return col
+        // Equal insets on both sides. The right rail sits outside the
+        // showcase, so the text and credits bar must not reserve a gutter.
+        let leading = 16.0
+        let trailing = 16.0
+        return (leading, trailing, max(0, textAreaWidth - leading - trailing))
     }
 
     /// Build 105, Item 24 (Noah: "The word one shot is
@@ -2596,7 +2574,7 @@ struct EditionHeroView: View {
                 KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: khHeroFocalOverride(id: pitch.id, fallback: focalY))
             }
             .overlay(alignment: khHeroLogoPlacement(for: pitch.id).alignment) {
-                if !wideHero, let logoURL {
+                if let logoURL {
                     let place = khHeroLogoPlacement(for: pitch.id)
                     KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
                         .frame(width: logoW * place.scale,
@@ -2607,7 +2585,7 @@ struct EditionHeroView: View {
                 }
             }
             .overlay(alignment: KHHeroLogoPlacement.parse(khHeroLogo2Codes[pitch.id]).alignment) {
-                if !wideHero, let code = khHeroLogo2Codes[pitch.id] {
+                if let code = khHeroLogo2Codes[pitch.id] {
                     let place = KHHeroLogoPlacement.parse(code)
                     KHRemoteImage(urlString: khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo2&v=21", contentMode: .fit, maxPixelSize: 900)
                         .frame(width: logoW * place.scale,
@@ -2677,7 +2655,7 @@ struct EditionHeroView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                if wideHero, let logoURL {
+                if false, wideHero, let logoURL {
                     let place = khHeroLogoPlacement(for: pitch.id)
                     KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
                         .frame(width: min(CGFloat(textAreaWidth) * 0.72, 280) * place.scale,
@@ -2819,8 +2797,7 @@ struct EditionHeroView: View {
         // Stacked (open Duo portrait, closed phones): fill the card.
         // A fixed column width could stay at the side-by-side half
         // width, which left the description at about half the screen.
-        .frame(width: wideHero ? CGFloat(column.width) : nil, alignment: .leading)
-        .frame(maxWidth: wideHero ? nil : .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, column.leading)
         .padding(.trailing, column.trailing)
         .padding(.vertical, 14)

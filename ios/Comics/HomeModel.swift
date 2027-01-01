@@ -3429,6 +3429,15 @@ func khShowcasePill(_ p: KHPitch, seriesName: String?, seriesCount: Int,
 /// event pitches the web shows p.n as a parts count only in
 /// heroMore — the tag line itself carries no parts text, and
 /// a count of 1 is never shown anywhere (item 19).
+
+/// Same signal as the Home New Series row: pitch.new within the last 28 days,
+/// and not a one-shot. sheetOnly is not used here because the edition pitch
+/// for a new ongoing series can be marked sheetOnly in the catalog.
+func khPitchIsNewSeries(_ p: KHPitch, today: String = khNYDay()) -> Bool {
+    guard !p.oneShot, !p.ev, let nd = p.new, !nd.isEmpty else { return false }
+    return nd <= today && khDayDiff(from: nd, to: today) < 28
+}
+
 func khHeroMeta(_ p: KHPitch, series: KHSeriesLite?) -> String {
     var meta: String
     if !p.kicker.isEmpty {
@@ -3449,6 +3458,9 @@ func khHeroMeta(_ p: KHPitch, series: KHSeriesLite?) -> String {
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { $0.caseInsensitiveCompare("New Series") != .orderedSame }
         .joined(separator: " \u{00B7} ")
+    if khPitchIsNewSeries(p) {
+        return "New Series"
+    }
     if p.oneShot {
         // The One-Shot label already identifies the format; omit redundant
         // counts, including a bare fallback count when there is no kicker.

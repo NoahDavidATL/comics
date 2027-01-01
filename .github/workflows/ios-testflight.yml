@@ -68,6 +68,23 @@ jobs:
             -only-testing:ComicsTests \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Fail if the landscape showcase is stacked
+        working-directory: ios
+        run: |
+          # UI gate before archive/upload. Prefer an iPhone Duo simulator.
+          # The test rotates to landscape and fails when the Home showcase
+          # is stacked, using the laid-out window size (open Duo landscape
+          # content beside the right rail is about 930x720pt).
+          LIST=$(xcrun simctl list devices available)
+          UDID=$(echo "$LIST" | grep -i 'duo' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()' || true)
+          if [ -z "$UDID" ]; then
+            UDID=$(echo "$LIST" | grep -i 'iphone' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()')
+          fi
+          echo "Landscape layout test on simulator $UDID"
+          echo "$LIST" | grep "$UDID" || true
+          test -n "$UDID"
+          xcodebuild test             -project Comics.xcodeproj             -scheme Comics             -destination "platform=iOS Simulator,id=$UDID"             -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests             CODE_SIGNING_ALLOWED=NO
+
       - name: Import the Apple Distribution certificate
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
