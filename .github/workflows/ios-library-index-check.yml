@@ -1,5 +1,7 @@
 name: iOS Library Index Check
 on:
+  push:
+    branches: [cb/library-index-test]
   workflow_dispatch:
 permissions:
   contents: read
