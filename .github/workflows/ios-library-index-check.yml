@@ -1,0 +1,48 @@
+name: iOS Library Index Check
+on:
+  push:
+    branches: [cb/library-index-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      COMICS_BUNDLE_ID: com.kody.comics
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run library index checks
+        working-directory: ios
+        run: |
+          set -o pipefail
+          ICON=Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          [ -f "$ICON" ] || base64 --decode < "$ICON.b64" > "$ICON"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          UDID=$(xcrun simctl list devices available | grep -i 'duo' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()' || true)
+          if [ -z "$UDID" ]; then
+            UDID=$(xcrun simctl list devices available | grep -i 'iphone' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()')
+          fi
+          test -n "$UDID"
+          xcrun simctl boot "$UDID" || true
+          mkdir -p "$GITHUB_WORKSPACE/collected"
+          TEST_RUNNER_SCREENSHOT_DIR="$GITHUB_WORKSPACE/collected" xcodebuild test \
+            -project Comics.xcodeproj -scheme Comics \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -only-testing:ComicsTests/LibraryIndexTests \
+            CODE_SIGNING_ALLOWED=NO
+          TEST_RUNNER_SCREENSHOT_DIR="$GITHUB_WORKSPACE/collected" xcodebuild test \
+            -project Comics.xcodeproj -scheme ComicsScreenshots \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -only-testing:ComicsUITests/LibraryIndexScrubUITests \
+            -parallel-testing-enabled NO \
+            -collect-test-diagnostics never \
+            CODE_SIGNING_ALLOWED=NO
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: library-index-screenshots
+          path: collected/
+          if-no-files-found: ignore
