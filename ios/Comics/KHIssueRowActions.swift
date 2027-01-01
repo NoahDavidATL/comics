@@ -110,10 +110,10 @@ struct KHIssueRowBlock: View {
     private var rowBody: some View {
         let lgy = khLgyTag(book.path)
         let label = khBookLabel(book.path, siblings: [], iss: store.iss ?? [:])
-        let partly = state != nil && state?.done != true && (state?.page ?? 0) > 1
         return HStack(spacing: 12) {
             KHRemoteImage(urlString: store.cardCoverURL(k: book.k, v: book.v))
                 .frame(width: 48, height: 72)
+                .overlay(alignment: .bottom) { KHReadBar(path: book.path, height: 4) }
                 .clipShape(RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -126,6 +126,12 @@ struct KHIssueRowBlock: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.55))
                     }
+                    if khIssueIsNew(path: book.path, date: meta?.date, state: state) {
+                        Text("NEW")
+                            .font(.caption2.weight(.bold))
+                            .kerning(0.6)
+                            .foregroundStyle(Color(red: 0xB3 / 255, green: 0x26 / 255, blue: 0x1E / 255))
+                    }
                 }
                 if !label.isEmpty {
                     Text(label)
@@ -137,29 +143,11 @@ struct KHIssueRowBlock: View {
                         Text(String(d.prefix(10)))
                     }
                     if dl.kind == .downloading {
-                        Text("· Downloading · \(dl.pct)%").foregroundStyle(khRowGreen)
-                    }
-                    if state?.done == true {
-                        Text("· Read")
-                    } else if partly {
-                        Text("· Partly Read").fontWeight(.semibold).foregroundStyle(khRowGold)
-                    }
-                    if onList {
-                        Text("· On My List")
+                        Text((meta?.date?.isEmpty == false ? "· " : "") + "Downloading \(dl.pct)%").foregroundStyle(khRowGreen)
                     }
                 }
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.6))
-                if let state, !state.done, state.page > 1, state.pages > 0 {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Rectangle().fill(Color.white.opacity(0.22))
-                            Rectangle().fill(Color.white)
-                                .frame(width: geo.size.width * CGFloat(state.page) / CGFloat(state.pages))
-                        }
-                    }
-                    .frame(height: 3)
-                }
             }
             Spacer(minLength: 0)
         }
@@ -229,6 +217,50 @@ struct KHIssueRowBlock: View {
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         }
     }
+}
+
+
+/// v5: reading status shows only as a bar along the bottom edge of the cover.
+/// Full-width green when read, gold filled to the fraction read when partly
+/// read (faint dark track behind), nothing when unread.
+struct KHReadBar: View {
+    let path: String
+    var height: CGFloat = 4
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    var body: some View {
+        let st = store.readsBooks[path]
+        if let st, st.done {
+            Rectangle().fill(Color(red: 0x34 / 255, green: 0xC7 / 255, blue: 0x59 / 255))
+                .frame(height: height)
+        } else if let st, st.page > 1 {
+            let frac: CGFloat = st.pages > 0 ? max(0.03, min(1, CGFloat(st.page) / CGFloat(st.pages))) : 0.05
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.black.opacity(0.45))
+                    Rectangle().fill(Color(red: 0xC9 / 255, green: 0xA2 / 255, blue: 0x27 / 255))
+                        .frame(width: geo.size.width * frac)
+                }
+            }
+            .frame(height: height)
+        }
+    }
+}
+
+/// NEW: released within the past 30 days (by calendar day) and not started or read.
+func khIssueIsNew(path: String, date: String?, state: KHReadState?) -> Bool {
+    if let state, state.done || state.page > 1 { return false }
+    guard let date, date.count >= 7 else { return false }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = TimeZone(secondsFromGMT: 0)
+    f.dateFormat = "yyyy-MM-dd"
+    let ds = date.count == 7 ? String(date.prefix(7)) + "-01" : String(date.prefix(10))
+    guard let d = f.date(from: ds) else { return false }
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(secondsFromGMT: 0)!
+    let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: Date())).day ?? 999
+    return days >= -2 && days <= 30
 }
 
 /// Inline issue info under the row.
@@ -334,7 +366,7 @@ struct KHIssueInlineInfo: View {
                 .foregroundStyle(.white.opacity(0.55))
                 .frame(width: 84, alignment: .leading)
             if link {
-                KHCredText(text: value, names: creatorNames, role: khCreatorRoleLabel(label))
+                KHCredText(text: value, names: creatorNames, role: khCreatorRoleLabel(label), subtleUnderline: true)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
             } else {

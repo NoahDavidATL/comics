@@ -1141,17 +1141,9 @@ struct ContinueCardView: View {
                     KHRemoteImage(urlString: store.coverCardURL(path: item.path) ?? store.savedCoverURL(path: item.path))
                         .frame(width: 108, height: 162)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Rectangle().fill(Color.white.opacity(0.25))
-                            Rectangle().fill(Color.white)
-                                .frame(width: geo.size.width * CGFloat(item.pct) / 100)
-                        }
-                    }
-                    .frame(height: 3)
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 5)
+                    KHReadBar(path: item.path, height: 5)
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
                 Text(item.title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
@@ -2042,6 +2034,9 @@ struct IssueCardView: View {
                     KHRemoteImage(urlString: card.imageURL
                         ?? (card.issuePath.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) }))
                         .frame(width: 108, height: 162)
+                        .overlay(alignment: .bottom) {
+                            if let path = card.issuePath { KHReadBar(path: path, height: 5) }
+                        }
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     if let badge = card.badge {
                         Text(badge)
@@ -2058,11 +2053,6 @@ struct IssueCardView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                    if card.done {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    }
                 }
                 .frame(width: 108, alignment: .leading)
                 if !card.subtitle.isEmpty {

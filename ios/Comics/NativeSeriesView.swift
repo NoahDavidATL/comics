@@ -1113,6 +1113,8 @@ struct KHCredText: View {
     let names: [String]
     /// Known role of this credit line, when the label is outside the text.
     var role: String? = nil
+    /// Expanded issue info: a faint underline instead of a solid one.
+    var subtleUnderline: Bool = false
     @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
@@ -1138,8 +1140,13 @@ struct KHCredText: View {
                                 router.openFromNativeExplore(["kind": "creatorAny", "name": name]) { _ in }
                             }
                         } label: {
-                            Text(seg.text)
-                                .underline()
+                            if subtleUnderline {
+                                Text(seg.text)
+                                    .underline(true, color: Color.white.opacity(0.38))
+                            } else {
+                                Text(seg.text)
+                                    .underline()
+                            }
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.white)
