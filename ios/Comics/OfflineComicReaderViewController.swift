@@ -105,6 +105,12 @@ final class OfflineComicReaderViewController: UIViewController {
     private var pageSwipe: UIPanGestureRecognizer?
     private let dimView = KHPanelDimView()
     private var swipeStartedAt: TimeInterval = 0
+    private let guidedContainer = UIView()
+    private let guidedImage = UIImageView()
+    private var guidedPage: PDFPage?
+    private var guidedLayoutSize: CGSize = .zero
+    private var fillPanStart: CGRect = .zero
+    private var fillPanMoved = false
     private var stepsByPage: [Int: KHPageSteps] = [:]   // 0-based page index
     private var stepWaiters: [Int: [() -> Void]] = [:]
     private var framing = false
@@ -178,9 +184,17 @@ final class OfflineComicReaderViewController: UIViewController {
         pdfView.addGestureRecognizer(swipe)
         pageSwipe = swipe
 
+        guidedContainer.isUserInteractionEnabled = false
+        guidedContainer.clipsToBounds = true
+        guidedContainer.backgroundColor = bg
+        guidedContainer.isHidden = true
+        guidedImage.contentMode = .scaleToFill
+        guidedContainer.addSubview(guidedImage)
+        view.insertSubview(guidedContainer, aboveSubview: pdfView)
+
         dimView.isUserInteractionEnabled = false
         dimView.backgroundColor = .clear
-        view.insertSubview(dimView, aboveSubview: pdfView)
+        view.insertSubview(dimView, aboveSubview: guidedContainer)
 
         NotificationCenter.default.addObserver(
             self,
@@ -509,6 +523,9 @@ final class OfflineComicReaderViewController: UIViewController {
     private var laidOutDuo: Bool? = nil
 
     private func configureReaderMode() {
+        if mode != "guided" && !fill {
+            hideGuidedPage()
+        }
         if mode == "guided" || fill {
             pdfView.usePageViewController(false, withViewOptions: nil)
             pdfView.displayMode = .singlePage
@@ -569,6 +586,14 @@ final class OfflineComicReaderViewController: UIViewController {
     private func updatePageIndicator() {
         guard let doc = pdfDocument, let current = pdfView.currentPage else { return }
         let idx = doc.index(for: current)
+        if mode == "guided" || fill {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.mode == "guided" || self.fill,
+                      let cur = self.pdfView.currentPage,
+                      self.guidedPage !== cur else { return }
+                self.frameCurrentStep()
+            }
+        }
         let total = doc.pageCount
         if mode == "guided", let steps = stepsByPage[idx], !steps.panels.isEmpty {
             pageLabel.text = "Page \(idx + 1) of \(total) · Panel \(min(panelIndex, steps.panels.count - 1) + 1) of \(steps.panels.count)"
@@ -581,6 +606,8 @@ final class OfflineComicReaderViewController: UIViewController {
         let atEnd: Bool
         if mode == "guided", let steps = stepsByPage[idx] {
             atEnd = idx >= total - 1 && panelIndex >= steps.panels.count - 1
+        } else if duoActiveNow() {
+            atEnd = khSpreadStep(page: idx + 1, pageCount: total, dir: 1) == nil
         } else {
             atEnd = idx >= total - 1
         }
@@ -630,18 +657,28 @@ final class OfflineComicReaderViewController: UIViewController {
     /// until the saved page is actually showing.
     private func finishResumeIfShowing() {
         guard let want = pendingResumeIndex, let doc = pdfDocument,
-              let cur = pdfView.currentPage, doc.index(for: cur) == want else { return }
+              let cur = pdfView.currentPage, showsResumePage(doc.index(for: cur), want) else { return }
         pendingResumeIndex = nil
         resumeSettled = true
         if mode == "guided" || fill { frameCurrentStep() }
         updatePageIndicator()
     }
 
+    private func showsResumePage(_ current: Int, _ wanted: Int) -> Bool {
+        if current == wanted { return true }
+        guard duoActiveNow() else { return false }
+        func first(_ i: Int) -> Int {
+            if i == 0 { return 0 }
+            return i % 2 == 1 ? i : i - 1
+        }
+        return current >= 0 && first(current) == first(wanted)
+    }
+
     private func applyPendingResume() {
         guard let idx = pendingResumeIndex, let doc = pdfDocument,
               idx > 0, idx < doc.pageCount, let page = doc.page(at: idx) else { return }
         let current = pdfView.currentPage.map { doc.index(for: $0) } ?? -1
-        if current != idx {
+        if !showsResumePage(current, idx) {
             pdfView.go(to: page)
         }
     }
@@ -649,18 +686,27 @@ final class OfflineComicReaderViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         dimView.frame = pdfView.frame
+        guidedContainer.frame = pdfView.frame
         guard pdfDocument != nil else { return }
         // The first layout is when the real size is known. A reader
         // opened already wide must switch to two-page view then,
         // because viewDidLoad can run before the size is set.
         let duo = duoActiveNow()
+        let showingDuo = pdfView.displayMode == .twoUp
         if laidOutDuo != duo {
             laidOutDuo = duo
+        }
+        if showingDuo != duo {
             let idx = pdfView.currentPage.flatMap { pdfDocument?.index(for: $0) }
                 ?? pendingResumeIndex ?? 0
             configureReaderMode()
             if let page = pdfDocument?.page(at: idx) { pdfView.go(to: page) }
             applyPendingResume()
+        }
+        if (mode == "guided" || fill), pendingResumeIndex == nil,
+           guidedLayoutSize != pdfView.bounds.size, pdfView.bounds.width > 0 {
+            guidedLayoutSize = pdfView.bounds.size
+            frameCurrentStep()
         }
         if pendingResumeIndex != nil {
             // Keep holding until the delayed settle: PDFKit can
@@ -675,7 +721,7 @@ final class OfflineComicReaderViewController: UIViewController {
 
     @objc private func pageDidChange() {
         if let want = pendingResumeIndex, let doc = pdfDocument, let cur = pdfView.currentPage,
-           doc.index(for: cur) != want {
+           !showsResumePage(doc.index(for: cur), want) {
             // Document setup reported page 1 before the resume
             // jump stuck. Put the saved page back and do not
             // record page 1 as the new position.
@@ -878,116 +924,112 @@ final class OfflineComicReaderViewController: UIViewController {
         }
     }
 
-    /// Frame the current step: the web's apply() math — the rect
-    /// scaled to fit the view with a 6pt margin (safe-area aware
-    /// in portrait), centered, as a PDFView destination zoom.
-    /// Fill Screen frames the whole page at cover scale instead.
+    /// Render Guided View and Fill Screen as a page image whose
+    /// position and size we control directly, like the web reader.
+    /// PDFKit destinations alone left the Guided page at full view.
     private func frameCurrentStep() {
-        guard let page = pdfView.currentPage else { return }
-        let bounds = page.bounds(for: .mediaBox)
+        guard let page = pdfView.currentPage, let doc = pdfDocument else { return }
+        guard mode == "guided" || fill else {
+            hideGuidedPage()
+            return
+        }
         let vw = Double(pdfView.bounds.width), vh = Double(pdfView.bounds.height)
-        guard vw > 0, vh > 0, bounds.width > 0, bounds.height > 0 else { return }
-        if fill {
-            let s = max(vw / Double(bounds.width), vh / Double(bounds.height))
-            let dest = PDFDestination(page: page, at: CGPoint(x: 0, y: bounds.height))
-            dest.zoom = CGFloat(min(s, 8))
-            framing = true
-            pdfView.go(to: dest)
-            framing = false
-            updatePanelDim(animated: false)
-            return
-        }
-        guard mode == "guided",
-              let doc = pdfDocument,
-              let steps = stepsByPage[doc.index(for: page)],
-              !steps.panels.isEmpty else { return }
-        framedPageIndex = doc.index(for: page)
-        let r = steps.panels[min(panelIndex, steps.panels.count - 1)]
-        let m = 6.0
-        let rw = r.w * Double(bounds.width), rh = r.h * Double(bounds.height)
-        var areaTop = m, areaBottom = vh - m
-        if pdfView.bounds.height > pdfView.bounds.width {
-            areaTop = max(m, Double(view.safeAreaInsets.top))
-            areaBottom = vh - max(m, Double(view.safeAreaInsets.bottom))
-        }
-        let s = min((vw - 2 * m) / rw, max(1, areaBottom - areaTop) / rh)
-        let scale = min(s, 8)
-        let visW = vw / scale, visH = vh / scale
-        let cx = (r.x + r.w / 2) * Double(bounds.width)
-        let cyTop = (r.y + r.h / 2) * Double(bounds.height)
-        var tlX = cx - visW / 2, tlY = cyTop - visH / 2
-        tlX = min(max(tlX, 0), max(0, Double(bounds.width) - visW))
-        tlY = min(max(tlY, 0), max(0, Double(bounds.height) - visH))
-        let dest = PDFDestination(page: page,
-                                  at: CGPoint(x: tlX, y: Double(bounds.height) - tlY))
-        dest.zoom = CGFloat(scale)
-        animateGuidedJump(to: dest, page: page, rect: r, bounds: bounds)
-        updatePanelDim(animated: true, panel: r, page: page)
-    }
-
-    /// Smooth zoom into a panel: show the previous view as a
-    /// snapshot and scale it so the panel grows into place over
-    /// 400 ms, matching the web sheet transition, then reveal the
-    /// framed page underneath.
-    private func animateGuidedJump(to dest: PDFDestination, page: PDFPage,
-                                   rect: KHPanelRect, bounds: CGRect) {
-        let before = panelRectInView(rect, page: page)
-        let snapshot = pdfView.snapshotView(afterScreenUpdates: false)
-        framing = true
-        pdfView.go(to: dest)
-        framing = false
-        guard let snapshot, let before, before.width > 1, mode == "guided", !fill else { return }
-        let after = panelRectInView(rect, page: page)
-        guard let after, after.width > 1 else { return }
-        snapshot.frame = pdfView.frame
-        view.insertSubview(snapshot, aboveSubview: pdfView)
-        let sx = after.width / before.width
-        let sy = after.height / before.height
-        let scale = max(0.2, min(sx, sy))
-        // Map the panel's old center onto its new center.
-        let from = CGPoint(x: before.midX, y: before.midY)
-        let to = CGPoint(x: after.midX, y: after.midY)
-        let dx = to.x - from.x
-        let dy = to.y - from.y
-        UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut]) {
-            snapshot.transform = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
-            snapshot.alpha = 0
-        } completion: { _ in
-            snapshot.removeFromSuperview()
-        }
-    }
-
-    private func panelRectInView(_ r: KHPanelRect, page: PDFPage) -> CGRect? {
-        let bounds = page.bounds(for: .mediaBox)
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
-        let rect = CGRect(
-            x: bounds.minX + CGFloat(r.x) * bounds.width,
-            y: bounds.minY + CGFloat(1 - r.y - r.h) * bounds.height,
-            width: CGFloat(r.w) * bounds.width,
-            height: CGFloat(r.h) * bounds.height
-        )
-        let inPdf = pdfView.convert(rect, from: page)
-        return pdfView.convert(inPdf, to: view)
-    }
-
-    /// Grey out everything outside the current panel, like the
-    /// web reader's mask (rgba(0,0,0,.93)). Hidden for a whole-page
-    /// step, in Full Page, and in Fill Screen.
-    private func updatePanelDim(animated: Bool, panel: KHPanelRect? = nil, page: PDFPage? = nil) {
-        guard mode == "guided", !fill,
-              let page = page ?? pdfView.currentPage,
-              let doc = pdfDocument else {
-            dimView.setHole(nil, animated: animated)
-            return
-        }
+        guard vw > 0, vh > 0 else { return }
         let idx = doc.index(for: page)
-        let steps = stepsByPage[idx]
-        let r = panel ?? steps.flatMap { $0.panels.isEmpty ? nil : $0.panels[min(panelIndex, $0.panels.count - 1)] }
-        guard let r, !(r.w >= 0.999 && r.h >= 0.999), let hole = panelRectInView(r, page: page) else {
-            dimView.setHole(nil, animated: animated)
-            return
+
+        var r = KHPanelRect.wholePage
+        if mode == "guided" {
+            guard let steps = stepsByPage[idx], !steps.panels.isEmpty else { return }
+            framedPageIndex = idx
+            r = steps.panels[min(max(panelIndex, 0), steps.panels.count - 1)]
         }
-        dimView.setHole(hole, animated: animated)
+        let box = page.bounds(for: .mediaBox)
+        guard box.width > 0, box.height > 0 else { return }
+        let rotated = abs(page.rotation % 180) == 90
+        let pw = Double(rotated ? box.height : box.width)
+        let ph = Double(rotated ? box.width : box.height)
+        if !r.x.isFinite || !r.y.isFinite || !r.w.isFinite || !r.h.isFinite || r.w <= 0 || r.h <= 0 {
+            r = .wholePage
+        }
+
+        let full = mode != "guided" || (r.w >= 0.999 && r.h >= 0.999)
+        let m = fill ? 0.0 : 6.0
+        let safe = view.safeAreaInsets
+        let left = (fill && full) ? m : max(m, Double(safe.left))
+        let right = (fill && full) ? vw - m : vw - max(m, Double(safe.right))
+        var top = m
+        var bottom = vh - m
+        if !(fill && full) {
+            top = max(m, Double(safe.top))
+            bottom = vh - max(m, Double(safe.bottom))
+        }
+        let rw = r.w * pw, rh = r.h * ph
+        var scale = min(max(1, right - left) / rw, max(1, bottom - top) / rh)
+        var tx = (left + right) / 2 - scale * (r.x * pw + rw / 2)
+        var ty = (top + bottom) / 2 - scale * (r.y * ph + rh / 2)
+        if fill && full {
+            scale = max(vw / pw, vh / ph)
+            tx = (vw - pw * scale) / 2
+            ty = (vh - ph * scale) / 2
+        }
+        let target = CGRect(x: tx, y: ty, width: pw * scale, height: ph * scale)
+
+        let changedPage = guidedPage !== page
+        let wasHidden = guidedContainer.isHidden
+        guidedContainer.frame = pdfView.frame
+        guidedLayoutSize = pdfView.bounds.size
+        if changedPage || guidedImage.image == nil {
+            let longSide = max(pw, ph)
+            let k = min(5.0, 3200.0 / longSide)
+            let pixelSize = CGSize(width: max(1, (pw * k).rounded()), height: max(1, (ph * k).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(size: pixelSize, format: format)
+            guidedImage.image = renderer.image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: pixelSize))
+                let c = context.cgContext
+                c.translateBy(x: 0, y: pixelSize.height)
+                c.scaleBy(x: CGFloat(k), y: -CGFloat(k))
+                // PDFPage draws the selected display box at the origin.
+                page.draw(with: .mediaBox, to: c)
+            }
+            guidedPage = page
+        }
+        guidedContainer.isHidden = false
+
+        let hole: CGRect? = full ? nil : CGRect(
+            x: tx + r.x * pw * scale + Double(pdfView.frame.minX),
+            y: ty + r.y * ph * scale + Double(pdfView.frame.minY),
+            width: rw * scale, height: rh * scale)
+        dimView.frame = pdfView.frame
+
+        if wasHidden || !resumeSettled {
+            guidedImage.layer.removeAllAnimations()
+            guidedImage.frame = target
+            dimView.setHole(hole, animated: false)
+        } else if changedPage {
+            UIView.transition(with: guidedContainer, duration: 0.2,
+                              options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.guidedImage.frame = target
+            }
+            guidedImage.frame = target
+            dimView.setHole(hole, animated: false)
+        } else {
+            UIView.animate(withDuration: 0.4, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]) {
+                self.guidedImage.frame = target
+            }
+            dimView.setHole(hole, animated: true)
+        }
+    }
+
+    private func hideGuidedPage() {
+        guidedContainer.isHidden = true
+        guidedPage = nil
+        guidedImage.image = nil
+        dimView.setHole(nil, animated: false)
     }
 
     @objc private func modeTapped() {
@@ -1006,9 +1048,10 @@ final class OfflineComicReaderViewController: UIViewController {
                 self?.frameCurrentStep()
                 self?.updatePageIndicator()
             }
+        } else if fill {
+            frameCurrentStep()
         } else {
-            dimView.setHole(nil, animated: true)
-            if fill { frameCurrentStep() }
+            hideGuidedPage()
         }
         updatePageIndicator()
     }
@@ -1357,17 +1400,42 @@ final class OfflineComicReaderViewController: UIViewController {
 
     @objc private func handleSwipe(_ gesture: UIPanGestureRecognizer) {
         let t = gesture.translation(in: view)
+        let panningFill = fill && (mode != "guided") && !guidedContainer.isHidden
+        // A whole-page Guided step also fills the screen when Fill Screen is on.
+        let wholeGuided: Bool = {
+            guard mode == "guided", let doc = pdfDocument, let cur = pdfView.currentPage,
+                  let steps = stepsByPage[doc.index(for: cur)], !steps.panels.isEmpty else { return false }
+            let r = steps.panels[min(max(panelIndex, 0), steps.panels.count - 1)]
+            return r.w >= 0.999 && r.h >= 0.999
+        }()
+        let canPan = panningFill || (fill && wholeGuided && !guidedContainer.isHidden)
+
         switch gesture.state {
         case .began:
             swipeStartedAt = Date().timeIntervalSince1970
+            fillPanStart = guidedImage.frame
+            fillPanMoved = false
+        case .changed:
+            if canPan {
+                var f = fillPanStart
+                f.origin.x += t.x
+                f.origin.y += t.y
+                let w = guidedContainer.bounds.width, h = guidedContainer.bounds.height
+                f.origin.x = min(0, max(min(0, w - f.width), f.origin.x))
+                f.origin.y = min(0, max(min(0, h - f.height), f.origin.y))
+                guidedImage.frame = f
+                fillPanMoved = true
+            }
         case .ended:
             let dx = t.x, dy = t.y
             let dt = Date().timeIntervalSince1970 - swipeStartedAt
             guard abs(dx) > 40, abs(dx) > 1.5 * abs(dy) else { return }
-            // Fill Screen pans the page; a swipe turns it only when
-            // it is a quick flick, like the web reader.
-            if fill, mode != "guided" {
-                guard dt < 0.35, abs(dx) > 60 else { return }
+            if canPan {
+                let w = guidedContainer.bounds.width
+                let minX = min(0, w - fillPanStart.width)
+                let atEdge = (dx < 0 && fillPanStart.minX <= minX + 1)
+                    || (dx > 0 && fillPanStart.minX >= -1)
+                if fillPanMoved && (!atEdge || dt >= 0.35 || abs(dx) <= 60) { return }
             }
             releaseResumeHold()
             if dx < 0 { nextTapped() } else { prevTapped() }
