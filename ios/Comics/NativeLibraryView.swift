@@ -770,6 +770,7 @@ final class KHLibraryAZGridContainer: UIView {
     private let rail = KHLibraryLetterRail()
     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
     private var rowsByID: [String: KHSeriesLite] = [:]
+    private var lastRailSection: Int?
 
     override init(frame: CGRect) {
         let layout = KHLibraryAZLayout()
@@ -777,6 +778,7 @@ final class KHLibraryAZGridContainer: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         collection.backgroundColor = .clear
+        collection.accessibilityIdentifier = "library-cover-grid"
         clipsToBounds = true
         collection.clipsToBounds = true
         collection.alwaysBounceVertical = true
@@ -795,12 +797,21 @@ final class KHLibraryAZGridContainer: UIView {
             collection.trailingAnchor.constraint(equalTo: trailingAnchor),
             rail.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             rail.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
-            rail.trailingAnchor.constraint(equalTo: trailingAnchor),
+            // The closed Duo puts navigation and status controls on the
+            // right. Keep the letter index inside the content safe area.
+            rail.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
             rail.widthAnchor.constraint(equalToConstant: 22),
         ])
         configureDataSource()
         rail.onLetter = { [weak self] letter in
             self?.scroll(toRailLetter: letter)
+        }
+        rail.onBegin = { [weak self] in
+            guard let self else { return }
+            self.lastRailSection = nil
+            if self.collection.isDecelerating {
+                self.collection.setContentOffset(self.collection.contentOffset, animated: false)
+            }
         }
     }
 
@@ -829,6 +840,7 @@ final class KHLibraryAZGridContainer: UIView {
         let same = newSections.map(\.letter) == sections.map(\.letter)
             && zip(newSections, sections).allSatisfy { $0.rows.map(\.d) == $1.rows.map(\.d) }
         sections = newSections
+        lastRailSection = nil
         rail.letters = railLetters()
         rail.present = Set(newSections.map(\.letter))
         guard !same || dataSource.snapshot().numberOfSections == 0 else {
@@ -854,9 +866,7 @@ final class KHLibraryAZGridContainer: UIView {
     }
 
     private func railLetters() -> [String] {
-        let present = sections.map(\.letter)
-        let extras = present.filter { !("A"..."Z").contains($0) }
-        return extras + (65...90).map { String(UnicodeScalar($0)!) }
+        khLibraryIndexLetters(sections.map(\.letter))
     }
 
     private func configureDataSource() {
@@ -896,21 +906,11 @@ final class KHLibraryAZGridContainer: UIView {
     }
 
     /// Jump so the chosen letter's section header sits at the top.
-    /// A letter with no section jumps to the next letter that has one,
-    /// so dragging across the rail moves continuously.
+    /// A letter with no section jumps to the nearest existing section.
     private func scroll(toRailLetter letter: String) {
-        guard !sections.isEmpty else { return }
-        let order = railLetters()
-        guard let want = order.firstIndex(of: letter) else { return }
-        var target: Int? = nil
-        for (i, section) in sections.enumerated() {
-            if let pos = order.firstIndex(of: section.letter), pos >= want {
-                target = i
-                break
-            }
-        }
-        if target == nil { target = sections.count - 1 }
-        guard let section = target else { return }
+        guard let section = khLibraryNearestSection(to: letter, sections: sections.map(\.letter)),
+              section != lastRailSection else { return }
+        lastRailSection = section
         collection.layoutIfNeeded()
         let indexPath = IndexPath(item: 0, section: section)
         if let attrs = collection.collectionViewLayout.layoutAttributesForSupplementaryView(
@@ -923,15 +923,59 @@ final class KHLibraryAZGridContainer: UIView {
             collection.scrollToItem(at: indexPath, at: .top, animated: false)
         }
     }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { bringSubviewToFront(rail) }
+    }
 }
 
-/// The vertical # A–Z index. Tracks touches directly so both a
-/// tap and a drag scrub jump the grid as the finger moves.
-final class KHLibraryLetterRail: UIView {
+/// Begins as soon as a finger touches the index, with no movement or
+/// hold required. Unlike raw view touches, a gesture recognizer can
+/// claim the drag before an enclosing SwiftUI or scroll gesture does.
+private final class KHLibraryIndexGestureRecognizer: UIGestureRecognizer {
+    private var trackedTouch: UITouch?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if trackedTouch == nil, let touch = touches.first {
+            trackedTouch = touch
+            state = .began
+        } else {
+            for touch in touches { ignore(touch, for: event) }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let trackedTouch, touches.contains(trackedTouch) { state = .changed }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let trackedTouch, touches.contains(trackedTouch) { state = .ended }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let trackedTouch, touches.contains(trackedTouch) { state = .cancelled }
+    }
+
+    override func reset() {
+        super.reset()
+        trackedTouch = nil
+    }
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
+    }
+}
+
+/// The vertical A–Z # index. A tap or a continuous drag moves the
+/// grid to the letter under the finger.
+final class KHLibraryLetterRail: UIView, UIGestureRecognizerDelegate {
     var letters: [String] = [] { didSet { if letters != oldValue { rebuild() } } }
     var present: Set<String> = [] { didSet { if present != oldValue { rebuild() } } }
     var onLetter: ((String) -> Void)?
+    var onBegin: (() -> Void)?
     private let stack = UIStackView()
+    private let feedback = UISelectionFeedbackGenerator()
     private var lastLetter: String?
 
     override init(frame: CGRect) {
@@ -949,9 +993,16 @@ final class KHLibraryLetterRail: UIView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
+        let scrub = KHLibraryIndexGestureRecognizer(target: self, action: #selector(handleScrub(_:)))
+        scrub.cancelsTouchesInView = true
+        scrub.delaysTouchesBegan = false
+        scrub.delaysTouchesEnded = false
+        scrub.delegate = self
+        addGestureRecognizer(scrub)
         accessibilityIdentifier = "library-letter-rail"
         isAccessibilityElement = true
         accessibilityLabel = "Letter index"
+        accessibilityTraits = [.adjustable]
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -969,30 +1020,72 @@ final class KHLibraryLetterRail: UIView {
     }
 
     private func letter(at y: CGFloat) -> String? {
-        guard !letters.isEmpty, bounds.height > 0 else { return nil }
-        let idx = min(max(0, Int(y / bounds.height * CGFloat(letters.count))), letters.count - 1)
+        guard !letters.isEmpty, bounds.height > 0, y.isFinite else { return nil }
+        let fraction = min(max(0, (y - bounds.minY) / bounds.height), 1)
+        let idx = min(max(0, Int(fraction * CGFloat(letters.count))), letters.count - 1)
         return letters[idx]
     }
 
-    private func handle(_ touch: UITouch) {
-        guard let letter = letter(at: touch.location(in: self).y) else { return }
+    /// Give the narrow index a little more touch area toward the covers.
+    /// It never extends toward the navigation rail on the right.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        CGRect(x: bounds.minX - 8, y: bounds.minY,
+               width: bounds.width + 8, height: bounds.height).contains(point)
+    }
+
+    @objc private func handleScrub(_ gesture: UIGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            lastLetter = nil
+            feedback.prepare()
+            onBegin?()
+            select(gesture.location(in: self).y, released: false)
+        case .changed:
+            select(gesture.location(in: self).y, released: false)
+        case .ended:
+            select(gesture.location(in: self).y, released: true)
+            lastLetter = nil
+        case .cancelled, .failed:
+            lastLetter = nil
+        default:
+            break
+        }
+    }
+
+    private func select(_ y: CGFloat, released: Bool) {
+        guard let letter = letter(at: y) else { return }
         if letter != lastLetter {
             lastLetter = letter
+            accessibilityValue = letter
+            feedback.selectionChanged()
+            feedback.prepare()
+            onLetter?(letter)
+        } else if released {
+            // Ensure the grid rests on the letter where the finger lifted.
             onLetter?(letter)
         }
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let t = touches.first { handle(t) }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Drags that begin on the letter index belong to it.
+        !(otherGestureRecognizer is UIScreenEdgePanGestureRecognizer)
     }
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let t = touches.first { handle(t) }
-    }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        lastLetter = nil
-    }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        lastLetter = nil
+
+    override func accessibilityIncrement() { moveAccessibilityLetter(by: 1) }
+    override func accessibilityDecrement() { moveAccessibilityLetter(by: -1) }
+
+    private func moveAccessibilityLetter(by delta: Int) {
+        let available = letters.filter { present.contains($0) }
+        guard !available.isEmpty else { return }
+        let current = accessibilityValue.flatMap { value -> Int? in
+            guard let i = khLibraryNearestSection(to: value, sections: available) else { return nil }
+            return i
+        }
+        let next = current.map { min(max(0, $0 + delta), available.count - 1) } ?? 0
+        accessibilityValue = available[next]
+        onBegin?()
+        onLetter?(available[next])
     }
 }
 
@@ -1154,6 +1247,7 @@ private struct KHIndexedSeriesList: UIViewRepresentable {
         table.estimatedSectionHeaderHeight = 40
         table.backgroundColor = UIColor(red: 11 / 255, green: 11 / 255, blue: 15 / 255, alpha: 1)
         table.sectionIndexColor = .white
+        table.accessibilityIdentifier = "library-indexed-list"
         table.sectionIndexBackgroundColor = .clear
         table.separatorColor = UIColor.white.withAlphaComponent(0.12)
         table.dataSource = context.coordinator
@@ -1231,7 +1325,7 @@ private struct KHIndexedSeriesList: UIViewRepresentable {
         }
 
         func tableView(_ tableView: UITableView, sectionForSectionIndexTitle title: String, at index: Int) -> Int {
-            index
+            khLibraryNearestSection(to: title, sections: sections.map(\.letter)) ?? NSNotFound
         }
 
         func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

@@ -198,3 +198,26 @@ final class LibOrderTests: XCTestCase {
         XCTAssertNil(khLibLandingKey(order: khLibOrderDefault, visible: []))
     }
 }
+
+final class LibraryIndexTests: XCTestCase {
+    func testIndexFollowsLibraryOrder() {
+        let letters = khLibraryIndexLetters(["A", "B", "#"])
+        XCTAssertEqual(letters.count, 27)
+        XCTAssertEqual(letters.first, "A")
+        XCTAssertEqual(letters[25], "Z")
+        XCTAssertEqual(letters.last, "#")
+    }
+
+    func testMissingLettersSnapToNearestSection() {
+        let sections = ["A", "D", "J", "X", "#"]
+        XCTAssertEqual(khLibraryNearestSection(to: "J", sections: sections), 2)
+        XCTAssertEqual(khLibraryNearestSection(to: "B", sections: sections), 0)
+        XCTAssertEqual(khLibraryNearestSection(to: "C", sections: sections), 1)
+        XCTAssertEqual(khLibraryNearestSection(to: "E", sections: sections), 1)
+        XCTAssertEqual(khLibraryNearestSection(to: "G", sections: sections), 2)
+        XCTAssertEqual(khLibraryNearestSection(to: "Z", sections: ["A", "X"]), 1)
+        XCTAssertEqual(khLibraryNearestSection(to: "A", sections: ["C"]), 0)
+        XCTAssertEqual(khLibraryNearestSection(to: "#", sections: ["A", "#"]), 1)
+        XCTAssertNil(khLibraryNearestSection(to: "A", sections: []))
+    }
+}
