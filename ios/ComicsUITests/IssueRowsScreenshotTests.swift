@@ -16,20 +16,14 @@ final class IssueRowsScreenshotTests: XCTestCase {
 
     func testIssueRows() throws {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
-        let edition = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' Edition'")).firstMatch
-        _ = edition.waitForExistence(timeout: 60)
-        settle(6)
+        _ = app.buttons["Start Reading"].firstMatch.waitForExistence(timeout: 60)
+        settle(8)
+        capture("00-home")
 
         var opened = false
-        let open = app.buttons["Open Series"].firstMatch
-        for _ in 0..<10 {
-            if open.exists && open.isHittable { open.tap(); opened = true; break }
-            app.swipeUp()
-            settle(1.5)
-        }
-        if !opened {
+        do {
             let search = app.buttons.matching(NSPredicate(format: "identifier == 'magnifyingglass' OR label == 'Search'")).firstMatch
-            if search.exists { search.tap() }
+            if search.waitForExistence(timeout: 20) { search.tap() }
             settle(2)
             let field = app.textFields.firstMatch
             if field.waitForExistence(timeout: 10) {
@@ -37,9 +31,10 @@ final class IssueRowsScreenshotTests: XCTestCase {
                 field.typeText("Marvel 1602")
                 settle(4)
                 let hit = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Marvel 1602'")).firstMatch
-                if hit.exists { hit.tap(); opened = true }
+                if hit.waitForExistence(timeout: 15) { hit.tap(); opened = true }
             }
         }
+        settle(6)
         let info = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Info for '")).firstMatch
         XCTAssertTrue(info.waitForExistence(timeout: 40), "Issue row info buttons did not appear")
         settle(6)
