@@ -107,6 +107,7 @@ struct NativeHomeView: View {
     @State private var picksDeal = 0
 
     var body: some View {
+        VStack(spacing: 0) {
         Group {
             // Item A (Noah, Dec 30): when the precomputed Home
             // Edition is available — from the disk cache on a
@@ -127,6 +128,9 @@ struct NativeHomeView: View {
             } else {
                 loadingView
             }
+        }
+            // The web shows its version footer at the bottom of Home.
+            KHAdminVersionFooter()
         }
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .onAppear { rebuildIfNeeded(); consumeContinueShortcut() }

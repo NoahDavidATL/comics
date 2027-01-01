@@ -141,7 +141,7 @@ func khEdition(at date: Date) -> KHEdition {
 
 // MARK: Data shapes (mirrors of the store's payloads)
 
-struct KHSeriesLite: Equatable {
+struct KHSeriesLite: Equatable, Hashable {
     var d: String
     var n: String
     var p: String

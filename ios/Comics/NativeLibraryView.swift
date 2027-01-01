@@ -1279,6 +1279,24 @@ private struct LibraryPublishersView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @State private var format: KHLibraryFormat = .comics
+    /// Publisher opened from a row. A second tap while that page is
+    /// already being pushed is ignored, so repeated taps cannot stack
+    /// the same destination.
+    @State private var openedPublisher: KHPublisherGroup? = nil
+    @State private var rows: [KHPublisherRow] = []
+    @State private var rowsKey = ""
+
+    private var currentRowsKey: String {
+        "\(format.rawValue)|\(store.series.count)|\(store.generation)"
+    }
+
+    private func rebuildRowsIfNeeded() {
+        let key = currentRowsKey
+        guard key != rowsKey else { return }
+        rowsKey = key
+        rows = khPublisherRows(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) },
+                               format: format)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1294,33 +1312,49 @@ private struct LibraryPublishersView: View {
             .padding(.horizontal, 16)
             .padding(.top, store.readsSettled && !store.signedIn ? 0 : 9)
             .padding(.bottom, 12)
-            let rows = khPublisherRows(store.series.filter { !$0.dup }.map { khLiteOf($0, store: store) },
-                                       format: format)
-            List {
-                ForEach(rows, id: \.name) { row in
-                    if let magDir = row.magDir {
-                        // A magazine title is its own row and
-                        // opens its own series page (the web's
-                        // openMagazine).
-                        Button {
-                            if !router.presentNativeSeries(magDir) {
-                                router.openFromNativeLibrary(["kind": "series", "dir": magDir]) { _ in }
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        if let magDir = row.magDir {
+                            // A magazine title is its own row and
+                            // opens its own series page (the web's
+                            // openMagazine).
+                            Button {
+                                if !router.presentNativeSeries(magDir) {
+                                    router.openFromNativeLibrary(["kind": "series", "dir": magDir]) { _ in }
+                                }
+                            } label: {
+                                publisherRowLabel(row)
                             }
-                        } label: {
-                            publisherRowLabel(row)
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                guard openedPublisher == nil else { return }
+                                openedPublisher = KHPublisherGroup(name: row.name, series: row.series)
+                            } label: {
+                                HStack {
+                                    publisherRowLabel(row)
+                                    Image(systemName: "chevron.forward")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.35))
+                                }
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                    } else {
-                        NavigationLink {
-                            PublisherSeriesView(group: KHPublisherGroup(name: row.name, series: row.series))
-                        } label: {
-                            publisherRowLabel(row)
+                        if index < rows.count - 1 {
+                            Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 16)
                         }
                     }
                 }
+                .padding(.vertical, 4)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+        }
+        .onAppear { rebuildRowsIfNeeded() }
+        .onChange(of: format) { _, _ in rebuildRowsIfNeeded() }
+        .onChange(of: store.generation) { _, _ in rebuildRowsIfNeeded() }
+        .onChange(of: store.series.count) { _, _ in rebuildRowsIfNeeded() }
+        .navigationDestination(item: $openedPublisher) { group in
+            PublisherSeriesView(group: group)
         }
     }
 
@@ -1350,6 +1384,8 @@ private struct LibraryPublishersView: View {
             }
             Spacer()
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
     }
 }
@@ -2836,7 +2872,7 @@ struct KHAdminVersionFooter: View {
     @State private var busy = false
     @State private var status: String? = nil
     @State private var statusID = UUID()
-    var onReloaded: () -> Void
+    var onReloaded: () -> Void = {}
 
     private var version: String {
         "Comics v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))"
@@ -2856,21 +2892,31 @@ struct KHAdminVersionFooter: View {
     }
 
     var body: some View {
-        Group {
-            if isAdmin {
-                label
-                    .onLongPressGesture(minimumDuration: 0.6) {
-                        guard isAdmin, !busy else { return }
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        showMenu = true
+        // Always listen for the long-press. The admin check can fail
+        // on first appearance (for example while the index endpoint is
+        // briefly unavailable), and a gesture that is only installed
+        // after a successful check never comes back if that check failed.
+        label
+            .onLongPressGesture(minimumDuration: 0.6) {
+                guard !busy else { return }
+                Task { @MainActor in
+                    if !isAdmin {
+                        isAdmin = await store.checkFooterAdmin()
                     }
-                    .accessibilityAction(named: Text("Admin options")) {
-                        if isAdmin && !busy { showMenu = true }
-                    }
-            } else {
-                label
+                    guard isAdmin, !busy else { return }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    showMenu = true
+                }
             }
-        }
+            .accessibilityAction(named: Text("Admin options")) {
+                guard !busy else { return }
+                Task { @MainActor in
+                    if !isAdmin {
+                        isAdmin = await store.checkFooterAdmin()
+                    }
+                    if isAdmin && !busy { showMenu = true }
+                }
+            }
         .confirmationDialog(version, isPresented: $showMenu, titleVisibility: .visible) {
             if isAdmin {
                 Button("Reload App") { run(check: false) }

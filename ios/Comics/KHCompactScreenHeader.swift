@@ -166,6 +166,7 @@ final class KHCompactHeaderController: UIViewController {
             return
         }
         applyTitleStyle(bar)
+        alignRootTitleLeading(bar)
 
         guard isClosedDuo(window) else {
             restoreSpacing()
@@ -275,6 +276,39 @@ final class KHCompactHeaderController: UIViewController {
         attrs[.font] = KHScreenTitle.font
         attrs[.foregroundColor] = UIColor.white
         bar.titleTextAttributes = attrs
+    }
+
+
+    /// iOS 26 keeps an inline title centered when it fits between the
+    /// bar buttons, and moves it to the leading edge only when the
+    /// buttons crowd it. Library has the comic count on the right, so
+    /// its title sits on the far left; Explore and Search (as a tab)
+    /// have no trailing buttons on the open Duo, so their titles were
+    /// centered. Pin the root screen titles to the leading edge so
+    /// Explore and Search match Library on every size.
+    private func alignRootTitleLeading(_ bar: UINavigationBar) {
+        guard let title = bar.topItem?.title,
+              ["Library", "Explore", "Search"].contains(title) else { return }
+        var labels: [UILabel] = []
+        func walk(_ view: UIView) {
+            if let label = view as? UILabel, label.text == title, !label.isHidden {
+                labels.append(label)
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(bar)
+        guard let label = labels.first else { return }
+        var target: UIView = label
+        if let parent = label.superview, parent !== bar,
+           parent.bounds.width <= label.bounds.width + 4 {
+            target = parent
+        }
+        guard let container = target.superview else { return }
+        let leading = max(16, bar.safeAreaInsets.left + 16)
+        let current = container.convert(target.frame.origin, to: bar).x
+        let dx = leading - current
+        guard abs(dx) > 0.5 else { return }
+        target.frame.origin.x += dx
     }
 
     private func restoreTitleStyle() {

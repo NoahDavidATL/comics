@@ -114,7 +114,7 @@ func khAZSections(_ series: [KHSeriesLite]) -> [KHAZSection] {
     }
 }
 
-struct KHPublisherGroup: Equatable {
+struct KHPublisherGroup: Equatable, Hashable {
     var name: String
     var series: [KHSeriesLite]
 }
