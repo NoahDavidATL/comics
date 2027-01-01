@@ -183,11 +183,12 @@ struct NativeLibraryView: View {
             // flagged it missing): native shows its own
             // app version + build — the same "which build am
             // I running" job the web footer does.
-            KHAdminVersionFooter(onReloaded: { adminReloadID = UUID() })
-                .zIndex(1)
         }
         .onChange(of: store.savedList) { _, next in
             if next.isEmpty && tab == .myList { tab = .az }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .khAdminReloaded)) { _ in
+            adminReloadID = UUID()
         }
         .onChange(of: store.libOrder) { _, _ in applyLanding() }
         .onChange(of: store.signedIn) { _, _ in applyLanding() }
@@ -2875,7 +2876,10 @@ struct KHAdminVersionFooter: View {
     var onReloaded: () -> Void = {}
 
     private var version: String {
-        "Comics v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        let year = Calendar.current.component(.year, from: Date())
+        return "© \(year) Comics · v\(short) (\(build))"
     }
 
     @ViewBuilder
@@ -2884,10 +2888,8 @@ struct KHAdminVersionFooter: View {
             .font(.caption2)
             .foregroundStyle(.white.opacity(status == nil ? 0.4 : 0.7))
             .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-            .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255).opacity(0.92))
             .contentShape(Rectangle())
     }
 
@@ -2948,6 +2950,7 @@ struct KHAdminVersionFooter: View {
             }
             AppRouter.shared.reloadRetainedWebViews()
             onReloaded()
+            NotificationCenter.default.post(name: .khAdminReloaded, object: nil)
             busy = false
             finish(message)
         }

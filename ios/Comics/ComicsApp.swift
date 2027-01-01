@@ -54,6 +54,7 @@ struct ComicsApp: App {
                 .task {
                     await KHOfflineLaunch.run()
                 }
+                .onAppear { KHAdminFooterOverlay.install() }
                 .task {
                     #if DEBUG
                     // Fallback for simulator screenshots: open Downloads

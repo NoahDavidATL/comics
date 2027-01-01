@@ -158,8 +158,6 @@ struct NativeExploreView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The web shows its version footer at the bottom of Explore.
-            KHAdminVersionFooter()
         }
         .background(khBG)
         .navigationTitle("Explore")

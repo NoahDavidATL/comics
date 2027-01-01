@@ -129,8 +129,6 @@ struct NativeHomeView: View {
                 loadingView
             }
         }
-            // The web shows its version footer at the bottom of Home.
-            KHAdminVersionFooter()
         }
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .onAppear { rebuildIfNeeded(); consumeContinueShortcut() }
