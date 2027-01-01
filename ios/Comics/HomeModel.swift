@@ -183,6 +183,7 @@ struct KHPitch: Equatable {
     /// The pitch's source URLs (KD "src"), shown as the
     /// numbered Sources links on the series page.
     var src: [String] = []
+    var focalY: Double? = nil
 }
 
 struct KHReadState: Equatable {
@@ -3569,6 +3570,8 @@ struct KHHomeEdition: Equatable {
     /// Alternate Three Picks deals for the reroll button:
     /// each deal is a replacement card list for the picks row.
     var picksAlt: [[KHEditionCard]]
+    var heroFocalY: Double? = nil
+    var hero2FocalY: Double? = nil
 
     var label: String {
         edition.hasSuffix("-pm") ? "Evening Edition" : "Morning Edition"
@@ -3608,7 +3611,8 @@ func khPitchFromJSON(_ raw: Any) -> KHPitch {
                    oneShot: khJBool(p["oneShot"]),
                    sheetOnly: khJBool(p["sheetOnly"]),
                    new: khJStr(p["new"]),
-                   src: khJArr(p["src"]).compactMap { khJStr($0) })
+                   src: khJArr(p["src"]).compactMap { khJStr($0) },
+                   focalY: khFocalY(p["focalY"]))
 }
 
 func khEditionCardFromJSON(_ raw: Any) -> KHEditionCard {
@@ -3642,7 +3646,7 @@ func khParseHomeEdition(_ obj: [String: Any]) -> KHHomeEdition? {
     }
     let hero = khJDict(obj["hero"])
     let hero2 = khJDict(obj["hero2"])
-    return KHHomeEdition(edition: edition,
+    var ed = KHHomeEdition(edition: edition,
                          generatedAt: khJStr(obj["generatedAt"]),
                          heroPid: khJStr(hero["pid"]),
                          heroArt: khJStr(hero["art"]),
@@ -3653,6 +3657,9 @@ func khParseHomeEdition(_ obj: [String: Any]) -> KHHomeEdition? {
                          rows: rows,
                          pitches: pitches,
                          picksAlt: khJArr(obj["picksAlt"]).map { khJArr($0).map(khEditionCardFromJSON) })
+    ed.heroFocalY = khFocalY(hero["focalY"]) ?? ed.hero?.focalY
+    ed.hero2FocalY = khFocalY(hero2["focalY"]) ?? ed.hero2?.focalY
+    return ed
 }
 
 /// Item J: the hero text reserve — how much of the hero's
@@ -3701,6 +3708,41 @@ func khHeroTextColumn(cardWidth: Double, railSide: KHBarSide?,
     let leading = 16 + (railSide == .leading ? clearance : 0)
     let trailing = 16 + max(khHeroTextReserve(cardWidth),
                             railSide == .trailing ? clearance : 0)
+    return (leading, trailing, max(0, cardWidth - leading - trailing))
+}
+
+/// Stacked showcase: use the full card width with matching
+/// insets on both sides. Only an actual sidebar rail (or the
+/// closed Duo's safe-area strip) takes additional space.
+func khHeroStackedTextColumn(cardWidth: Double, railSide: KHBarSide?,
+                             railStrip: Double, trailingSafeInset: Double,
+                             cardTrailingGap: Double, artworkWidth: Double)
+    -> (leading: Double, trailing: Double, width: Double) {
+    var side = railSide
+    var strip = railStrip
+    if side == nil && trailingSafeInset >= 44 {
+        side = .trailing
+        strip = max(strip, trailingSafeInset)
+    }
+    let leading = 16 + (side == .leading ? khHeroRailClearance(strip) : 0)
+    var trailing = 16.0
+    var required = side == .trailing ? max(0, strip) : 0
+    if trailingSafeInset >= 44 {
+        required = max(required, trailingSafeInset)
+    }
+    if required > 0 {
+        let need = max(0, required + 8 - 12 - cardTrailingGap)
+        trailing = max(trailing, need)
+        if side == .trailing {
+            trailing = max(trailing, 16 + khHeroRailClearance(strip))
+        }
+    } else if side == nil && artworkWidth <= 500 && artworkWidth > 0 {
+        // Compact phones: before the shell reports its bar,
+        // retain the existing conservative closed-Duo clearance.
+        trailing = 60
+    } else if side == .trailing {
+        trailing = 60
+    }
     return (leading, trailing, max(0, cardWidth - leading - trailing))
 }
 

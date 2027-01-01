@@ -295,12 +295,32 @@ struct KHRemoteImage: View {
     var fillsContainer: Bool = false
     /// Max decoded pixel dimension (longest edge) to cap memory and decode time.
     var maxPixelSize: Int = 600
+    var focalY: Double = 0.5
     @State private var image: UIImage? = nil
 
     var body: some View {
         Group {
             if let image {
-                if fillsContainer && contentMode == .fill {
+                if fillsContainer && contentMode == .fill && focalY != 0.5 {
+                    Color.clear
+                        .overlay {
+                            GeometryReader { proxy in
+                                let size = proxy.size
+                                let iw = max(image.size.width, 1)
+                                let ih = max(image.size.height, 1)
+                                let scale = max(size.width / iw, size.height / ih)
+                                let w = iw * scale
+                                let h = ih * scale
+                                let f = CGFloat(focalY.isFinite ? min(1, max(0, focalY)) : 0.5)
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .frame(width: w, height: h)
+                                    .position(x: size.width / 2,
+                                              y: h / 2 - max(0, h - size.height) * f)
+                            }
+                        }
+                        .clipped()
+                } else if fillsContainer && contentMode == .fill {
                     Color.clear
                         .overlay {
                             Image(uiImage: image)

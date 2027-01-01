@@ -369,7 +369,7 @@ struct NativeHomeView: View {
                 if let hero = ed.hero {
                     // Build 105, Item 21: full-bleed, as
                     // the local hero (see above).
-                    EditionHeroView(pitch: hero, art: ed.heroArt, logo: ed.heroLogo)
+                    EditionHeroView(pitch: hero, art: ed.heroArt, logo: ed.heroLogo, focalY: ed.heroFocalY ?? hero.focalY ?? 0.5)
                 }
 
                 if let snap {
@@ -387,7 +387,7 @@ struct NativeHomeView: View {
                 ForEach(Array(ed.rows.enumerated()), id: \.offset) { idx, row in
                     editionRow(row, edition: ed)
                     if idx == 2, let h2 = ed.hero2 {
-                        EditionHeroView(pitch: h2, art: ed.hero2Art, logo: ed.hero2Logo)
+                        EditionHeroView(pitch: h2, art: ed.hero2Art, logo: ed.hero2Logo, focalY: ed.hero2FocalY ?? h2.focalY ?? 0.5)
                     }
                 }
 
@@ -1311,6 +1311,15 @@ struct HeroCardView: View {
     /// art behind a shade gradient; the gradient is gone
     /// and the text sits in the flow under the art, like
     /// web's .hero-body under .hero-artwrap/.hero-fan.
+    private var focalY: Double {
+        if let ed = store.homeEdition {
+            if ed.heroPid == pitch.id, let f = ed.heroFocalY { return f }
+            if ed.hero2Pid == pitch.id, let f = ed.hero2FocalY { return f }
+            if let f = ed.pitches[pitch.id]?.focalY { return f }
+        }
+        return pitch.focalY ?? 0.5
+    }
+
     private var wideHero: Bool { measuredCardWidth >= 700 }
 
     var body: some View {
@@ -1319,9 +1328,9 @@ struct HeroCardView: View {
                 VStack(spacing: 0) {
                     HStack(alignment: .center, spacing: 0) {
                         heroArtBlock
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                         heroTextBlock
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .center)
                     }
                     .frame(minHeight: 360)
                     if expanded {
@@ -1403,6 +1412,15 @@ struct HeroCardView: View {
     /// reading. Build 101: the column frames the text
     /// block BELOW the art instead of the overlay stack.
     private var column: (leading: Double, trailing: Double, width: Double) {
+        if !wideHero {
+            return khHeroStackedTextColumn(
+                cardWidth: textAreaWidth,
+                railSide: router.systemBarReading?.side,
+                railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0),
+                trailingSafeInset: trailingSafeInset,
+                cardTrailingGap: cardTrailingGap,
+                artworkWidth: measuredCardWidth)
+        }
         var side = router.systemBarReading?.side
         var strip = Double(router.systemBarReading?.occupiedStrip ?? 0)
         // The closed Duo's rail is on the trailing edge. If the
@@ -1466,7 +1484,7 @@ struct HeroCardView: View {
             .frame(height: Self.artHeight)
             .overlay {
                 if isCustom {
-                    KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200)
+                    KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: focalY)
                 } else {
                     ZStack {
                         KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 900)
@@ -1487,7 +1505,7 @@ struct HeroCardView: View {
                                 }
                             }
                         } else {
-                            KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200)
+                            KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: focalY)
                         }
                     }
                 }
@@ -2353,6 +2371,7 @@ struct EditionHeroView: View {
     let pitch: KHPitch
     let art: String?
     let logo: String?
+    var focalY: Double = 0.5
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @State private var hookExpanded = false
@@ -2418,9 +2437,9 @@ struct EditionHeroView: View {
             if wideHero {
                 HStack(alignment: .center, spacing: 0) {
                     heroArtBlock
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     heroTextBlock
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .frame(minHeight: 360)
             } else {
@@ -2485,6 +2504,15 @@ struct EditionHeroView: View {
     /// local hero (khHeroTextColumn), now framing the
     /// text block below the art.
     private var column: (leading: Double, trailing: Double, width: Double) {
+        if !wideHero {
+            return khHeroStackedTextColumn(
+                cardWidth: textAreaWidth,
+                railSide: router.systemBarReading?.side,
+                railStrip: Double(router.systemBarReading?.occupiedStrip ?? 0),
+                trailingSafeInset: trailingSafeInset,
+                cardTrailingGap: cardTrailingGap,
+                artworkWidth: measuredCardWidth)
+        }
         var side = router.systemBarReading?.side
         var strip = Double(router.systemBarReading?.occupiedStrip ?? 0)
         // The closed Duo's rail is on the trailing edge. If the
@@ -2546,7 +2574,7 @@ struct EditionHeroView: View {
             .frame(maxWidth: .infinity)
             .frame(height: Self.artHeight)
             .overlay {
-                KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200)
+                KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: focalY)
             }
             .overlay(alignment: .bottomLeading) {
                 if let logoURL {

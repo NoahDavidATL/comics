@@ -641,6 +641,22 @@ final class NativeSearchStore: ObservableObject {
             if self.homeEdition?.edition != ed.edition || self.homeEdition == nil {
                 self.homeEdition = ed
                 self.bump(immediate: true)
+            } else if var current = self.homeEdition,
+                      current.heroPid == ed.heroPid, current.hero2Pid == ed.hero2Pid {
+                // A published crop can change within the same edition.
+                var changed = current.heroFocalY != ed.heroFocalY || current.hero2FocalY != ed.hero2FocalY
+                current.heroFocalY = ed.heroFocalY
+                current.hero2FocalY = ed.hero2FocalY
+                for (id, pitch) in ed.pitches {
+                    if let existing = current.pitches[id], existing.focalY != pitch.focalY {
+                        current.pitches[id]?.focalY = pitch.focalY
+                        changed = true
+                    }
+                }
+                if changed {
+                    self.homeEdition = current
+                    self.bump(immediate: true)
+                }
             }
         }
     }

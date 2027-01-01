@@ -69,4 +69,52 @@ final class LaunchFreezeAndHeroLayoutTests: XCTestCase {
         let paths = khHeroShowcasePaths(pitch: pitch, events: [], iss: [:], seriesBooks: preindexed)
         XCTAssertEqual(paths, preindexed)
     }
+
+    func testStackedHeroUsesFullWidthOnOpenDuoPortrait() {
+        let c = khHeroStackedTextColumn(cardWidth: 669 - 24, railSide: nil,
+                                        railStrip: 0, trailingSafeInset: 0,
+                                        cardTrailingGap: 0, artworkWidth: 669)
+        XCTAssertEqual(c.leading, 16, accuracy: 0.001)
+        XCTAssertEqual(c.trailing, 16, accuracy: 0.001)
+        XCTAssertEqual(c.width, 669 - 56, accuracy: 0.001)
+    }
+
+    func testStackedHeroClearsClosedDuoRail() {
+        for side: KHBarSide? in [.trailing, nil] {
+            let c = khHeroStackedTextColumn(cardWidth: 466 - 24, railSide: side,
+                                            railStrip: side == nil ? 0 : 84,
+                                            trailingSafeInset: 84,
+                                            cardTrailingGap: 0, artworkWidth: 466)
+            let right = 12 + c.leading + c.width
+            XCTAssertLessThanOrEqual(right, 466 - 84 - 8 + 0.001)
+            XCTAssertEqual(c.leading + c.width + c.trailing, 466 - 24, accuracy: 0.001)
+        }
+        let initial = khHeroStackedTextColumn(cardWidth: 466 - 24, railSide: nil,
+                                              railStrip: 0, trailingSafeInset: 0,
+                                              cardTrailingGap: 0, artworkWidth: 466)
+        XCTAssertEqual(initial.trailing, 60, accuracy: 0.001)
+    }
+
+    func testEditionParsesPerShowcaseFocalPositions() throws {
+        let json: [String: Any] = [
+            "edition": "2027-01-01-am",
+            "rows": [],
+            "hero": ["pid": "disney", "art": "/a.jpg", "focalY": 0],
+            "hero2": ["pid": "other", "art": "/b.jpg"],
+            "pitches": [
+                "disney": ["id": "disney", "focalY": 0],
+                "other": ["id": "other"]
+            ]
+        ]
+        let ed = try XCTUnwrap(khParseHomeEdition(json))
+        XCTAssertEqual(ed.heroFocalY, 0)
+        XCTAssertNil(ed.hero2FocalY)
+        XCTAssertEqual(ed.hero?.focalY, 0)
+        XCTAssertNil(khFocalY(nil))
+        XCTAssertNil(khFocalY(-0.1))
+        XCTAssertNil(khFocalY(1.1))
+        XCTAssertNil(khFocalY(true))
+        XCTAssertEqual(khFocalY(0.75), 0.75)
+    }
+
 }

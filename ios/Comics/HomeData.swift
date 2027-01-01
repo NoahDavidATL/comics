@@ -23,6 +23,14 @@ func khJBool(_ v: Any?) -> Bool {
     if let n = v as? NSNumber { return n.boolValue }
     return false
 }
+/// Vertical crop position: 0 shows the top, 0.5 is centered, 1 shows the bottom.
+func khFocalY(_ v: Any?) -> Double? {
+    guard let n = v as? NSNumber,
+          CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+    let f = n.doubleValue
+    return f.isFinite && f >= 0 && f <= 1 ? f : nil
+}
+
 func khJArr(_ v: Any?) -> [Any] { v as? [Any] ?? [] }
 func khJDict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
 
