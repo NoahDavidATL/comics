@@ -7,7 +7,9 @@ import PDFKit
 /// Never displays "PDF" in user-facing text.
 final class OfflineComicReaderViewController: UIViewController {
     private let entry: OfflineComicStore.Entry
-    private let fileURL: URL
+    private var fileURL: URL?
+    private var streamingSource: KHStreamingPDFSource?
+    private var streamingDocument: PDFDocument?
 
     private let pdfView = PDFView()
     private let topBar = UIView()
@@ -144,6 +146,17 @@ final class OfflineComicReaderViewController: UIViewController {
         modalPresentationStyle = .fullScreen
     }
 
+    init(entry: OfflineComicStore.Entry,
+         streamingSource: KHStreamingPDFSource,
+         streamingDocument: PDFDocument) {
+        self.entry = entry
+        self.fileURL = nil
+        self.streamingSource = streamingSource
+        self.streamingDocument = streamingDocument
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .fullScreen
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
@@ -267,6 +280,7 @@ final class OfflineComicReaderViewController: UIViewController {
         UIApplication.shared.isIdleTimerDisabled = previousIdleTimerDisabled
         if isBeingDismissed && !closeReported {
             closeReported = true
+            streamingSource?.cancel()
             // The web flushes queued panel saves on pagehide; the
             // native reader flushes its panel queue on close.
             Task { await NativeSearchStore.shared.flushPanels() }
@@ -275,6 +289,7 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     deinit {
+        streamingSource?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -511,7 +526,15 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     private func loadComic() {
-        guard let doc = PDFDocument(url: fileURL), doc.pageCount > 0 else {
+        let resolvedDoc: PDFDocument?
+        if let streamingDoc = streamingDocument, streamingDoc.pageCount > 0 {
+            resolvedDoc = streamingDoc
+        } else if let url = fileURL {
+            resolvedDoc = PDFDocument(url: url)
+        } else {
+            resolvedDoc = nil
+        }
+        guard let doc = resolvedDoc, doc.pageCount > 0 else {
             emptyLabel.text = "Could not open this comic file on this device."
             emptyLabel.isHidden = false
             pageLabel.text = "Unavailable"
@@ -520,6 +543,14 @@ final class OfflineComicReaderViewController: UIViewController {
             return
         }
         pdfDocument = doc
+        if let source = streamingSource {
+            source.onPageReady = { [weak self] idx in
+                self?.handleStreamedPageReady(idx)
+            }
+            source.onFileComplete = { [weak self] url in
+                self?.handleStreamedFileComplete(url)
+            }
+        }
         // Read the saved spot BEFORE the document is attached.
         // Attaching it posts PDFViewPageChanged for page 1, and
         // that used to write 0 into the resume key, so a comic
@@ -593,6 +624,83 @@ final class OfflineComicReaderViewController: UIViewController {
         spreadButton.accessibilityValue = duoWanted ? "On" : "Off"
     }
 
+    private func handleStreamedPageReady(_ idx: Int) {
+        guard let source = streamingSource else { return }
+        if let thumb = source.cachedThumbnail(at: idx) {
+            stripThumbs[idx] = thumb
+            if let cell = stripCells[idx], let img = cell.viewWithTag(1) as? UIImageView {
+                img.image = thumb
+            }
+        }
+        guard let doc = pdfDocument, let cur = pdfView.currentPage else { return }
+        let curIdx = doc.index(for: cur)
+        let visibleSpreadPartner = duoActiveNow() && (
+            (curIdx % 2 == 1 && idx == curIdx + 1) ||
+            (curIdx > 0 && curIdx % 2 == 0 && idx == curIdx - 1)
+        )
+        if idx == curIdx || visibleSpreadPartner {
+            if source.consumePlaceholderDrawn(for: idx) {
+                // Reassigning the in-memory document flushes PDFKit's cached placeholder tiles immediately.
+                pdfView.document = doc
+                if let page = doc.page(at: curIdx) {
+                    pdfView.go(to: page)
+                }
+            }
+            if idx == curIdx && (mode == "guided" || fill) {
+                guidedPage = nil
+                frameCurrentStep()
+            }
+        }
+    }
+
+    private func handleStreamedFileComplete(_ url: URL) {
+        fileURL = url
+        if scrubbing {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.handleStreamedFileComplete(url)
+            }
+            return
+        }
+        guard let fullDoc = PDFDocument(url: url), fullDoc.pageCount > 0 else { return }
+        let curIdx: Int
+        if let doc = pdfDocument, let cur = pdfView.currentPage {
+            curIdx = min(fullDoc.pageCount - 1, max(0, doc.index(for: cur)))
+        } else {
+            curIdx = 0
+        }
+        streamingDocument = nil
+        pdfDocument = fullDoc
+        pdfView.document = fullDoc
+        if let page = fullDoc.page(at: curIdx) {
+            pdfView.go(to: page)
+        }
+        if mode == "guided" || fill {
+            guidedPage = nil
+            frameCurrentStep()
+        }
+        updatePageIndicator()
+        fillMissingStripThumbnails(from: fullDoc)
+    }
+
+    private func fillMissingStripThumbnails(from doc: PDFDocument) {
+        let count = doc.pageCount
+        let existing = Set(stripThumbs.keys)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            for i in 0..<count where !existing.contains(i) {
+                guard let self, let page = doc.page(at: i) else { continue }
+                let thumb = page.thumbnail(of: CGSize(width: 96, height: 144), for: .mediaBox)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.pdfDocument === doc else { return }
+                    self.stripThumbs[i] = thumb
+                    if let cell = self.stripCells[i],
+                       let img = cell.viewWithTag(1) as? UIImageView {
+                        img.image = thumb
+                    }
+                }
+            }
+        }
+    }
+
     override func viewWillTransition(to size: CGSize,
                                      with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
@@ -629,6 +737,9 @@ final class OfflineComicReaderViewController: UIViewController {
     private func updatePageIndicator() {
         guard let doc = pdfDocument, let current = pdfView.currentPage else { return }
         let idx = doc.index(for: current)
+        if let source = streamingSource, !source.isFileComplete {
+            source.setCurrentPage(idx)
+        }
         if mode == "guided" || fill {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.mode == "guided" || self.fill,
@@ -1000,6 +1111,35 @@ final class OfflineComicReaderViewController: UIViewController {
         }
         guard let doc = pdfDocument, let pdfPage = doc.page(at: idx) else {
             finish(KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil))
+            return
+        }
+        if let source = streamingSource, !source.isFileComplete, !source.hasRenderedPage(idx) {
+            let title = entry.title
+            let path = entry.path
+            let bookId = entry.id
+            let bookRev = entry.rev
+            Task { [weak self] in
+                guard let cg = await source.renderPageImageAsync(index: idx) else {
+                    await MainActor.run {
+                        finish(KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil))
+                    }
+                    return
+                }
+                detector.detect(image: cg, title: title, path: path) { steps in
+                    DispatchQueue.main.async { [weak self] in
+                        guard self != nil else { return }
+                        let resolved = steps
+                            ?? KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil)
+                        if steps != nil, !bookId.isEmpty, !bookRev.isEmpty {
+                            NativeSearchStore.shared.queuePanelSave(
+                                id: bookId, rev: bookRev, path: path,
+                                detector: KHPanelDetector.shared.detectKey(title: title, path: path),
+                                page: page, steps: resolved)
+                        }
+                        finish(resolved)
+                    }
+                }
+            }
             return
         }
         let bounds = pdfPage.bounds(for: .mediaBox)
@@ -1383,6 +1523,20 @@ final class OfflineComicReaderViewController: UIViewController {
             stripWidth?.constant = x + 2
         }
         let count = doc.pageCount
+        if let source = streamingSource, !source.isFileComplete {
+            // Seed any already-rendered thumbnails (and cover for page 0) without
+            // triggering network fetches for every page in the strip.
+            for i in 0..<count {
+                let thumb = source.cachedThumbnail(at: i) ?? (i == 0 ? source.coverPlaceholder() : nil)
+                if let thumb {
+                    stripThumbs[i] = thumb
+                    if let cell = stripCells[i], let img = cell.viewWithTag(1) as? UIImageView {
+                        img.image = thumb
+                    }
+                }
+            }
+            return
+        }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let doc = self?.pdfDocument, doc.pageCount == count else { return }
             for i in 0..<count {

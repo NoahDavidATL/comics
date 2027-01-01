@@ -1689,6 +1689,49 @@ final class NativeSearchStore: ObservableObject {
         }
     }
 
+    enum KHSkeletonResult {
+        case ok(Data)
+        case changed
+        case unavailable
+    }
+
+    /// GET /api/skeleton?path=&rev= — the PDF page tree + xref chunks
+    /// so the native reader can open page 1 immediately without downloading
+    /// the whole file first. Retries 202 (pending build) up to 12 rounds.
+    func fetchSkeleton(path: String, rev: String) async -> KHSkeletonResult {
+        var comps = URLComponents(string: khSiteOrigin + "/api/skeleton")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "rev", value: rev),
+        ]
+        guard let urlString = comps?.url?.absoluteString else { return .unavailable }
+        for round in 0..<12 {
+            if Task.isCancelled { return .unavailable }
+            guard let req = makeRequest(urlString) else { return .unavailable }
+            do {
+                let (data, resp) = try await session.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200, !data.isEmpty {
+                    return .ok(data)
+                }
+                if code == 409 {
+                    return .changed
+                }
+                if code == 202 {
+                    // Server is building the skeleton; poll again shortly.
+                    let delayNs: UInt64 = round < 3 ? 350_000_000 : 750_000_000
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    continue
+                }
+                // 428 (needs repair) or server error -> fall back cleanly.
+                return .unavailable
+            } catch {
+                return .unavailable
+            }
+        }
+        return .unavailable
+    }
+
     func fetchPDFChunk(path: String, rev: String, start: Int64, end: Int64) async -> Data? {
         var comps = URLComponents(string: khSiteOrigin + "/api/pdf")
         comps?.queryItems = [
