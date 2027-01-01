@@ -56,6 +56,7 @@ struct NativeLibraryView: View {
     /// permutation), and the info sheet.
     @State private var userTouchedTab = false
     @State private var dragOrder: [KHLibraryTab]? = nil
+    @State private var adminReloadID = UUID()
 
     /// The server section key for each tab (prefs.libOrder).
     static func key(of tab: KHLibraryTab) -> String {
@@ -174,6 +175,7 @@ struct NativeLibraryView: View {
                 case .downloads: LibraryDownloadsView()
                 }
             }
+            .id(adminReloadID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
 
@@ -181,13 +183,7 @@ struct NativeLibraryView: View {
             // flagged it missing): native shows its own
             // app version + build — the same "which build am
             // I running" job the web footer does.
-            Text("Comics v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.4))
-                .frame(maxWidth: .infinity)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-                .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+            KHAdminVersionFooter(onReloaded: { adminReloadID = UUID() })
                 .zIndex(1)
         }
         .onChange(of: store.savedList) { _, next in
@@ -2724,6 +2720,96 @@ private struct DownloadSeriesDetailView: View {
                     sheet = .confirmItem(item)
                 }
             }
+        }
+    }
+}
+
+struct KHAdminVersionFooter: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+    @State private var isAdmin = false
+    @State private var showMenu = false
+    @State private var busy = false
+    @State private var status: String? = nil
+    @State private var statusID = UUID()
+    var onReloaded: () -> Void
+
+    private var version: String {
+        "Comics v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))"
+    }
+
+    @ViewBuilder
+    private var label: some View {
+        Text(status ?? version)
+            .font(.caption2)
+            .foregroundStyle(.white.opacity(status == nil ? 0.4 : 0.7))
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+            .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
+            .contentShape(Rectangle())
+    }
+
+    var body: some View {
+        Group {
+            if isAdmin {
+                label
+                    .onLongPressGesture(minimumDuration: 0.6) {
+                        guard isAdmin, !busy else { return }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        showMenu = true
+                    }
+                    .accessibilityAction(named: Text("Admin options")) {
+                        if isAdmin && !busy { showMenu = true }
+                    }
+            } else {
+                label
+            }
+        }
+        .confirmationDialog(version, isPresented: $showMenu, titleVisibility: .visible) {
+            if isAdmin {
+                Button("Reload App") { run(check: false) }
+                Button("Check for New Comics") { run(check: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .task(id: store.signedIn) {
+            isAdmin = false
+            let allowed = await store.checkFooterAdmin()
+            if !Task.isCancelled { isAdmin = allowed }
+        }
+        .zIndex(1)
+    }
+
+    private func run(check: Bool) {
+        guard isAdmin, !busy else { return }
+        busy = true
+        statusID = UUID()
+        status = check ? "Checking for new comics…" : "Refreshing App…"
+        Task { @MainActor in
+            let message: String
+            if check {
+                message = await store.checkForNewComics()
+            } else {
+                message = await store.reloadAppForAdmin()
+                    ? "App reloaded."
+                    : "Could not reload the library. Try again."
+            }
+            AppRouter.shared.reloadRetainedWebViews()
+            onReloaded()
+            busy = false
+            finish(message)
+        }
+    }
+
+    private func finish(_ message: String) {
+        let id = UUID()
+        statusID = id
+        status = message
+        UIAccessibility.post(notification: .announcement, argument: message)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if statusID == id && !busy { status = nil }
         }
     }
 }

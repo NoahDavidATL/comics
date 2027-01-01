@@ -566,6 +566,60 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         webView.load(URLRequest(url: url))
     }
 
+    func reloadForAdmin() {
+        guard isViewLoaded, let webView, let url = webView.url,
+              url.host?.lowercased() == URL(string: khSiteOrigin)?.host?.lowercased(),
+              !url.path.hasPrefix("/read") else { return }
+        let script = """
+        try {
+          localStorage.removeItem('kh:cache');
+          localStorage.removeItem('kh:iix');
+          localStorage.setItem('kh:catalog-fresh', String(Date.now() + 11 * 60 * 1000));
+          var keys = [];
+          for (var i = 0; i < sessionStorage.length; i++) {
+            var k = sessionStorage.key(i);
+            if (k && k.indexOf('kh:bk:') === 0) keys.push(k);
+          }
+          keys.forEach(function(k) { sessionStorage.removeItem(k); });
+          if (sync) document.cookie = 'kc_index_sync=' + encodeURIComponent(sync) + '; Path=/; Max-Age=86400; SameSite=Lax';
+          if (window.caches) {
+            var names = await caches.keys();
+            await Promise.all(names.filter(function(k) {
+              return k.indexOf('kc-shell-') === 0 || k.indexOf('kc-lib-') === 0;
+            }).map(function(k) { return caches.delete(k); }));
+          }
+          if (window.indexedDB) {
+            await new Promise(function(resolve) {
+              var timer = setTimeout(resolve, 1500);
+              var done = function() { clearTimeout(timer); resolve(); };
+              var rq = indexedDB.open('kc-json', 1);
+              rq.onupgradeneeded = function() {
+                var db = rq.result;
+                if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+              };
+              rq.onsuccess = function() {
+                try {
+                  var db = rq.result;
+                  if (!db.objectStoreNames.contains('kv')) { db.close(); done(); return; }
+                  var tx = db.transaction('kv', 'readwrite');
+                  tx.objectStore('kv').clear();
+                  tx.oncomplete = tx.onerror = tx.onabort = function() { db.close(); done(); };
+                } catch (e) { done(); }
+              };
+              rq.onerror = rq.onblocked = done;
+            });
+          }
+        } catch (e) {}
+        return true;
+        """
+        let sync = UserDefaults.standard.string(forKey: "kh.indexSync") ?? ""
+        webView.callAsyncJavaScript(script, arguments: ["sync": sync], in: nil, in: .page) { [weak self] _ in
+            guard let self, let webView = self.webView, let current = webView.url,
+                  !current.path.hasPrefix("/read") else { return }
+            webView.reloadFromOrigin()
+        }
+    }
+
     // MARK: navigation
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

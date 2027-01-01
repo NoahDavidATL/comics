@@ -394,6 +394,12 @@ final class AppRouter: ObservableObject {
     /// never be recreated — and therefore never reloaded — by view
     /// identity churn in the shell: leaving a tab and coming back
     /// shows the same web view, exactly as it was left.
+    func reloadRetainedWebViews() {
+        for controller in webControllers.values {
+            controller.reloadForAdmin()
+        }
+    }
+
     func obtainWebController(for tab: AppTab) -> ComicsWebViewController {
         if let existing = webControllers[tab] { return existing }
         let controller = ComicsWebViewController()

@@ -1937,6 +1937,82 @@ final class NativeSearchStore: ObservableObject {
     // when one opens from anywhere else).
 
 
+    private var lastDiscoverFetchOK = false
+
+    // MARK: Admin version footer
+
+    @MainActor
+    func checkFooterAdmin() async -> Bool {
+        await refreshCookies()
+        guard var req = makeRequest(khSiteOrigin + "/api/index-meta?admin=1") else { return false }
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 10
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let obj = parseJSON(data) as? [String: Any] else { return false }
+            return obj["owner"] as? Bool == true
+        } catch {
+            return false
+        }
+    }
+
+    /// Reload App: bypass local HTTP caches and reload every dataset from the network.
+    @MainActor
+    func reloadAppForAdmin() async -> Bool {
+        await refreshCookies()
+        UserDefaults.standard.set(Date().timeIntervalSince1970 + 11 * 60, forKey: "kh.indexFreshUntil")
+        await runLoadPipeline(fromCache: false)
+        bump(immediate: true)
+        return lastDiscoverFetchOK
+    }
+
+    @MainActor
+    func checkForNewComics() async -> String {
+        await refreshCookies()
+        guard var req = makeRequest(khSiteOrigin + "/api/index-meta?refresh=1&check=1") else {
+            return "Could not check for new comics. Try again."
+        }
+        req.httpMethod = "POST"
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 120
+        do {
+            let (data, response) = try await session.data(for: req)
+            let obj = parseJSON(data) as? [String: Any]
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200, let obj, let message = obj["message"] as? String else {
+                if status == 403 { return "Only the admin can check for new comics." }
+                return "Could not check for new comics. Try again."
+            }
+            if let sync = obj["sync"] as? String {
+                UserDefaults.standard.set(sync, forKey: "kh.indexSync")
+            }
+            UserDefaults.standard.set(Date().timeIntervalSince1970 + 11 * 60, forKey: "kh.indexFreshUntil")
+            let refreshed = await reloadAdminLibrary()
+            return refreshed ? message : message + " Could not refresh this device. Try Reload App."
+        } catch {
+            return "Could not check for new comics. Try again."
+        }
+    }
+
+    @MainActor
+    private func reloadAdminLibrary() async -> Bool {
+        // Fetch discovery first so every following request sees the rebuilt index.
+        guard let data = await fetchData(khSiteOrigin + "/api/discover"),
+              let obj = parseJSON(data) as? [String: Any],
+              obj["series"] is [Any] else { return false }
+        await applyDiscover(obj)
+        loadFailed = false
+        coreLoaded = true
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.loadIssuesDirs() }
+            group.addTask { await self.loadOrders() }
+            group.addTask { await self.loadCoversMap() }
+        }
+        bump(immediate: true)
+        return true
+    }
+
     // MARK: Payload application
 
     /// useCore(): the all-caps name fix, then dispName on every name;
@@ -2029,6 +2105,12 @@ final class NativeSearchStore: ObservableObject {
                          forHTTPHeaderField: "User-Agent")
         }
         if let cookieHeader { req.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        if let sync = UserDefaults.standard.string(forKey: "kh.indexSync") {
+            req.setValue(sync, forHTTPHeaderField: "X-Comics-Index-Sync")
+        }
+        if !staticAsset && UserDefaults.standard.double(forKey: "kh.indexFreshUntil") > Date().timeIntervalSince1970 {
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+        }
         req.setValue(khSiteOrigin + "/", forHTTPHeaderField: "Referer")
         return req
     }
@@ -2060,10 +2142,15 @@ final class NativeSearchStore: ObservableObject {
         guard let req = makeRequest(urlString, staticAsset: staticAsset) else { return nil }
         do {
             let (data, resp) = try await session.data(for: req)
-            if let http = resp as? HTTPURLResponse, http.statusCode != 200 { return nil }
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                if urlString == khSiteOrigin + "/api/discover" { lastDiscoverFetchOK = false }
+                return nil
+            }
+            if urlString == khSiteOrigin + "/api/discover" { lastDiscoverFetchOK = true }
             if let key { KHDataCache.write(key, data) }
             return data
         } catch {
+            if urlString == khSiteOrigin + "/api/discover" { lastDiscoverFetchOK = false }
             return nil
         }
     }
