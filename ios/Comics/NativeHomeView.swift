@@ -1762,7 +1762,11 @@ struct HeroCardView: View {
         // Build 105, Item 21: the block keeps a 12pt inset
         // on each side of the full-bleed card — the column
         // is computed from the text area inside it.
-        .frame(width: column.width, alignment: .leading)
+        // Stacked (open Duo portrait, closed phones): fill the card.
+        // A fixed column width could stay at the side-by-side half
+        // width, which left the description at about half the screen.
+        .frame(width: wideHero ? CGFloat(column.width) : nil, alignment: .leading)
+        .frame(maxWidth: wideHero ? nil : .infinity, alignment: .leading)
         .padding(.leading, column.leading)
         .padding(.trailing, column.trailing)
         .padding(.vertical, 14)
@@ -2744,7 +2748,11 @@ struct EditionHeroView: View {
         // Build 105, Item 21: the 12pt side inset of the
         // full-bleed card (the column is computed from
         // the text area inside it).
-        .frame(width: column.width, alignment: .leading)
+        // Stacked (open Duo portrait, closed phones): fill the card.
+        // A fixed column width could stay at the side-by-side half
+        // width, which left the description at about half the screen.
+        .frame(width: wideHero ? CGFloat(column.width) : nil, alignment: .leading)
+        .frame(maxWidth: wideHero ? nil : .infinity, alignment: .leading)
         .padding(.leading, column.leading)
         .padding(.trailing, column.trailing)
         .padding(.vertical, 14)
