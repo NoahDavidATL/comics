@@ -1680,6 +1680,38 @@ func khNormTitle(_ n: String) -> String {
 
 /// ownedMarvel(): the library series a drop issue belongs to
 /// (Marvel only, normalized "Title (Year)" equality).
+
+/// Match an edition drops card to a Marvel drop by cover URL, then by title.
+func khMatchDropCard(title: String, subtitle: String?, image: String?,
+                     weeks: [KHDropWeek]) -> (issue: KHDropIssue, fri: String)? {
+    var all: [(KHDropIssue, String)] = []
+    for w in weeks {
+        for i in w.issues { all.append((i, w.fri)) }
+    }
+    if let image, !image.isEmpty, let hit = all.first(where: { $0.0.img == image }) {
+        return (hit.0, hit.1)
+    }
+    let want = khNormTitle(title + " " + (subtitle ?? ""))
+    for (issue, fri) in all {
+        let named = khNormTitle(issue.t + (issue.y.map { " (\($0))" } ?? "") + " " + issue.no)
+        let plain = khNormTitle(issue.t + " " + issue.no)
+        if named == want || plain == want || khNormTitle(title) == named {
+            return (issue, fri)
+        }
+    }
+    return nil
+}
+
+/// The library path of one drop issue, if that issue is in the series folder.
+func khDropIssuePath(seriesDir: String, issueNo: String, paths: [String]) -> String? {
+    guard let n = khFollowIssueNumber(issueNo) else { return nil }
+    let hit = paths.first { p in
+        khBookIssueNumber((p as NSString).lastPathComponent) == n
+    }
+    guard let hit else { return nil }
+    return khFullPath(hit)
+}
+
 func khOwnedMarvel(_ series: [KHSeriesLite], t: String, y: Int?) -> KHSeriesLite? {
     let want = khNormTitle(t + (y.map { " (\($0))" } ?? ""))
     return series.first { $0.p == "Marvel" && khNormTitle($0.n) == want }

@@ -1,3 +1,13 @@
+
+func khActiveWindowWidth() -> Double {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let window = scenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow }) ?? scenes.first?.windows.first
+    if let window, window.bounds.width > 0 {
+        return Double(window.bounds.width)
+    }
+    return Double(UIScreen.main.bounds.width)
+}
+
 import SwiftUI
 import UIKit
 
@@ -423,7 +433,7 @@ struct NativeHomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
-                            EditionCardView(card: card, edition: ed)
+                            EditionCardView(card: card, edition: ed, dropsRow: row.title)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -1301,12 +1311,31 @@ struct HeroCardView: View {
     /// art behind a shade gradient; the gradient is gone
     /// and the text sits in the flow under the art, like
     /// web's .hero-body under .hero-artwrap/.hero-fan.
+    private var wideHero: Bool { measuredCardWidth >= 700 }
+
     var body: some View {
-        VStack(spacing: 0) {
-            heroArtBlock
-            heroTextBlock
-            if expanded {
-                heroMore
+        Group {
+            if wideHero {
+                VStack(spacing: 0) {
+                    HStack(alignment: .center, spacing: 0) {
+                        heroTextBlock
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        heroArtBlock
+                            .frame(maxWidth: .infinity)
+                    }
+                    .frame(minHeight: 360)
+                    if expanded {
+                        heroMore
+                    }
+                }
+            } else {
+                VStack(spacing: 0) {
+                    heroArtBlock
+                    heroTextBlock
+                    if expanded {
+                        heroMore
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -1366,7 +1395,7 @@ struct HeroCardView: View {
     /// card (the art alone goes edge-to-edge), so the
     /// column is computed from the card width minus that
     /// inset — the same numbers the inset card produced.
-    private var textAreaWidth: Double { max(0, measuredCardWidth - 24) }
+    private var textAreaWidth: Double { max(0, (wideHero ? measuredCardWidth * 0.5 : measuredCardWidth) - 24) }
 
     /// Build 99, Items 1+2: the hero text column — a hard
     /// width + rail-aware insets (khHeroTextColumn), from
@@ -2067,6 +2096,20 @@ struct DropCardView: View {
     let card: KHHomeCard
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
+    @State private var localDropSheet: KHDropSheetInfo? = nil
+
+
+    private func ownedDropIssuePath() -> String? {
+        guard !card.dropUpcoming, !card.seriesDir.isEmpty, let id = card.dropId else { return nil }
+        let weeks = store.dropsLatest + store.dropsSoon
+        for w in weeks {
+            if let issue = w.issues.first(where: { $0.id == id }) {
+                return khDropIssuePath(seriesDir: card.seriesDir, issueNo: issue.no,
+                                       paths: store.issuePaths(forDir: card.seriesDir))
+            }
+        }
+        return nil
+    }
 
     private var followed: Bool {
         guard let f = card.follow else { return false }
@@ -2172,15 +2215,28 @@ struct DropCardView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            // Upcoming (not-yet-in-library) cards open nothing,
-            // like the web's .card.up (cursor: default). Owned
-            // cards — Latest, and Coming Soon issues already in
-            // the library (item 15) — open the series.
-            if !card.dropUpcoming, !card.seriesDir.isEmpty {
+            // Owned cards open the issue. Upcoming cards that are
+            // not in the library open the web's about sheet.
+            if let path = card.issuePath ?? ownedDropIssuePath(), !path.isEmpty {
+                if !router.presentNativeIssue(path) {
+                    router.openFromNativeHome(["kind": "issue", "path": path]) { _ in }
+                }
+            } else if !card.dropUpcoming, !card.seriesDir.isEmpty {
                 if !router.presentNativeSeries(card.seriesDir) {
                     router.openFromNativeHome(["kind": "series", "dir": card.seriesDir]) { _ in }
                 }
+            } else if card.dropUpcoming, let id = card.dropId {
+                let weeks = store.dropsLatest + store.dropsSoon
+                for w in weeks {
+                    if let issue = w.issues.first(where: { $0.id == id }) {
+                        localDropSheet = KHDropSheetInfo(issue: issue, fri: w.fri, owned: false)
+                        break
+                    }
+                }
             }
+        }
+        .sheet(item: $localDropSheet) { info in
+            KHDropAboutSheet(info: info)
         }
     }
 }
@@ -2355,10 +2411,24 @@ struct EditionHeroView: View {
     /// it) stands alone with nothing overlaid on it, and
     /// the text block sits below it on the card's
     /// background.
+    private var wideHero: Bool { measuredCardWidth >= 700 }
+
     var body: some View {
-        VStack(spacing: 0) {
-            heroArtBlock
-            heroTextBlock
+        Group {
+            if wideHero {
+                HStack(alignment: .center, spacing: 0) {
+                    heroTextBlock
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    heroArtBlock
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(minHeight: 360)
+            } else {
+                VStack(spacing: 0) {
+                    heroArtBlock
+                    heroTextBlock
+                }
+            }
         }
         .frame(maxWidth: .infinity)
         .background(Color(white: 0.07))
@@ -2409,7 +2479,7 @@ struct EditionHeroView: View {
     /// The text area inside the full-bleed card (see
     /// HeroCardView): card width minus the text block's
     /// 12pt side insets.
-    private var textAreaWidth: Double { max(0, measuredCardWidth - 24) }
+    private var textAreaWidth: Double { max(0, (wideHero ? measuredCardWidth * 0.5 : measuredCardWidth) - 24) }
 
     /// Build 99, Items 1+2: same hard text column as the
     /// local hero (khHeroTextColumn), now framing the
@@ -2662,6 +2732,8 @@ struct EditionCardView: View {
     let card: KHEditionCard
     let edition: KHHomeEdition
     var newSeriesRow: Bool = false
+    var dropsRow: String = ""
+    @State private var dropSheet: KHDropSheetInfo? = nil
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
 
@@ -2684,7 +2756,108 @@ struct EditionCardView: View {
         }) ?? candidates.first(where: { !$0.hook.isEmpty }) ?? candidates.first
     }
 
+
+    private var comingSoonUpcoming: Bool {
+        dropsRow == "Coming Soon" && ownedDropSeries == nil
+    }
+
+    private var editionDropCard: some View {
+        let upcoming = comingSoonUpcoming
+        let badge: String? = {
+            if upcoming, let fri = matchedDrop?.fri { return khInDays(fri: fri) }
+            return nil
+        }()
+        return VStack(alignment: .leading, spacing: 6) {
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ZStack {
+                        KHRemoteImage(urlString: khEditionAbsURL(card.img))
+                            .frame(width: 108, height: 162)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .brightness(upcoming ? -0.25 : 0)
+                            .opacity(upcoming ? 0.55 : 1)
+                        if let badge {
+                            Text(badge)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.7), radius: 6)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 6)
+                                .frame(width: 108, height: 162)
+                        }
+                    }
+                    Text(card.t)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .frame(width: 108, alignment: .leading)
+                    if let mt = card.mt, !mt.isEmpty {
+                        Text(ownedDropSeries != nil && dropsRow == "Coming Soon" ? "In your library" : mt)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                            .frame(width: 108, alignment: .leading)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            if upcoming, let drop = matchedDrop?.issue {
+                KHDropFollowBar(issue: drop, fri: matchedDrop?.fri ?? "")
+            }
+        }
+    }
+
+    private var isDropsRow: Bool {
+        dropsRow == "Latest Comics" || dropsRow == "Coming Soon"
+    }
+
+    private var matchedDrop: (issue: KHDropIssue, fri: String)? {
+        guard isDropsRow else { return nil }
+        let weeks = store.dropsLatest + store.dropsSoon
+        return khMatchDropCard(title: card.t, subtitle: card.mt, image: card.img, weeks: weeks)
+    }
+
+    private var ownedDropSeries: KHSeriesLite? {
+        guard let drop = matchedDrop?.issue else { return nil }
+        let lites = store.series.filter { !$0.dup }.map { row in
+            KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
+                         lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni,
+                         nb: row.nb, dup: row.dup, deep: row.deep,
+                         hasCover: false)
+        }
+        return khOwnedMarvel(lites, t: drop.t, y: drop.y)
+    }
+
+    private func ownedDropPath() -> String? {
+        guard let drop = matchedDrop?.issue, let own = ownedDropSeries else { return nil }
+        return khDropIssuePath(seriesDir: own.d, issueNo: drop.no, paths: store.issuePaths(forDir: own.d))
+    }
+
+    private func openIssue(_ path: String) {
+        if !router.presentNativeIssue(path) {
+            router.openFromNativeHome(["kind": "issue", "path": path]) { _ in }
+        }
+    }
+
     private func open() {
+        if isDropsRow {
+            if let path = ownedDropPath() {
+                openIssue(path)
+                return
+            }
+            if let own = ownedDropSeries {
+                // The series is in the library but the issue path is not indexed yet.
+                if !router.presentNativeSeries(own.d) {
+                    router.openFromNativeHome(["kind": "series", "dir": own.d]) { _ in }
+                }
+                return
+            }
+            if let drop = matchedDrop {
+                dropSheet = KHDropSheetInfo(issue: drop.issue, fri: drop.fri, owned: false)
+                return
+            }
+            return
+        }
         if let dir = card.series ?? (card.pid != nil ? edition.pitches[card.pid ?? ""]?.dir : nil) {
             if !router.presentNativeSeries(dir) {
                 router.openFromNativeHome(["kind": "series", "dir": dir]) { _ in }
@@ -2775,6 +2948,8 @@ struct EditionCardView: View {
                 .frame(width: 280, alignment: .leading)
             }
             .buttonStyle(.plain)
+        } else if isDropsRow {
+            editionDropCard
         } else {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -2797,6 +2972,9 @@ struct EditionCardView: View {
             }
             .buttonStyle(.plain)
         }
+        }
+        .sheet(item: $dropSheet) { info in
+            KHDropAboutSheet(info: info)
         }
         .accessibilityIdentifier("kh-menu-card")
         .modifier(KHEditionCardMenu(seriesDir: menuSeriesDir,
@@ -3044,7 +3222,7 @@ private struct KHNewSeriesTextClearance: ViewModifier {
                     let width = KHNewSeriesLayout.visibleTextWidth(
                         textMinX: Double(frame.minX),
                         textWidth: Double(proxy.size.width),
-                        windowWidth: Double(UIScreen.main.bounds.width),
+                        windowWidth: khActiveWindowWidth(),
                         rail: Double(strip))
                     Rectangle()
                         .frame(width: CGFloat(width), height: proxy.size.height)
@@ -3053,6 +3231,132 @@ private struct KHNewSeriesTextClearance: ViewModifier {
             }
         } else {
             content
+        }
+    }
+}
+
+struct KHDropSheetInfo: Identifiable {
+    var id: Int { issue.id }
+    var issue: KHDropIssue
+    var fri: String
+    var owned: Bool
+}
+
+/// Bell and plus under an upcoming Coming Soon cover, matching the web's .ub bar.
+private struct KHDropFollowBar: View {
+    let issue: KHDropIssue
+    let fri: String
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    private var follow: KHPrefFollow {
+        KHPrefFollow(id: String(issue.id), t: khFixCase(issue.t),
+                     y: issue.y.map { String($0) } ?? "",
+                     no: issue.no, fri: fri, img: issue.img)
+    }
+    private var followed: Bool {
+        store.follows.contains { $0.id == follow.id }
+    }
+    private var savedUp: Bool {
+        store.savedList.contains("up:\(issue.id)")
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                var next = store.follows
+                if followed {
+                    next.removeAll { $0.id == follow.id }
+                } else {
+                    next.append(follow)
+                }
+                Task { await store.setFollows(next) }
+            } label: {
+                KHFAIcon(def: KHFA.bellStroke, height: 22)
+                    .foregroundStyle(followed ? Color.yellow : Color.white)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(followed ? "Unfollow \(issue.t)" : "Follow \(issue.t)")
+            Rectangle()
+                .fill(Color.white.opacity(0.18))
+                .frame(width: 1, height: 20)
+            Button {
+                store.toggleSavedUp(id: issue.id, t: follow.t, no: follow.no,
+                                    fri: follow.fri, img: follow.img)
+            } label: {
+                KHFAIcon(def: KHFA.plusStroke, height: 22)
+                    .foregroundStyle(savedUp ? Color.yellow : Color.white)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(savedUp ? "Remove \(issue.t) from My List" : "Add \(issue.t) to My List")
+        }
+        .frame(width: 108)
+        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// The web's drop about sheet for a release that is not in the library.
+private struct KHDropAboutSheet: View {
+    let info: KHDropSheetInfo
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 14) {
+                    KHRemoteImage(urlString: info.issue.img)
+                        .frame(width: 92, height: 138)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(info.issue.t + " " + info.issue.no)
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                        Text("Marvel" + (info.issue.y.map { " · \($0)" } ?? ""))
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text("Not readable yet — it is not in your library.")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    sheetRow("Series", info.issue.t + (info.issue.y.map { " (\($0))" } ?? ""))
+                    sheetRow("Issue", info.issue.no)
+                    sheetRow("Publisher", "Marvel")
+                    if !info.issue.print.isEmpty {
+                        sheetRow("Print Date", khFmtFri(info.issue.print))
+                    }
+                    if !info.fri.isEmpty {
+                        sheetRow("Available", khFmtFri(info.fri))
+                    }
+                    sheetRow("Status", "Not in your library yet")
+                }
+                Spacer()
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(red: 11/255, green: 11/255, blue: 15/255))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func sheetRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.62))
+                .frame(width: 96, alignment: .leading)
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(.white)
         }
     }
 }
