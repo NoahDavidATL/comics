@@ -29,9 +29,23 @@ final class IssueRowsScreenshotTests: XCTestCase {
             if field.waitForExistence(timeout: 10) {
                 field.tap()
                 field.typeText("Marvel 1602")
-                settle(4)
-                let hit = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Marvel 1602'")).firstMatch
-                if hit.waitForExistence(timeout: 15) { hit.tap(); opened = true }
+                settle(8)
+                if app.keyboards.firstMatch.exists {
+                    app.swipeUp()
+                    settle(1.5)
+                }
+                let hits = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Marvel 1602' OR label CONTAINS '1602 ('"))
+                for _ in 0..<6 {
+                    for i in 0..<min(hits.count, 12) {
+                        let h = hits.element(boundBy: i)
+                        if h.exists && h.isHittable && !h.label.hasPrefix("Events") {
+                            h.tap(); opened = true; break
+                        }
+                    }
+                    if opened { break }
+                    app.swipeUp()
+                    settle(1.5)
+                }
             }
         }
         settle(6)
