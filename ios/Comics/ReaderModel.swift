@@ -325,3 +325,26 @@ func khReadingOrder() -> KHReadingOrderRecord? {
 func khClearReadingOrder() {
     UserDefaults.standard.removeObject(forKey: khROKey)
 }
+
+/// The 1-based page a Next (+1) or Previous (-1) should open when
+/// two-page spreads are on, matching facing.js spreadStep.
+/// Cover (page 1) stands alone, then 2-3, 4-5, and so on.
+/// Returns nil when the step would leave the book.
+func khSpreadStep(page: Int, pageCount: Int, dir: Int) -> Int? {
+    guard page >= 1, page <= pageCount else { return nil }
+    let first: Int
+    let last: Int
+    if page == 1 {
+        first = 1
+        last = 1
+    } else if page % 2 == 0 {
+        first = page
+        last = (page + 1 <= pageCount) ? page + 1 : page
+    } else {
+        first = page - 1 >= 2 ? page - 1 : page
+        last = page
+    }
+    let dest = dir > 0 ? last + 1 : first - 1
+    if dest < 1 || dest > pageCount { return nil }
+    return dest
+}

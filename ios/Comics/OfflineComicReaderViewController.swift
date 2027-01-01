@@ -102,6 +102,9 @@ final class OfflineComicReaderViewController: UIViewController {
     private var mode: String = "page"
     private var fill = false
     private var panelIndex = 0
+    private var pageSwipe: UIPanGestureRecognizer?
+    private let dimView = KHPanelDimView()
+    private var swipeStartedAt: TimeInterval = 0
     private var stepsByPage: [Int: KHPageSteps] = [:]   // 0-based page index
     private var stepWaiters: [Int: [() -> Void]] = [:]
     private var framing = false
@@ -148,7 +151,7 @@ final class OfflineComicReaderViewController: UIViewController {
         pdfView.displayMode = .singlePage
         pdfView.displayDirection = .horizontal
         pdfView.displaysPageBreaks = false
-        pdfView.usePageViewController(true, withViewOptions: nil)
+        pdfView.usePageViewController(false, withViewOptions: nil)
         view.addSubview(pdfView)
 
         NSLayoutConstraint.activate([
@@ -163,6 +166,21 @@ final class OfflineComicReaderViewController: UIViewController {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.cancelsTouchesInView = false
         pdfView.addGestureRecognizer(tap)
+
+        // Horizontal swipes turn the page (or the panel, in Guided),
+        // matching the web reader: a drag of more than 40pt that is
+        // mostly horizontal. PDFKit's own paging swipe does nothing
+        // in Guided, where the page-view controller is off.
+        let swipe = UIPanGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+        swipe.delegate = self
+        swipe.cancelsTouchesInView = false
+        swipe.maximumNumberOfTouches = 1
+        pdfView.addGestureRecognizer(swipe)
+        pageSwipe = swipe
+
+        dimView.isUserInteractionEnabled = false
+        dimView.backgroundColor = .clear
+        view.insertSubview(dimView, aboveSubview: pdfView)
 
         NotificationCenter.default.addObserver(
             self,
@@ -481,10 +499,14 @@ final class OfflineComicReaderViewController: UIViewController {
     /// Screen. Switching the page-view-controller mode requires
     /// reassigning the document.
     private func duoActiveNow() -> Bool {
-        khDuoActive(facingSpread: duoWanted,
-                    landscape: view.bounds.width > view.bounds.height,
-                    isFacingBook: khIsFacingBook(entry.path), mode: mode)
+        // Panel view stays single-page. Fill Screen stays single too.
+        if mode == "guided" || fill { return false }
+        return khDuoActive(facingSpread: duoWanted,
+                           landscape: view.bounds.width > view.bounds.height,
+                           isFacingBook: khIsFacingBook(entry.path), mode: mode)
     }
+
+    private var laidOutDuo: Bool? = nil
 
     private func configureReaderMode() {
         if mode == "guided" || fill {
@@ -495,12 +517,12 @@ final class OfflineComicReaderViewController: UIViewController {
         } else if duoActiveNow() {
             // Duo: PDFKit's two-up with the cover shown alone
             // (displaysAsBook) — the web's spread pairing.
-            pdfView.usePageViewController(true, withViewOptions: nil)
+            pdfView.usePageViewController(false, withViewOptions: nil)
             pdfView.displayMode = .twoUp
             pdfView.displaysAsBook = true
             pdfView.autoScales = true
         } else {
-            pdfView.usePageViewController(true, withViewOptions: nil)
+            pdfView.usePageViewController(false, withViewOptions: nil)
             pdfView.displayMode = .singlePage
             pdfView.displaysAsBook = false
             pdfView.autoScales = true
@@ -626,7 +648,20 @@ final class OfflineComicReaderViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        dimView.frame = pdfView.frame
         guard pdfDocument != nil else { return }
+        // The first layout is when the real size is known. A reader
+        // opened already wide must switch to two-page view then,
+        // because viewDidLoad can run before the size is set.
+        let duo = duoActiveNow()
+        if laidOutDuo != duo {
+            laidOutDuo = duo
+            let idx = pdfView.currentPage.flatMap { pdfDocument?.index(for: $0) }
+                ?? pendingResumeIndex ?? 0
+            configureReaderMode()
+            if let page = pdfDocument?.page(at: idx) { pdfView.go(to: page) }
+            applyPendingResume()
+        }
         if pendingResumeIndex != nil {
             // Keep holding until the delayed settle: PDFKit can
             // still snap back to page 1 after briefly showing
@@ -681,6 +716,7 @@ final class OfflineComicReaderViewController: UIViewController {
             stepBackward()
             return
         }
+        if duoActiveNow(), stepSpread(-1) { return }
         guard pdfView.canGoToPreviousPage else { return }
         pdfView.goToPreviousPage(nil)
         updatePageIndicator()
@@ -698,9 +734,23 @@ final class OfflineComicReaderViewController: UIViewController {
             stepForward()
             return
         }
+        if duoActiveNow(), stepSpread(1) { return }
         guard pdfView.canGoToNextPage else { return }
         pdfView.goToNextPage(nil)
         updatePageIndicator()
+    }
+
+    /// Move a whole spread. Returns false when the step leaves the book
+    /// so the caller can keep the end-card behavior.
+    @discardableResult
+    private func stepSpread(_ dir: Int) -> Bool {
+        guard let doc = pdfDocument, let cur = pdfView.currentPage else { return false }
+        let page = doc.index(for: cur) + 1
+        guard let dest = khSpreadStep(page: page, pageCount: doc.pageCount, dir: dir),
+              let target = doc.page(at: dest - 1) else { return false }
+        pdfView.go(to: target)
+        updatePageIndicator()
+        return true
     }
 
     // MARK: Guided stepping
@@ -844,6 +894,7 @@ final class OfflineComicReaderViewController: UIViewController {
             framing = true
             pdfView.go(to: dest)
             framing = false
+            updatePanelDim(animated: false)
             return
         }
         guard mode == "guided",
@@ -870,9 +921,73 @@ final class OfflineComicReaderViewController: UIViewController {
         let dest = PDFDestination(page: page,
                                   at: CGPoint(x: tlX, y: Double(bounds.height) - tlY))
         dest.zoom = CGFloat(scale)
+        animateGuidedJump(to: dest, page: page, rect: r, bounds: bounds)
+        updatePanelDim(animated: true, panel: r, page: page)
+    }
+
+    /// Smooth zoom into a panel: show the previous view as a
+    /// snapshot and scale it so the panel grows into place over
+    /// 400 ms, matching the web sheet transition, then reveal the
+    /// framed page underneath.
+    private func animateGuidedJump(to dest: PDFDestination, page: PDFPage,
+                                   rect: KHPanelRect, bounds: CGRect) {
+        let before = panelRectInView(rect, page: page)
+        let snapshot = pdfView.snapshotView(afterScreenUpdates: false)
         framing = true
         pdfView.go(to: dest)
         framing = false
+        guard let snapshot, let before, before.width > 1, mode == "guided", !fill else { return }
+        let after = panelRectInView(rect, page: page)
+        guard let after, after.width > 1 else { return }
+        snapshot.frame = pdfView.frame
+        view.insertSubview(snapshot, aboveSubview: pdfView)
+        let sx = after.width / before.width
+        let sy = after.height / before.height
+        let scale = max(0.2, min(sx, sy))
+        // Map the panel's old center onto its new center.
+        let from = CGPoint(x: before.midX, y: before.midY)
+        let to = CGPoint(x: after.midX, y: after.midY)
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut]) {
+            snapshot.transform = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
+            snapshot.alpha = 0
+        } completion: { _ in
+            snapshot.removeFromSuperview()
+        }
+    }
+
+    private func panelRectInView(_ r: KHPanelRect, page: PDFPage) -> CGRect? {
+        let bounds = page.bounds(for: .mediaBox)
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let rect = CGRect(
+            x: bounds.minX + CGFloat(r.x) * bounds.width,
+            y: bounds.minY + CGFloat(1 - r.y - r.h) * bounds.height,
+            width: CGFloat(r.w) * bounds.width,
+            height: CGFloat(r.h) * bounds.height
+        )
+        let inPdf = pdfView.convert(rect, from: page)
+        return pdfView.convert(inPdf, to: view)
+    }
+
+    /// Grey out everything outside the current panel, like the
+    /// web reader's mask (rgba(0,0,0,.93)). Hidden for a whole-page
+    /// step, in Full Page, and in Fill Screen.
+    private func updatePanelDim(animated: Bool, panel: KHPanelRect? = nil, page: PDFPage? = nil) {
+        guard mode == "guided", !fill,
+              let page = page ?? pdfView.currentPage,
+              let doc = pdfDocument else {
+            dimView.setHole(nil, animated: animated)
+            return
+        }
+        let idx = doc.index(for: page)
+        let steps = stepsByPage[idx]
+        let r = panel ?? steps.flatMap { $0.panels.isEmpty ? nil : $0.panels[min(panelIndex, $0.panels.count - 1)] }
+        guard let r, !(r.w >= 0.999 && r.h >= 0.999), let hole = panelRectInView(r, page: page) else {
+            dimView.setHole(nil, animated: animated)
+            return
+        }
+        dimView.setHole(hole, animated: animated)
     }
 
     @objc private func modeTapped() {
@@ -891,8 +1006,9 @@ final class OfflineComicReaderViewController: UIViewController {
                 self?.frameCurrentStep()
                 self?.updatePageIndicator()
             }
-        } else if fill {
-            frameCurrentStep()
+        } else {
+            dimView.setHole(nil, animated: true)
+            if fill { frameCurrentStep() }
         }
         updatePageIndicator()
     }
@@ -1239,6 +1355,27 @@ final class OfflineComicReaderViewController: UIViewController {
         if let count = pdfDocument?.pageCount { goToPage(count) }
     }
 
+    @objc private func handleSwipe(_ gesture: UIPanGestureRecognizer) {
+        let t = gesture.translation(in: view)
+        switch gesture.state {
+        case .began:
+            swipeStartedAt = Date().timeIntervalSince1970
+        case .ended:
+            let dx = t.x, dy = t.y
+            let dt = Date().timeIntervalSince1970 - swipeStartedAt
+            guard abs(dx) > 40, abs(dx) > 1.5 * abs(dy) else { return }
+            // Fill Screen pans the page; a swipe turns it only when
+            // it is a quick flick, like the web reader.
+            if fill, mode != "guided" {
+                guard dt < 0.35, abs(dx) > 60 else { return }
+            }
+            releaseResumeHold()
+            if dx < 0 { nextTapped() } else { prevTapped() }
+        default:
+            break
+        }
+    }
+
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         let loc = gesture.location(in: view)
         let w = view.bounds.width
@@ -1258,5 +1395,63 @@ final class OfflineComicReaderViewController: UIViewController {
                 self.setNeedsStatusBarAppearanceUpdate()
             }
         }
+    }
+}
+
+
+extension OfflineComicReaderViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === pageSwipe || otherGestureRecognizer === pageSwipe
+    }
+}
+
+/// Four dim panels around the focused comic panel, matching the
+/// web reader's #mask (black at 93%, 400 ms ease).
+final class KHPanelDimView: UIView {
+    private let pieces = (0..<4).map { _ -> UIView in
+        let v = UIView()
+        v.backgroundColor = UIColor.black.withAlphaComponent(0.93)
+        v.isUserInteractionEnabled = false
+        return v
+    }
+    private var hole: CGRect?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        pieces.forEach { addSubview($0) }
+        alpha = 0
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func setHole(_ rect: CGRect?, animated: Bool) {
+        hole = rect
+        let apply = { self.layoutPieces() ; self.alpha = rect == nil ? 0 : 1 }
+        if animated {
+            UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutPieces()
+    }
+
+    private func layoutPieces() {
+        let b = bounds
+        guard let hole else {
+            pieces.forEach { $0.frame = .zero }
+            return
+        }
+        let h = hole.intersection(b)
+        pieces[0].frame = CGRect(x: 0, y: 0, width: b.width, height: max(0, h.minY))
+        pieces[1].frame = CGRect(x: 0, y: h.maxY, width: b.width, height: max(0, b.height - h.maxY))
+        pieces[2].frame = CGRect(x: 0, y: h.minY, width: max(0, h.minX), height: h.height)
+        pieces[3].frame = CGRect(x: h.maxX, y: h.minY, width: max(0, b.width - h.maxX), height: h.height)
     }
 }
