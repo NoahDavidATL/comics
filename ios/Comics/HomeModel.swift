@@ -3888,3 +3888,18 @@ enum KHNewSeriesLayout {
         return min(textWidth, max(0, limit - textMinX))
     }
 }
+
+
+/// True when the stored Home Edition is not the current slot, or was
+/// generated more than about 14 hours ago.
+func khHomeEditionIsStale(_ ed: KHHomeEdition, obj: [String: Any]? = nil, now: Date = Date()) -> Bool {
+    if let stale = obj?["stale"] as? Bool, stale { return true }
+    let current = khEdition(at: now)
+    let want = current.day + "-" + current.slot
+    if ed.edition != want { return true }
+    guard let raw = ed.generatedAt else { return false }
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime]
+    guard let built = iso.date(from: raw) else { return false }
+    return now.timeIntervalSince(built) > 14 * 60 * 60
+}

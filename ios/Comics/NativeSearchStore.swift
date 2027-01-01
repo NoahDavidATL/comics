@@ -637,6 +637,18 @@ final class NativeSearchStore: ObservableObject {
         guard let data = await fetchData(khSiteOrigin + "/api/home-edition"),
               let obj = parseJSON(data) as? [String: Any],
               let ed = khParseHomeEdition(obj) else { return }
+        // A stored edition from an earlier slot, or one older than about
+        // 14 hours, is not the current Morning/Evening Edition. Drop it so
+        // Home builds from the library instead of labeling the stale one.
+        if khHomeEditionIsStale(ed, obj: obj, now: Date()) {
+            await MainActor.run {
+                if self.homeEdition != nil {
+                    self.homeEdition = nil
+                    self.bump(immediate: true)
+                }
+            }
+            return
+        }
         await MainActor.run {
             if self.homeEdition?.edition != ed.edition || self.homeEdition == nil {
                 self.homeEdition = ed
