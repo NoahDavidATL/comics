@@ -10,6 +10,10 @@ import Foundation
 // progress saves carry a per-session sid + a monotonically
 // increasing seq so the server can drop stale saves.
 
+// The server returns at most 4 MB per /api/pdf range (was 8 MB).
+// Shared by background downloads and the online reader.
+let khComicChunkSize: Int64 = 4 * 1024 * 1024
+
 /// Inclusive [start, end] byte ranges covering `size` bytes in
 /// chunks of at most `chunkSize`.
 func khChunkRanges(size: Int64, chunkSize: Int64) -> [(start: Int64, end: Int64)] {

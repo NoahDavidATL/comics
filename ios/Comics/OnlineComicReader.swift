@@ -303,7 +303,7 @@ final class KHReaderLoadingViewController: UIViewController {
         fm.createFile(atPath: part.path, contents: nil)
         let handle = try FileHandle(forWritingTo: part)
         defer { try? handle.close() }
-        let ranges = khChunkRanges(size: meta.size, chunkSize: 8 * 1024 * 1024)
+        let ranges = khChunkRanges(size: meta.size, chunkSize: khComicChunkSize)
         var done: Int64 = 0
         await MainActor.run {
             self.progressView.isHidden = false

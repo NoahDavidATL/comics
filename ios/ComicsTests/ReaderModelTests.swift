@@ -19,6 +19,15 @@ final class ReaderModelTests: XCTestCase {
                        [[0, 4]])
     }
 
+    func testComicRangesMatchServerFourMegabyteCap() {
+        let m: Int64 = 1024 * 1024
+        XCTAssertEqual(khComicChunkSize, 4 * m)
+        XCTAssertEqual(khChunkRanges(size: 9 * m, chunkSize: khComicChunkSize).map { [$0.start, $0.end] },
+                       [[0, 4 * m - 1], [4 * m, 8 * m - 1], [8 * m, 9 * m - 1]])
+        XCTAssertEqual(khChunkRanges(size: 8 * m, chunkSize: khComicChunkSize).map { [$0.start, $0.end] },
+                       [[0, 4 * m - 1], [4 * m, 8 * m - 1]])
+    }
+
     func testChunkRangesEmptyForNoSize() {
         XCTAssertTrue(khChunkRanges(size: 0, chunkSize: 8).isEmpty)
         XCTAssertTrue(khChunkRanges(size: -3, chunkSize: 8).isEmpty)

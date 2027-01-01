@@ -5,7 +5,7 @@ import WebKit
 /// the app is suspended or the screen is locked. iOS relaunches the app in the
 /// background to deliver finished files.
 ///
-/// The Comics server hands out comic bytes in ranges of at most 8 MB
+/// The Comics server hands out comic bytes in ranges of at most 4 MB
 /// (/api/pdf?path=&rev=&start=&end=), so each comic is fetched as a chain of
 /// background download tasks, each appended to a .part file. Up to 3 comics
 /// transfer at the same time (tandem downloads).
@@ -13,7 +13,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     static let shared = BackgroundDownloadManager()
     static let sessionID = "com.kody.comics.bgdownloads"
     static let origin = "https://comics--noah.kody.run"
-    static let chunkSize: Int64 = 8 * 1024 * 1024
+    static let chunkSize: Int64 = khComicChunkSize
     static let maxConcurrent = 3
 
     struct Request {
