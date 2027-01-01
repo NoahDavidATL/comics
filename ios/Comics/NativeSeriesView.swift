@@ -61,6 +61,7 @@ struct NativeSeriesView: View {
     @State private var flowStart: Int? = nil
     @State private var dlStartedFor: String? = nil
     @State private var confirmMarkAllUnread = false
+    @State private var seriesReadHeight: CGFloat = 44
     /// Item I: the Details panel lives in the ⋮ menu as a
     /// sheet now, not as an inline expander in the body.
     @State private var showDetails = false
@@ -170,7 +171,8 @@ struct NativeSeriesView: View {
                                   (value: "books", label: "Books"),
                                   (value: "issues", label: "Issues")],
                         selection: $fmt)
-                    Spacer()
+                    Spacer(minLength: 8)
+                    seriesMenu
                 }
                 .padding(.horizontal, 16)
                 controlsRow
@@ -389,143 +391,149 @@ struct NativeSeriesView: View {
     }
 
     private var actions: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
+            Button {
+                if let target = cur?.p ?? books?.first?.path {
+                    khOpenIssue(target, router: router) { dismiss() }
+                }
+            } label: {
+                // Draw the white pill explicitly so its appearance
+                // stays readable before the books finish loading.
+                Text(cur.map { khCurLabel($0) } ?? "Start Reading")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 44)
+                    .background(Color.white, in: Capsule())
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 0 && abs(seriesReadHeight - height) > 0.1 {
+                            seriesReadHeight = height
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .disabled(books?.isEmpty ?? true)
+
+            Button {
+                store.toggleSaved(dir: dir)
+            } label: {
+                KHFAIcon(def: isSaved ? KHFA.check : KHFA.plus, height: 15)
+                    .modifier(KHSeriesActionRing(size: seriesReadHeight))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isSaved ? "Remove from My List" : "Add to My List")
+            .accessibilityValue(isSaved ? "On My List" : "")
+
+            if let curPath = cur?.p {
                 Button {
-                    if let target = cur?.p ?? books?.first?.path {
-                        khOpenIssue(target, router: router) { dismiss() }
+                    if !OfflineComicStore.shared.has(curPath) {
+                        dlStartedFor = curPath
+                        if let b = (books ?? []).first(where: { $0.path == curPath }) {
+                            BackgroundDownloadManager.shared.start(
+                                BackgroundDownloadManager.Request(
+                                    path: curPath, title: b.t,
+                                    series: series?.n ?? pitch?.name ?? "",
+                                    seriesDir: dir, issueNum: khIssLabel(curPath),
+                                    coverUrl: store.cardCoverURL(k: b.k, v: b.v) ?? "",
+                                    smart: false,
+                                    pages: store.issMeta(forPath: curPath)?.pg))
+                        }
                     }
                 } label: {
-                    // Item I: the white pill is drawn
-                    // EXPLICITLY, not via borderedProminent —
-                    // the bordered style paints its disabled
-                    // (pre-load) state with a translucent
-                    // background, so on first paint the label
-                    // sat on a not-yet-white pill and was
-                    // unreadable until the books landed. The
-                    // explicit capsule + label render
-                    // atomically from the first frame; only
-                    // the interaction waits for the books.
-                    Text(cur.map { khCurLabel($0) } ?? "Start Reading")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.black)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 44)
-                        .background(Color.white, in: Capsule())
+                    // Items 12 + 18: the web's download glyph
+                    // is fa-arrow-down — a plain down arrow,
+                    // no circle around it. Item H #13: the
+                    // check means DOWNLOADED — it used to
+                    // appear the moment the download STARTED
+                    // (dlStartedFor), claiming a state that
+                    // hadn't happened; in flight shows a
+                    // spinner instead.
+                    Group {
+                        if OfflineComicStore.shared.has(curPath) {
+                            KHFAIcon(def: KHFA.check, height: 16)
+                        } else if dlStartedFor == curPath {
+                            ProgressView()
+                                .tint(.white)
+                        } else {
+                            KHFAIcon(def: KHFA.arrowDown, height: 16)
+                        }
+                    }
+                    .modifier(KHSeriesActionRing(
+                        size: seriesReadHeight,
+                        done: OfflineComicStore.shared.has(curPath)))
                 }
                 .buttonStyle(.plain)
-                .disabled(books?.isEmpty ?? true)
-
-                Button {
-                    store.toggleSaved(dir: dir)
-                } label: {
-                    HStack(spacing: 6) {
-                        KHFAIcon(def: isSaved ? KHFA.check : KHFA.plus, height: 13)
-                        Text(isSaved ? "In My List" : "My List")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                }
-                .buttonStyle(.bordered)
-                .tint(.white)
+                .accessibilityLabel(OfflineComicStore.shared.has(curPath) ? "Downloaded" : "Download")
             }
-            HStack(spacing: 10) {
-                // The web's rating buttons (RATE_BTNS), in the
-                // web's order: Dislike, Like, Love — Noah's pick
-                // (Dec 30, FA set 4): fa-thumbs-down, fa-thumbs-up,
-                // fa-fire, matched in web and native.
-                ratingButton(value: -1, label: "Dislike", icon: KHFA.thumbsDown)
-                ratingButton(value: 1, label: "Like", icon: KHFA.thumbsUp)
-                ratingButton(value: 2, label: "Love", icon: KHFA.fire)
-                Spacer()
-                // The header download ring (dlRingBtn): the
-                // current book, reflecting its offline state.
-                if let curPath = cur?.p {
-                    Button {
-                        if !OfflineComicStore.shared.has(curPath) {
-                            dlStartedFor = curPath
-                            if let b = (books ?? []).first(where: { $0.path == curPath }) {
-                                BackgroundDownloadManager.shared.start(
-                                    BackgroundDownloadManager.Request(
-                                        path: curPath, title: b.t,
-                                        series: series?.n ?? pitch?.name ?? "",
-                                        seriesDir: dir, issueNum: khIssLabel(curPath),
-                                        coverUrl: store.cardCoverURL(k: b.k, v: b.v) ?? "",
-                                        smart: false,
-                                        pages: store.issMeta(forPath: curPath)?.pg))
-                            }
-                        }
-                    } label: {
-                        // Items 12 + 18: the web's download glyph
-                        // is fa-arrow-down — a plain down arrow,
-                        // no circle around it. Item H #13: the
-                        // check means DOWNLOADED — it used to
-                        // appear the moment the download STARTED
-                        // (dlStartedFor), claiming a state that
-                        // hadn't happened; in flight shows a
-                        // spinner instead.
-                        Group {
-                            if OfflineComicStore.shared.has(curPath) {
-                                KHFAIcon(def: KHFA.check, height: 20)
-                            } else if dlStartedFor == curPath {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                KHFAIcon(def: KHFA.arrowDown, height: 20)
-                            }
-                        }
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white.opacity(0.9))
-                    .accessibilityLabel(OfflineComicStore.shared.has(curPath) ? "Downloaded" : "Download")
-                }
-                // CB-134: the notify bell, ongoing series only.
-                // Item 11: bell icon only — no "Notify" word.
-                // The glyph is the web's fa-bell (item 18);
-                // following state reads via the yellow tint.
-                if isOngoing {
-                    Button {
-                        store.toggleWatch(kind: "s", name: dir)
-                    } label: {
-                        KHFAIcon(def: KHFA.bell, height: 20)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(store.wfHas(kind: "s", name: dir)
-                                     ? Color.yellow : .white.opacity(0.9))
-                    .accessibilityLabel(store.wfHas(kind: "s", name: dir)
-                                        ? "Stop notifying me about new issues"
-                                        : "Notify me about new issues")
-                }
-                Menu {
-                    // Item I: Details moved out of the body
-                    // into this menu — it presents the same
-                    // information as a sheet.
-                    Button {
-                        showDetails = true
-                    } label: { Label("Details", systemImage: "info.circle") }
-                    Button {
-                        Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: true) }
-                    } label: { Label("Mark All as Read", systemImage: "checkmark.circle") }
-                    Button(role: .destructive) {
-                        // Item H #15: the web confirms before
-                        // Mark All Unread (it wipes the series'
-                        // progress); native fired immediately.
-                        confirmMarkAllUnread = true
-                    } label: { Label("Mark All as Unread", systemImage: "arrow.uturn.backward.circle") }
+            if isOngoing {
+                Button {
+                    store.toggleWatch(kind: "s", name: dir)
                 } label: {
-                    KHFAIcon(def: KHFA.ellipsisVertical, height: 20)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    KHFAIcon(def: KHFA.bell, height: 15)
+                        .modifier(KHSeriesActionRing(
+                            size: seriesReadHeight,
+                            done: store.wfHas(kind: "s", name: dir)))
                 }
-                .foregroundStyle(.white.opacity(0.9))
-                .accessibilityLabel("More Actions")
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.wfHas(kind: "s", name: dir)
+                                    ? "Stop notifying me about new issues"
+                                    : "Notify me about new issues")
             }
         }
         .padding(.horizontal, 16)
     }
+
+    private var seriesMenu: some View {
+        Menu {
+            // Item I: Details moved out of the body
+            // into this menu — it presents the same
+            // information as a sheet.
+            Button {
+                showDetails = true
+            } label: { Label("Details", systemImage: "info.circle") }
+            KHRateMenuItems(ratingKey: ratingKey)
+            Button {
+                Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: true) }
+            } label: { Label("Mark All as Read", systemImage: "checkmark.circle") }
+            Button(role: .destructive) {
+                // Item H #15: the web confirms before
+                // Mark All Unread (it wipes the series'
+                // progress); native fired immediately.
+                confirmMarkAllUnread = true
+            } label: { Label("Mark All as Unread", systemImage: "arrow.uturn.backward.circle") }
+        } label: {
+            KHFAIcon(def: KHFA.ellipsisVertical, height: 20)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(.white.opacity(0.9))
+        .accessibilityLabel("More Actions")
+    }
+
+/// Matches the web's .kc-ring. The diameter follows the Read button.
+private struct KHSeriesActionRing: ViewModifier {
+    let size: CGFloat
+    var done: Bool = false
+
+    private var color: Color {
+        done ? Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255) : .white
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(done ? color.opacity(0.1) : Color.black.opacity(0.18), in: Circle())
+            .overlay {
+                Circle().strokeBorder(done ? color : Color.white.opacity(0.72), lineWidth: 1.5)
+            }
+            .contentShape(Circle())
+            .fixedSize()
+    }
+}
 
 /// Item I: the series Details sheet — the old inline
 /// Details expander's content (description, Publisher,
@@ -680,32 +688,6 @@ struct KHSeriesDetailsSheet: View {
                 .tint(.white)
         }
         .padding(.horizontal, 16)
-    }
-
-    /// Item 10 (Noah, Dec 30): the rating buttons are
-    /// uniform 44pt circles with the glyph centered — the
-    /// web's Font Awesome icons (RATE_BTNS: thumbs-down /
-    /// thumbs-up / fire, Noah's FA set 4 pick), dimmed until
-    /// selected like the web's .kc-rb.
-    private func ratingButton(value: Int, label: String, icon: KHFAIconDef) -> some View {
-        Button {
-            Task { await store.setRating(key: ratingKey, value: rating == value ? 0 : value) }
-        } label: {
-            KHFAIcon(def: icon, height: 20)
-                .foregroundStyle(.white)
-                .opacity(rating == value ? 1 : 0.75)
-                .frame(width: 44, height: 44)
-                .background(rating == value ? Color.blue.opacity(0.35) : Color.white.opacity(0.12),
-                            in: Circle())
-                .overlay {
-                    if rating == value {
-                        Circle().stroke(Color.blue, lineWidth: 2)
-                    }
-                }
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private var issueList: some View {
