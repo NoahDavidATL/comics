@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The shell's destinations. The tab bar holds exactly three tabs —
 /// Home, Explore, Library (build 27, Noah: "The toolbar will have
@@ -59,6 +60,11 @@ final class AppRouter: ObservableObject {
     static let shared = AppRouter()
 
     @Published var selectedTab: AppTab {
+        willSet {
+            if newValue == .search && selectedTab != .search {
+                tabBeforeSearch = selectedTab
+            }
+        }
         didSet {
             refreshActiveCanGoBack()
             activeScrolledDown = scrolledDownByTab[selectedTab] ?? false
@@ -470,6 +476,61 @@ final class AppRouter: ObservableObject {
     /// Whether the native search scene is presented.
     @Published var searchPresented = false
 
+    /// Bottom navigation (open Duo / wide): Home, Search, Explore,
+    /// Library. The closed Duo's side rail keeps its three tabs and
+    /// its separate round Search button (Noah, Jan 1 2027).
+    @Published private(set) var bottomSearchNavigation: Bool? = nil
+    private var tabBeforeSearch: AppTab = .home
+    private var transferCoverToSearchTab = false
+    private var preservedSearchWeb = false
+    private var preserveSearchOnAppear = false
+
+    var searchIsNavigationTab: Bool {
+        if let known = bottomSearchNavigation { return known }
+        if let window = KHSearchNavigation.currentWindow() {
+            return KHSearchNavigation.usesBottomNavigation(window, previous: nil) ?? false
+        }
+        return false
+    }
+
+    func updateSearchNavigation(_ enabled: Bool) {
+        let previous = searchIsNavigationTab
+        guard bottomSearchNavigation != enabled else { return }
+        bottomSearchNavigation = enabled
+        guard previous != enabled else { return }
+
+        if !enabled && selectedTab == .search {
+            // Folding closed: keep the current search visible in the
+            // rail layout's existing full-screen Search scene.
+            preserveSearchOnAppear = true
+            preservedSearchWeb = searchWebVisible
+            selectedTab = tabBeforeSearch
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.searchIsNavigationTab {
+                    self.selectedTab = .search
+                } else {
+                    self.searchPresented = true
+                }
+            }
+        } else if enabled && searchPresented {
+            transferCoverToSearchTab = true
+            preservedSearchWeb = searchWebVisible
+            searchPresented = false
+        }
+    }
+
+    func searchCoverDismissed() {
+        guard transferCoverToSearchTab else { return }
+        transferCoverToSearchTab = false
+        preserveSearchOnAppear = true
+        if searchIsNavigationTab {
+            selectedTab = .search
+        } else {
+            searchPresented = true
+        }
+    }
+
     /// Whether the scene is showing its web result layer (true) or
     /// the native search form (false).
     @Published private(set) var searchWebVisible = false
@@ -492,13 +553,33 @@ final class AppRouter: ObservableObject {
         // shown." The form is the scene's root; a presentation
         // always begins there.
         setSearchWebVisible(false)
+        preserveSearchOnAppear = false
+        if searchIsNavigationTab {
+            if searchPresented { searchPresented = false }
+            selectTab(.search)
+            return
+        }
         if !searchPresented { searchPresented = true }
     }
 
     func dismissSearch() {
-        if searchPresented { searchPresented = false }
+        preserveSearchOnAppear = false
+        if searchPresented {
+            searchPresented = false
+        } else if selectedTab == .search {
+            selectedTab = tabBeforeSearch
+        }
         // Leave no layer state behind for the next presentation.
         setSearchWebVisible(false)
+    }
+
+    func searchSceneAppeared() {
+        if preserveSearchOnAppear {
+            preserveSearchOnAppear = false
+            setSearchWebVisible(preservedSearchWeb)
+        } else {
+            setSearchWebVisible(false)
+        }
     }
 
     func setSearchWebVisible(_ visible: Bool) {

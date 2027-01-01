@@ -160,7 +160,10 @@ enum SectionRouting {
 enum TabLayout {
     /// The tab bar's tabs, in order.
     static let navigationTabs: [TabDestination] = [.home, .explore, .library]
-    /// The toolbar's search destination — presented, never a tab.
+    /// Bottom tab bar on the open Duo and wide screens (Jan 1 2027).
+    static let bottomNavigationTabs: [TabDestination] = [.home, .search, .explore, .library]
+    /// The side rail's separate search destination.
+
     static let searchDestination: TabDestination = .search
     /// Every selectable/presentable destination, tab order first.
     static let allDestinations: [TabDestination] = [.home, .search, .explore, .library]

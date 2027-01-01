@@ -17,6 +17,7 @@ import UIKit
 // the search web view's controller + AppRouter.goBackOnSearch).
 
 struct SearchSceneView: View {
+    var embeddedInTab: Bool = false
     @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
@@ -46,6 +47,7 @@ struct SearchSceneView: View {
                         .accessibilityLabel("Back")
                     }
                 }
+                if !embeddedInTab {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         router.dismissSearch()
@@ -61,6 +63,7 @@ struct SearchSceneView: View {
                     .accessibilityLabel("Close")
                 }
                 .khSearchHideToolbarGlass()
+                }
             }
             // The reader rule applies here too: while the result
             // layer is on /read, the scene's toolbar hides and the
@@ -70,12 +73,12 @@ struct SearchSceneView: View {
             // Screen title, styled by the shared header like Library and Explore.
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
-            .khCompactScreenHeader(contentInset: 10)
+            .khCompactScreenHeader(contentInset: 0)
         }
         .onAppear {
             // Belt and braces with presentSearch's reset: however
             // the scene came up, it opens on the form.
-            router.setSearchWebVisible(false)
+            router.searchSceneAppeared()
             router.registerSearchRootShower {
                 AppRouter.shared.setSearchWebVisible(false)
             }
@@ -455,7 +458,10 @@ struct NativeSearchView: View {
             #endif
             recompute()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                fieldFocused = true
+                let router = AppRouter.shared
+                if router.searchPresented || router.selectedTab == .search {
+                    fieldFocused = true
+                }
             }
         }
         .onChange(of: query) { _, _ in scheduleRun() }
@@ -514,7 +520,6 @@ struct NativeSearchView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.top, 10)
     }
 
     /// Post-search only: opens the filter sheet. The badge is the
