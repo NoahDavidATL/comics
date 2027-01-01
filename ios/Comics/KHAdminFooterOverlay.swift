@@ -124,6 +124,11 @@ final class KHScrollFooterLink {
         if host.view.superview !== scroll {
             scroll.addSubview(host.view)
         }
+        // The admin menu is a confirmation dialog, which needs a view controller.
+        if host.parent == nil, let vc = scroll.khOwningViewController {
+            vc.addChild(host)
+            host.didMove(toParent: vc)
+        }
         let width = scroll.bounds.width
         let y = scroll.contentSize.height
         let frame = CGRect(x: 0, y: y, width: width, height: footerHeight)
@@ -146,5 +151,20 @@ final class KHScrollFooterLink {
             scroll.contentInset.bottom = max(0, scroll.contentInset.bottom - addedInset)
         }
         host.view.removeFromSuperview()
+        if host.parent != nil {
+            host.willMove(toParent: nil)
+            host.removeFromParent()
+        }
+    }
+}
+
+private extension UIView {
+    var khOwningViewController: UIViewController? {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let vc = current as? UIViewController { return vc }
+            responder = current.next
+        }
+        return nil
     }
 }
