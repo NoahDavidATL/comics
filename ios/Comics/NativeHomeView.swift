@@ -1318,10 +1318,10 @@ struct HeroCardView: View {
             if wideHero {
                 VStack(spacing: 0) {
                     HStack(alignment: .center, spacing: 0) {
-                        heroTextBlock
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         heroArtBlock
                             .frame(maxWidth: .infinity)
+                        heroTextBlock
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(minHeight: 360)
                     if expanded {
@@ -2417,10 +2417,10 @@ struct EditionHeroView: View {
         Group {
             if wideHero {
                 HStack(alignment: .center, spacing: 0) {
-                    heroTextBlock
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     heroArtBlock
                         .frame(maxWidth: .infinity)
+                    heroTextBlock
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(minHeight: 360)
             } else {
