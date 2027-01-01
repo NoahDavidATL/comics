@@ -10,6 +10,44 @@ import Foundation
 // progress saves carry a per-session sid + a monotonically
 // increasing seq so the server can drop stale saves.
 
+
+/// Why an online comic failed to load, shown under the Retry button.
+enum KHComicLoadKind: Equatable {
+    case offline
+    case server
+    case changed
+    case incomplete
+}
+
+struct KHComicLoadError: Error {
+    var kind: KHComicLoadKind
+}
+
+func khComicLoadFailureReason(_ error: Error) -> String {
+    if let load = error as? KHComicLoadError {
+        switch load.kind {
+        case .offline:
+            return "Couldn't load this comic. You're offline."
+        case .changed:
+            return "Couldn't load this comic. The file changed."
+        case .incomplete:
+            return "Couldn't load this comic. The download was incomplete."
+        case .server:
+            return "Couldn't load this comic. Server error."
+        }
+    }
+    let ns = error as NSError
+    if ns.domain == NSURLErrorDomain {
+        switch ns.code {
+        case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed:
+            return "Couldn't load this comic. You're offline."
+        default:
+            return "Couldn't load this comic. Server error."
+        }
+    }
+    return "Couldn't load this comic. Server error."
+}
+
 // The server returns at most 4 MB per /api/pdf range (was 8 MB).
 // Shared by background downloads and the online reader.
 let khComicChunkSize: Int64 = 4 * 1024 * 1024

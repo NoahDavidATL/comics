@@ -131,8 +131,12 @@ final class KHReaderLoadingViewController: UIViewController {
     }
 
     @objc private func retryTapped() {
+        task?.cancel()
         retryButton.isHidden = true
+        progressView.isHidden = true
+        progressView.progress = 0
         spinner.startAnimating()
+        setStatus("Opening…")
         startLoad()
     }
 
@@ -173,7 +177,8 @@ final class KHReaderLoadingViewController: UIViewController {
                 fileURL = try await fetchToCache(meta: meta)
             } catch {
                 if !Task.isCancelled {
-                    await MainActor.run { self.fail("Couldn't load this comic. Try again.") }
+                    let reason = khComicLoadFailureReason(error)
+                    await MainActor.run { self.fail(reason) }
                 }
                 return
             }
@@ -311,13 +316,22 @@ final class KHReaderLoadingViewController: UIViewController {
         }
         for range in ranges {
             if Task.isCancelled { throw CancellationError() }
-            guard let data = await store.fetchPDFChunk(path: path, rev: meta.rev,
-                                                       start: range.start, end: range.end),
-                  Int64(data.count) == range.end - range.start + 1 else {
-                throw NSError(domain: "KHOnlineReader", code: 1)
+            var cursor = range.start
+            while cursor <= range.end {
+                if Task.isCancelled { throw CancellationError() }
+                let chunk = await store.fetchPDFChunkResult(path: path, rev: meta.rev,
+                                                            start: cursor, end: range.end)
+                guard let data = chunk.data, !data.isEmpty else {
+                    throw KHComicLoadError(kind: chunk.kind)
+                }
+                let want = range.end - cursor + 1
+                let piece = Int64(data.count) > want ? data.prefix(Int(want)) : data
+                try handle.write(contentsOf: piece)
+                cursor += Int64(piece.count)
+                done += Int64(piece.count)
+                let fraction = meta.size > 0 ? Float(done) / Float(meta.size) : 0
+                await MainActor.run { self.progressView.progress = fraction }
             }
-            try handle.write(contentsOf: data)
-            done += Int64(data.count)
             let fraction = meta.size > 0 ? Float(done) / Float(meta.size) : 0
             await MainActor.run { self.progressView.progress = fraction }
         }

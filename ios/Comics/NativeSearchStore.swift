@@ -1630,6 +1630,37 @@ final class NativeSearchStore: ObservableObject {
     /// One byte range of a book's file from /api/pdf (inclusive
     /// end, the download manager's chunk route). Accepts 200 or
     /// 206 — the route streams the requested range either way.
+    struct KHPDFChunk {
+        var data: Data?
+        var kind: KHComicLoadKind
+    }
+
+    func fetchPDFChunkResult(path: String, rev: String, start: Int64, end: Int64) async -> KHPDFChunk {
+        var comps = URLComponents(string: khSiteOrigin + "/api/pdf")
+        comps?.queryItems = [
+            URLQueryItem(name: "path", value: path),
+            URLQueryItem(name: "rev", value: rev),
+            URLQueryItem(name: "start", value: String(start)),
+            URLQueryItem(name: "end", value: String(end)),
+        ]
+        guard let urlString = comps?.url?.absoluteString,
+              let req = makeRequest(urlString) else { return KHPDFChunk(data: nil, kind: .server) }
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 409 { return KHPDFChunk(data: nil, kind: .changed) }
+            guard code == 200 || code == 206 else { return KHPDFChunk(data: nil, kind: .server) }
+            if data.isEmpty { return KHPDFChunk(data: nil, kind: .incomplete) }
+            return KHPDFChunk(data: data, kind: .server)
+        } catch {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed].contains(ns.code) {
+                return KHPDFChunk(data: nil, kind: .offline)
+            }
+            return KHPDFChunk(data: nil, kind: .server)
+        }
+    }
+
     func fetchPDFChunk(path: String, rev: String, start: Int64, end: Int64) async -> Data? {
         var comps = URLComponents(string: khSiteOrigin + "/api/pdf")
         comps?.queryItems = [
