@@ -4751,6 +4751,12 @@ struct NativeCreatorView: View {
     // covers the gap.
     @State private var creditedState: [String] = []
     @State private var pitchesState: [KHPitch] = []
+    @AppStorage(KHLibraryViewMode.defaultsKey) private var libModeRaw: String = KHLibraryViewMode.cover.rawValue
+    @AppStorage("kh.fmt") private var fmt = "all"
+    @State private var seriesGridWidth: CGFloat = 0
+    private var libMode: KHLibraryViewMode {
+        KHLibraryViewMode(rawValue: libModeRaw) ?? .cover
+    }
     private var creditedDirs: [String] { creditedState }
     private func computeCredited() {
         pitchesState = store.pitchesFull.filter { khCreditMatch($0.cr, name: name) }
@@ -4824,35 +4830,20 @@ struct NativeCreatorView: View {
             headerSection
             if !displayDirs.isEmpty {
                 Section {
-                    ForEach(displayDirs, id: \.self) { dir in
-                        if let s = store.byDir[dir] {
-                            Button {
-                                if !router.presentNativeSeries(dir) {
-                                    router.openFromNativeExplore(["kind": "series", "dir": dir]) { _ in }
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    KHRemoteImage(urlString: store.cardCoverURL(k: s.k, v: s.v))
-                                        .frame(width: 44, height: 66)
-                                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(s.n)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(2)
-                                        Text(s.p + " · \(s.c) books")
-                                            .font(.caption)
-                                            .foregroundStyle(.white.opacity(0.6))
-                                    }
-                                    Spacer()
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            // Creator pages list series as the web's
-                            // series cards, which have the card menu.
-                            .khSeriesCardMenu(dir: dir, openFrom: "explore")
-                            .accessibilityIdentifier("kh-menu-card")
+                    HStack(alignment: .center, spacing: 8) {
+                        KHCompactOptionBar(options: [(value: "all", label: "All"),
+                                                     (value: "books", label: "Books"),
+                                                     (value: "issues", label: "Issues")],
+                                           selection: $fmt)
+                        Spacer()
+                        KHLibraryModeToggle(modeRaw: $libModeRaw)
+                    }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    if libMode == .cover {
+                        creatorCoverGrid(shownSeries)
+                    } else {
+                        ForEach(shownSeries, id: \.d) { lite in
+                            creatorSeriesRow(lite)
                         }
                     }
                 } header: {
@@ -4911,6 +4902,93 @@ struct NativeCreatorView: View {
         .task(id: "\(name)|\(store.generation)") {
             computeCredited()
         }
+    }
+
+
+    /// Web exploreSheet creator order: oldest year first, then name;
+    /// with ratings, higher affinity tiers move up; the note's
+    /// starting series moves to the front.
+    private var orderedSeries: [KHSeriesLite] {
+        var list = displayDirs.compactMap { dir -> KHSeriesLite? in
+            guard let row = store.byDir[dir] else { return nil }
+            return khExploreLite(row, store: store)
+        }
+        list.sort { a, b in
+            let ya = khYearOf(a.n), yb = khYearOf(b.n)
+            if ya != yb { return ya < yb }
+            return khPlain(a.n).localizedCaseInsensitiveCompare(khPlain(b.n)) == .orderedAscending
+        }
+        let engine = KHRatingsEngine(
+            ratings: store.ratingsRaw,
+            series: store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) },
+            chars: store.kdChars.map { (name: $0.name, rx: $0.rx) },
+            events: store.kdEvents.map { (name: $0.name, rx: $0.rx) },
+            issues: (store.iss ?? [:]).mapValues { KHIssueCredits(w: $0.w, a: $0.a, c: $0.cover) })
+        if engine.affinity().n > 0 {
+            list = list.enumerated().map { (s: $0.element, i: $0.offset, tier: khTierOf(engine.seriesFactor($0.element))) }
+                .sorted { a, b in a.tier != b.tier ? a.tier > b.tier : a.i < b.i }
+                .map { $0.s }
+        }
+        if let start = creatorStartDir, let idx = list.firstIndex(where: { $0.d == start }) {
+            let item = list.remove(at: idx)
+            list.insert(item, at: 0)
+        }
+        return list
+    }
+
+    private var creatorStartDir: String? {
+        guard let sid = note?.s, !sid.isEmpty else { return nil }
+        return store.pitchesFull.first { $0.id == sid }?.dir
+    }
+
+    private var shownSeries: [KHSeriesLite] {
+        orderedSeries.filter { khFmtVisible($0, fmt: fmt) }
+    }
+
+    private func creatorSeriesRow(_ lite: KHSeriesLite) -> some View {
+        Button {
+            if !router.presentNativeSeries(lite.d) {
+                router.openFromNativeExplore(["kind": "series", "dir": lite.d]) { _ in }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                    .frame(width: 44, height: 66)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lite.n)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Text(lite.p + " · \(lite.c) books")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .khSeriesCardMenu(dir: lite.d, openFrom: "explore")
+        .accessibilityIdentifier("kh-menu-card")
+    }
+
+    private func creatorCoverGrid(_ series: [KHSeriesLite]) -> some View {
+        let width = seriesGridWidth > 1 ? seriesGridWidth : 390
+        let cols = khLibraryAZColumnCount(width: width)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: cols)
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+            ForEach(series, id: \.d) { lite in
+                KHLibraryCoverTile(lite: lite)
+            }
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(key: KHCreatorGridWidthKey.self, value: geo.size.width)
+            }
+        )
+        .onPreferenceChange(KHCreatorGridWidthKey.self) { seriesGridWidth = $0 }
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
     }
 
     /// The page header: the follow bell (the watched-creators
@@ -5020,15 +5098,14 @@ struct NativeCreatorView: View {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)],
                                       spacing: 10) {
                                 ForEach(Array(set.items.enumerated()), id: \.offset) { _, item in
-                                    vaStripCard(item)
+                                    vaStripCard(item, natural: set.layout != "square")
                                 }
                             }
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 2) {
+                                HStack(alignment: .top, spacing: 8) {
                                     ForEach(Array(set.items.enumerated()), id: \.offset) { _, item in
                                         vaStripCard(item)
-                                            .frame(width: 92)
                                     }
                                 }
                             }
@@ -5086,15 +5163,20 @@ struct NativeCreatorView: View {
         return label + " · " + khCXIssuesWord(count)
     }
 
-    private func vaStripCard(_ item: KHVariantOwnedIssue) -> some View {
+    private func vaStripCard(_ item: KHVariantOwnedIssue, natural: Bool = true) -> some View {
         Button {
             openVAGallery(path: khComicsRoot + item.relPath, img: item.img)
         } label: {
-            KHRemoteImage(urlString: item.img.isEmpty ? nil : item.img)
-                .aspectRatio(2 / 3, contentMode: .fill)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .accessibilityLabel(khBookName(khComicsRoot + item.relPath) + " Cover")
+            Group {
+                if natural {
+                    KHNaturalStripImage(urlString: item.img.isEmpty ? nil : item.img, height: 138)
+                } else {
+                    KHRemoteImage(urlString: item.img.isEmpty ? nil : item.img, contentMode: .fit)
+                        .aspectRatio(2 / 3, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .accessibilityLabel(khBookName(khComicsRoot + item.relPath) + " Cover")
         }
         .buttonStyle(.plain)
     }
@@ -5303,4 +5385,11 @@ struct KHCreatorFlow: Identifiable {
     let items: [KHCoverFlowItem]
     let start: Int
     var id: String { items.first?.id ?? "flow" }
+}
+
+private struct KHCreatorGridWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
 }

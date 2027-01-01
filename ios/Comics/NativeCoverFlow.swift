@@ -573,11 +573,19 @@ struct KHCoverFlowView: View {
                         Button {
                             saveImage(item)
                         } label: {
-                            Text("Save Image")
-                                .font(.subheadline.weight(.semibold))
+                            if savingImage {
+                                ProgressView()
+                                    .tint(.white)
+                                    .frame(minWidth: 72, minHeight: 18)
+                            } else {
+                                Text("Save Image")
+                                    .font(.subheadline.weight(.semibold))
+                            }
                         }
                         .buttonStyle(.bordered)
                         .tint(.white)
+                        .disabled(savingImage)
+                        .accessibilityLabel(savingImage ? "Saving full-resolution image" : "Save Image")
                     }
                     .padding(.bottom, 14)
                 }
@@ -589,22 +597,31 @@ struct KHCoverFlowView: View {
                 KHShareSheet(items: shareItems)
             }
         }
+        .alert("Couldn’t Save the Full-Resolution Cover", isPresented: $saveImageError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The full-resolution image could not be downloaded. Try Save Image again.")
+        }
     }
 
+    @State private var savingImage = false
+    @State private var saveImageError = false
+
     private func saveImage(_ item: KHCoverFlowItem) {
+        guard !savingImage else { return }
+        savingImage = true
+        saveImageError = false
         let name = item.title.isEmpty ? "Cover" : item.title
         Task {
-            if let file = await KHGallerySave.fullResFile(path: item.path, variantURL: item.imageURL ?? "", name: name) {
-                await MainActor.run { shareItems = [file] }
-                return
+            let file = await KHGallerySave.fullResFile(path: item.path, variantURL: item.imageURL ?? "", name: name)
+            await MainActor.run {
+                savingImage = false
+                if let file {
+                    shareItems = [file]
+                } else {
+                    saveImageError = true
+                }
             }
-            let urlString = item.imageURL
-                ?? (item.path.isEmpty ? nil
-                    : store.coverCardURL(path: item.path) ?? store.coverURL(path: item.path))
-            guard let urlString, let req = store.imageRequest(urlString),
-                  let (data, _) = try? await URLSession.shared.data(for: req),
-                  let img = UIImage(data: data) else { return }
-            await MainActor.run { shareItems = [img] }
         }
     }
 }

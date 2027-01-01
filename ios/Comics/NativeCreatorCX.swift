@@ -85,15 +85,14 @@ struct KHCXSetsSection: View {
                                                      count: set.cols),
                                       spacing: 2) {
                                 ForEach(Array(set.items.enumerated()), id: \.offset) { _, item in
-                                    card(item, artist: artist)
+                                    card(item, artist: artist, natural: set.cols == 0)
                                 }
                             }
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 2) {
+                                HStack(alignment: .top, spacing: 8) {
                                     ForEach(Array(set.items.enumerated()), id: \.offset) { _, item in
-                                        card(item, artist: artist)
-                                            .frame(width: 124)
+                                        card(item, artist: artist, natural: set.cols == 0)
                                     }
                                 }
                             }
@@ -114,7 +113,7 @@ struct KHCXSetsSection: View {
         }
     }
 
-    private func card(_ item: KHCXItem, artist: String) -> some View {
+    private func card(_ item: KHCXItem, artist: String, natural: Bool = true) -> some View {
         let full = khLibraryPath(forVariantRel: item.relPath)
         // iss is keyed by the library-relative path.
         let owned = store.iss?[item.relPath] != nil
@@ -128,11 +127,16 @@ struct KHCXSetsSection: View {
                 _ = router.presentNativeIssue(full)
             }
         } label: {
-            KHRemoteImage(urlString: img.isEmpty ? nil : img)
-                .aspectRatio(2 / 3, contentMode: .fill)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .accessibilityLabel(item.label + " Variant Cover")
+            Group {
+                if natural {
+                    KHNaturalStripImage(urlString: img.isEmpty ? nil : img, height: 186)
+                } else {
+                    KHRemoteImage(urlString: img.isEmpty ? nil : img, contentMode: .fit)
+                        .aspectRatio(2 / 3, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .accessibilityLabel(item.label + " Variant Cover")
         }
         .buttonStyle(.plain)
         .disabled(!owned)
@@ -282,26 +286,37 @@ struct KHGalleryCoverImage: View {
 /// Downloads the full-resolution bytes and writes them to a temp file so
 /// the share sheet saves the original JPEG, not a re-encoded copy.
 enum KHGallerySave {
+    /// Full-resolution bytes only. A variant uses that variant's
+    /// original image, never the displayed copy. An ordinary cover
+    /// uses /api/cover?s=full, then a 300 dpi render of s=page.
+    /// The whole attempt is retried once. Nothing smaller is returned.
     static func fullResFile(path: String, variantURL: String, name: String) async -> URL? {
+        if let file = await fullResOnce(path: path, variantURL: variantURL, name: name) { return file }
+        return await fullResOnce(path: path, variantURL: variantURL, name: name)
+    }
+
+    private static func fullResOnce(path: String, variantURL: String, name: String) async -> URL? {
         let store = NativeSearchStore.shared
-        var candidates: [String] = []
-        if khIsVariantImage(variantURL) {
-            candidates.append(khVariantOriginalURL(variantURL))
-            candidates.append(variantURL)
-        } else if let full = khGalleryHiresURL(path: path, size: "full") {
-            candidates.append(full)
-        }
         var rendered: Data? = nil
-        for u in candidates {
-            guard let req = store.imageRequest(u) else { continue }
-            guard let (data, resp) = try? await URLSession.shared.data(for: req) else { continue }
-            if let http = resp as? HTTPURLResponse, http.statusCode != 200 { continue }
-            guard UIImage(data: data) != nil else { continue }
-            rendered = data
-            break
-        }
-        if rendered == nil, !khIsVariantImage(variantURL), !path.isEmpty {
-            rendered = await KHGalleryPageRender.jpeg(path: path, full: true)
+        if khIsVariantImage(variantURL) {
+            let original = khVariantOriginalURL(variantURL)
+            if let req = store.imageRequest(original),
+               let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               UIImage(data: data) != nil {
+                rendered = data
+            }
+        } else {
+            if let full = khGalleryHiresURL(path: path, size: "full"),
+               let req = store.imageRequest(full),
+               let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               UIImage(data: data) != nil {
+                rendered = data
+            }
+            if rendered == nil, !path.isEmpty {
+                rendered = await KHGalleryPageRender.jpeg(path: path, full: true)
+            }
         }
         if let data = rendered {
             let safe = name.replacingOccurrences(of: "/", with: " ")
@@ -433,11 +448,19 @@ struct KHCXGalleryView: View {
                         Button {
                             saveImage(entry)
                         } label: {
-                            Text("Save Image")
-                                .font(.subheadline.weight(.semibold))
+                            if savingImage {
+                                ProgressView()
+                                    .tint(.white)
+                                    .frame(minWidth: 72, minHeight: 18)
+                            } else {
+                                Text("Save Image")
+                                    .font(.subheadline.weight(.semibold))
+                            }
                         }
                         .buttonStyle(.bordered)
                         .tint(.white)
+                        .disabled(savingImage)
+                        .accessibilityLabel(savingImage ? "Saving full-resolution image" : "Save Image")
                     }
                     .padding(.bottom, 10)
                 }
@@ -449,21 +472,67 @@ struct KHCXGalleryView: View {
                 KHShareSheet(items: shareItems)
             }
         }
+        .alert("Couldn’t Save the Full-Resolution Cover", isPresented: $saveImageError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The full-resolution image could not be downloaded. Try Save Image again.")
+        }
     }
 
+    @State private var savingImage = false
+    @State private var saveImageError = false
+
     private func saveImage(_ e: KHCXGalleryEntry) {
+        guard !savingImage else { return }
+        savingImage = true
+        saveImageError = false
         let name = bookName(e.path)
         Task {
-            if let file = await KHGallerySave.fullResFile(path: e.path, variantURL: e.img, name: name) {
-                await MainActor.run { shareItems = [file] }
-                return
+            let file = await KHGallerySave.fullResFile(path: e.path, variantURL: e.img, name: name)
+            await MainActor.run {
+                savingImage = false
+                if let file {
+                    shareItems = [file]
+                } else {
+                    saveImageError = true
+                }
             }
-            // Last resort: whatever the gallery is showing.
-            guard let urlString = imageURL(e),
-                  let req = store.imageRequest(urlString),
-                  let (data, _) = try? await URLSession.shared.data(for: req),
-                  let img = UIImage(data: data) else { return }
-            await MainActor.run { shareItems = [img] }
+        }
+    }
+}
+
+
+/// A horizontal strip cover: fixed height, width from the image's
+/// own aspect ratio, fully visible, so the next cover starts after
+/// this one with the row gap instead of overlapping it.
+struct KHNaturalStripImage: View {
+    let urlString: String?
+    var height: CGFloat = 138
+    @State private var image: UIImage? = nil
+
+    private var ratio: CGFloat {
+        guard let image, image.size.height > 1, image.size.width > 1 else { return 2.0 / 3.0 }
+        return image.size.width / image.size.height
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Rectangle().fill(Color.secondary.opacity(0.15))
+            }
+        }
+        .frame(width: max(1, height * ratio), height: height)
+        .clipped()
+        .task(id: urlString) {
+            image = nil
+            guard let urlString else { return }
+            image = await withCheckedContinuation { cont in
+                KHImageLoader.shared.load(urlString, maxPixelSize: 700) { cont.resume(returning: $0) }
+            }
         }
     }
 }
