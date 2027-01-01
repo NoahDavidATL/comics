@@ -1617,6 +1617,7 @@ struct HeroCardView: View {
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(hookExpanded ? nil : 3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .accessibilityIdentifier("hero-description")
                         .onTapGesture {
@@ -2674,6 +2675,7 @@ struct EditionHeroView: View {
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.85))
                             .lineLimit(hookExpanded ? nil : 3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                             .accessibilityIdentifier("hero-description")
                             .onTapGesture {
