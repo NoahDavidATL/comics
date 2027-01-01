@@ -196,13 +196,21 @@ final class KHReaderLoadingViewController: UIViewController {
         let server = await store.fetchProgress(path: path)
         let key = "offlineReaderPage:" + OfflineComicStore.key(for: path)
         let local = UserDefaults.standard.integer(forKey: key)
-        let resume = khResumeIndex(serverPage: server?.page,
-                                   serverFinished: server?.finished ?? false,
+        // Continue Reading shows the reads document. When the
+        // per-book progress request fails (the site was down),
+        // use that same saved page so the comic opens where the
+        // card says it left off.
+        let cached = store.readsBooks[path]
+        let serverPage = server?.page ?? cached?.page
+        let serverFinished = server?.finished ?? cached?.done ?? false
+        let resume = khResumeIndex(serverPage: serverPage,
+                                   serverFinished: serverFinished,
                                    localIndex: local, pageCount: 0)
         UserDefaults.standard.set(resume, forKey: key)
 
         if Task.isCancelled { return }
         let reader = OfflineComicReaderViewController(entry: entry, fileURL: fileURL)
+        reader.resumePageIndex = resume
         // Guided data: the meta this presenter already fetched for
         // online opens carries the cached panels + corrections.
         // Downloaded opens have no meta here; the reader fetches

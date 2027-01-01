@@ -47,6 +47,16 @@ final class OfflineComicReaderViewController: UIViewController {
     /// The panel to resume at on the resume page (from the
     /// server's saved progress), applied once steps resolve.
     var initialPanel: Int = 0
+    /// 0-based page the presenter resolved for this open.
+    /// When set, it wins over the device-local page key, so a
+    /// page-change notification during document setup cannot
+    /// wipe the saved spot before the reader jumps there.
+    var resumePageIndex: Int? = nil
+    /// False until the resume page has been applied and the
+    /// view has laid out. Progress is not written before then,
+    /// so opening cannot save page 1 over the saved spot.
+    private var resumeSettled = false
+    private var pendingResumeIndex: Int? = nil
     /// Guided-aware progress: page index, count, panel, step
     /// rect, mode, finished — the web reader's save fields.
     var onStepProgress: ((_ pageIndex: Int, _ pageCount: Int, _ panel: Int,
@@ -185,6 +195,20 @@ final class OfflineComicReaderViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // PDFKit finishes its own page setup as the reader
+        // appears; re-apply the saved page after that settles.
+        if pendingResumeIndex != nil {
+            applyPendingResume()
+            DispatchQueue.main.async { [weak self] in self?.finishResumeIfShowing() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self else { return }
+                self.applyPendingResume()
+                self.pendingResumeIndex = nil
+                self.resumeSettled = true
+                if self.mode == "guided" || self.fill { self.frameCurrentStep() }
+                self.updatePageIndicator()
+            }
+        }
         previousIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         becomeFirstResponder()
@@ -421,11 +445,15 @@ final class OfflineComicReaderViewController: UIViewController {
             return
         }
         pdfDocument = doc
+        // Read the saved spot BEFORE the document is attached.
+        // Attaching it posts PDFViewPageChanged for page 1, and
+        // that used to write 0 into the resume key, so a comic
+        // saved on page 8 opened at the start.
+        let savedIndex = resumePageIndex ?? UserDefaults.standard.integer(forKey: pageDefaultsKey)
+        pendingResumeIndex = (savedIndex > 0 && savedIndex < doc.pageCount) ? savedIndex : nil
+        resumeSettled = false
         configureReaderMode()
-        let savedIndex = UserDefaults.standard.integer(forKey: pageDefaultsKey)
-        if savedIndex > 0, savedIndex < doc.pageCount, let page = doc.page(at: savedIndex) {
-            pdfView.go(to: page)
-        }
+        applyPendingResume()
         if mode == "guided" {
             panelIndex = max(0, initialPanel)
             ensureStepsForCurrentPage { [weak self] in
@@ -548,14 +576,17 @@ final class OfflineComicReaderViewController: UIViewController {
         }
         syncStrip()
         syncEndCard()
-        UserDefaults.standard.set(idx, forKey: pageDefaultsKey)
+        if pendingResumeIndex == nil && resumeSettled {
+            UserDefaults.standard.set(idx, forKey: pageDefaultsKey)
+        }
         // The step-aware callback supersedes the page-level one
         // when a presenter wired it (it carries the same page
         // fields plus the Guided ones) — never save twice.
-        if onStepProgress == nil {
+        let maySave = pendingResumeIndex == nil && resumeSettled
+        if maySave, onStepProgress == nil {
             onProgressChange?(idx, total)
         }
-        if let onStepProgress {
+        if maySave, let onStepProgress {
             if mode == "guided" {
                 let steps = stepsByPage[idx]
                 let count = steps?.panels.count ?? 0
@@ -571,7 +602,51 @@ final class OfflineComicReaderViewController: UIViewController {
         }
     }
 
+    /// Jump to the saved page. PDFKit can ignore go(to:) while
+    /// the view has no size, and attaching the document can
+    /// land back on page 1, so this is repeated from layout
+    /// until the saved page is actually showing.
+    private func finishResumeIfShowing() {
+        guard let want = pendingResumeIndex, let doc = pdfDocument,
+              let cur = pdfView.currentPage, doc.index(for: cur) == want else { return }
+        pendingResumeIndex = nil
+        resumeSettled = true
+        if mode == "guided" || fill { frameCurrentStep() }
+        updatePageIndicator()
+    }
+
+    private func applyPendingResume() {
+        guard let idx = pendingResumeIndex, let doc = pdfDocument,
+              idx > 0, idx < doc.pageCount, let page = doc.page(at: idx) else { return }
+        let current = pdfView.currentPage.map { doc.index(for: $0) } ?? -1
+        if current != idx {
+            pdfView.go(to: page)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard pdfDocument != nil else { return }
+        if pendingResumeIndex != nil {
+            // Keep holding until the delayed settle: PDFKit can
+            // still snap back to page 1 after briefly showing
+            // the saved page.
+            applyPendingResume()
+        } else if !resumeSettled, pdfView.bounds.width > 0 {
+            resumeSettled = true
+            if mode == "guided" || fill { frameCurrentStep() }
+        }
+    }
+
     @objc private func pageDidChange() {
+        if let want = pendingResumeIndex, let doc = pdfDocument, let cur = pdfView.currentPage,
+           doc.index(for: cur) != want {
+            // Document setup reported page 1 before the resume
+            // jump stuck. Put the saved page back and do not
+            // record page 1 as the new position.
+            applyPendingResume()
+            return
+        }
         if framing { updatePageIndicator(); return }
         if mode == "guided" {
             // A page change that did not come from step framing
@@ -593,7 +668,13 @@ final class OfflineComicReaderViewController: UIViewController {
         updatePageIndicator()
     }
 
+    private func releaseResumeHold() {
+        pendingResumeIndex = nil
+        resumeSettled = true
+    }
+
     @objc private func prevTapped() {
+        releaseResumeHold()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         hideEndCard(dismiss: false)
         if mode == "guided" {
@@ -606,6 +687,7 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     @objc private func nextTapped() {
+        releaseResumeHold()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if lastAtEnd {
             endNext()
@@ -1069,6 +1151,7 @@ final class OfflineComicReaderViewController: UIViewController {
 
     /// showPage(n) for the strip and the slider (1-based).
     private func goToPage(_ n: Int) {
+        releaseResumeHold()
         guard let doc = pdfDocument, n >= 1, n <= doc.pageCount,
               let page = doc.page(at: n - 1) else { return }
         panelIndex = 0

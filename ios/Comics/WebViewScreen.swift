@@ -519,6 +519,8 @@ final class ComicsWebViewController: UIViewController, WKNavigationDelegate, WKU
         // local page key and the cached reads), never waiting on
         // the network.
         KHOfflineProgressSync.seedResumeLocally(path: path)
+        let resumeKey = "offlineReaderPage:" + OfflineComicStore.key(for: path)
+        reader.resumePageIndex = UserDefaults.standard.integer(forKey: resumeKey)
         present(reader, animated: true)
         return true
     }
