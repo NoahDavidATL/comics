@@ -1314,15 +1314,16 @@ struct HeroCardView: View {
     /// and the text sits in the flow under the art, like
     /// web's .hero-body under .hero-artwrap/.hero-fan.
     private var focalY: Double {
+        var f = pitch.focalY ?? 0.5
         if let ed = store.homeEdition {
-            if ed.heroPid == pitch.id, let f = ed.heroFocalY { return f }
-            if ed.hero2Pid == pitch.id, let f = ed.hero2FocalY { return f }
-            if let f = ed.pitches[pitch.id]?.focalY { return f }
+            if ed.heroPid == pitch.id, let ef = ed.heroFocalY { f = ef }
+            else if ed.hero2Pid == pitch.id, let ef = ed.hero2FocalY { f = ef }
+            else if let ef = ed.pitches[pitch.id]?.focalY { f = ef }
         }
-        return pitch.focalY ?? 0.5
+        return khHeroFocalOverride(id: pitch.id, fallback: f)
     }
 
-    private var wideHero: Bool { measuredCardWidth >= 700 }
+    private var wideHero: Bool { UIScreen.main.bounds.width > UIScreen.main.bounds.height }
 
     var body: some View {
         Group {
@@ -1486,7 +1487,7 @@ struct HeroCardView: View {
             .frame(height: Self.artHeight)
             .overlay {
                 if isCustom {
-                    KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: focalY)
+                    KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: khHeroFocalOverride(id: pitch.id, fallback: focalY))
                 } else {
                     ZStack {
                         KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 900)
@@ -1507,20 +1508,31 @@ struct HeroCardView: View {
                                 }
                             }
                         } else {
-                            KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: focalY)
+                            KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: khHeroFocalOverride(id: pitch.id, fallback: focalY))
                         }
                     }
                 }
             }
-            .overlay(alignment: .bottomLeading) {
-                if isCustom, let logoURL {
+            .overlay(alignment: khHeroLogoPlacement(for: pitch.id).alignment) {
+                if !wideHero, isCustom, let logoURL {
+                    let place = khHeroLogoPlacement(for: pitch.id)
                     KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
-                        .frame(width: logoW,
-                               height: Self.artHeight * 0.48,
-                               alignment: .bottomLeading)
+                        .frame(width: logoW * place.scale,
+                               height: Self.artHeight * 0.48 * place.scale,
+                               alignment: place.alignment)
                         .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
-                        .padding(.leading, 12)
-                        .padding(.bottom, 10)
+                        .padding(12)
+                }
+            }
+            .overlay(alignment: KHHeroLogoPlacement.parse(khHeroLogo2Codes[pitch.id]).alignment) {
+                if !wideHero, let code = khHeroLogo2Codes[pitch.id] {
+                    let place = KHHeroLogoPlacement.parse(code)
+                    KHRemoteImage(urlString: khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo2&v=21", contentMode: .fit, maxPixelSize: 900)
+                        .frame(width: logoW * place.scale,
+                               height: Self.artHeight * 0.48 * place.scale,
+                               alignment: place.alignment)
+                        .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
+                        .padding(12)
                 }
             }
             .clipped()
@@ -1583,6 +1595,15 @@ struct HeroCardView: View {
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                }
+                if wideHero, let logoURL {
+                    let place = khHeroLogoPlacement(for: pitch.id)
+                    KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
+                        .frame(width: min(CGFloat(textAreaWidth) * 0.72, 280) * place.scale,
+                               height: 92 * place.scale,
+                               alignment: .leading)
+                        .shadow(color: .black.opacity(0.65), radius: 10, x: 0, y: 3)
+                        .accessibilityIdentifier("hero-logo-text-column")
                 }
                 Text(pitch.name)
                     // Build 99, Item 2 (Noah): "Make the
@@ -2382,6 +2403,7 @@ struct EditionHeroView: View {
     @ObservedObject private var store = NativeSearchStore.shared
     @ObservedObject private var router = AppRouter.shared
     @State private var hookExpanded = false
+    @State private var downloadStarted = false
     /// Build 101: the card's measured width (for the text
     /// column), captured by onGeometryChange on the card.
     @State private var cardWidth: Double = 0
@@ -2391,10 +2413,10 @@ struct EditionHeroView: View {
     @State private var trailingSafeInset: Double = 0
 
     private var artURL: String? {
-        if let u = khEditionAbsURL(art) { return u }
         if khHeroCustomIds.contains(pitch.id) {
-            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=art&v=21"
+            return khSiteOrigin + "/api/hero?id=" + pitch.id + "&v=21"
         }
+        if let u = khEditionAbsURL(art) { return u }
         return nil
     }
     private var logoURL: String? {
@@ -2437,7 +2459,7 @@ struct EditionHeroView: View {
     /// it) stands alone with nothing overlaid on it, and
     /// the text block sits below it on the card's
     /// background.
-    private var wideHero: Bool { measuredCardWidth >= 700 }
+    private var wideHero: Bool { UIScreen.main.bounds.width > UIScreen.main.bounds.height }
 
     var body: some View {
         Group {
@@ -2581,17 +2603,28 @@ struct EditionHeroView: View {
             .frame(maxWidth: .infinity)
             .frame(height: Self.artHeight)
             .overlay {
-                KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: focalY)
+                KHRemoteImage(urlString: artURL, fillsContainer: true, maxPixelSize: 1200, focalY: khHeroFocalOverride(id: pitch.id, fallback: focalY))
             }
-            .overlay(alignment: .bottomLeading) {
-                if let logoURL {
+            .overlay(alignment: khHeroLogoPlacement(for: pitch.id).alignment) {
+                if !wideHero, let logoURL {
+                    let place = khHeroLogoPlacement(for: pitch.id)
                     KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
-                        .frame(width: logoW,
-                               height: Self.artHeight * 0.48,
-                               alignment: .bottomLeading)
+                        .frame(width: logoW * place.scale,
+                               height: Self.artHeight * 0.48 * place.scale,
+                               alignment: place.alignment)
                         .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
-                        .padding(.leading, 12)
-                        .padding(.bottom, 10)
+                        .padding(12)
+                }
+            }
+            .overlay(alignment: KHHeroLogoPlacement.parse(khHeroLogo2Codes[pitch.id]).alignment) {
+                if !wideHero, let code = khHeroLogo2Codes[pitch.id] {
+                    let place = KHHeroLogoPlacement.parse(code)
+                    KHRemoteImage(urlString: khSiteOrigin + "/api/hero?id=" + pitch.id + "&k=logo2&v=21", contentMode: .fit, maxPixelSize: 900)
+                        .frame(width: logoW * place.scale,
+                               height: Self.artHeight * 0.48 * place.scale,
+                               alignment: place.alignment)
+                        .shadow(color: .black.opacity(0.65), radius: 14, x: 0, y: 4)
+                        .padding(12)
                 }
             }
             .clipped()
@@ -2654,6 +2687,15 @@ struct EditionHeroView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                if wideHero, let logoURL {
+                    let place = khHeroLogoPlacement(for: pitch.id)
+                    KHRemoteImage(urlString: logoURL, contentMode: .fit, maxPixelSize: 900)
+                        .frame(width: min(CGFloat(textAreaWidth) * 0.72, 280) * place.scale,
+                               height: 92 * place.scale,
+                               alignment: .leading)
+                        .shadow(color: .black.opacity(0.65), radius: 10, x: 0, y: 3)
+                        .accessibilityIdentifier("hero-logo-text-column")
+                }
                     Text(pitch.name)
                         // Build 99, Item 2: smaller title
                         // (title, not largeTitle), wrapping
@@ -2717,6 +2759,40 @@ struct EditionHeroView: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(.white)
                         .accessibilityLabel(isSaved ? "On My List" : "Add to My List")
+                        Button {
+                            if !OfflineComicStore.shared.has(pitch.path) && !downloadStarted {
+                                downloadStarted = true
+                                BackgroundDownloadManager.shared.start(
+                                    BackgroundDownloadManager.Request(
+                                        path: pitch.path, title: khBookName(pitch.path),
+                                        series: pitch.name,
+                                        seriesDir: pitch.dir,
+                                        issueNum: khIssLabel(pitch.path),
+                                        coverUrl: store.coverURL(path: pitch.path) ?? "",
+                                        smart: false,
+                                        pages: store.iss?[pitch.path.hasPrefix(khComicsRoot)
+                                            ? String(pitch.path.dropFirst(khComicsRoot.count))
+                                            : pitch.path]?.pg))
+                            }
+                        } label: {
+                            Group {
+                                if OfflineComicStore.shared.has(pitch.path) {
+                                    KHFAIcon(def: KHFA.check, height: 16)
+                                } else if downloadStarted {
+                                    ProgressView()
+                                        .tint(.white)
+                                        .controlSize(.small)
+                                } else {
+                                    KHFAIcon(def: KHFA.arrowDown, height: 16)
+                                }
+                            }
+                            .frame(width: 40, height: 40)
+                            .foregroundStyle(OfflineComicStore.shared.has(pitch.path) ? Color(red: 52/255, green: 199/255, blue: 89/255) : .white)
+                            .background(Color.white.opacity(0.18), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(OfflineComicStore.shared.has(pitch.path) ? "Downloaded" : "Download")
+                        .accessibilityIdentifier("hero-download-button")
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 hookExpanded.toggle()
