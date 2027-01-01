@@ -77,6 +77,7 @@ final class OfflineComicReaderViewController: UIViewController {
     private var stripCells: [Int: UIView] = [:]
     private var stripThumbs: [Int: UIImage] = [:]
     private var stripBuiltFor = -1
+    private var stripWidth: NSLayoutConstraint?
     private let pageSlider = UISlider()
     private let scrubView = UIView()
     private let scrubImage = UIImageView()
@@ -227,6 +228,10 @@ final class OfflineComicReaderViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        resetScrubPreview()
+        NotificationCenter.default.addObserver(self, selector: #selector(resetScrubPreview), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(resetScrubPreview), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(resetScrubPreview), name: UIScene.willDeactivateNotification, object: nil)
         // PDFKit finishes its own page setup as the reader
         // appears; re-apply the saved page after that settles.
         if pendingResumeIndex != nil {
@@ -341,6 +346,14 @@ final class OfflineComicReaderViewController: UIViewController {
         stripScroll.translatesAutoresizingMaskIntoConstraints = false
         stripScroll.showsHorizontalScrollIndicator = false
         stripScroll.alwaysBounceHorizontal = true
+        stripScroll.delaysContentTouches = false
+        stripScroll.canCancelContentTouches = true
+        stripScroll.isScrollEnabled = true
+        stripScroll.isDirectionalLockEnabled = true
+        // Tap on the strip itself, so the scroll view's pan still wins a drag.
+        let stripTap = UITapGestureRecognizer(target: self, action: #selector(stripTapped(_:)))
+        stripTap.cancelsTouchesInView = false
+        stripScroll.addGestureRecognizer(stripTap)
         bottomBar.addSubview(stripScroll)
         stripContent.translatesAutoresizingMaskIntoConstraints = false
         stripScroll.addSubview(stripContent)
@@ -350,6 +363,11 @@ final class OfflineComicReaderViewController: UIViewController {
         pageSlider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.25)
         pageSlider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
         pageSlider.addTarget(self, action: #selector(sliderEnded), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        let sliderRelease = UILongPressGestureRecognizer(target: self, action: #selector(sliderTouchEnded(_:)))
+        sliderRelease.minimumPressDuration = 0
+        sliderRelease.cancelsTouchesInView = false
+        sliderRelease.delegate = self
+        pageSlider.addGestureRecognizer(sliderRelease)
         bottomBar.addSubview(pageSlider)
 
         spreadButton.translatesAutoresizingMaskIntoConstraints = false
@@ -413,11 +431,15 @@ final class OfflineComicReaderViewController: UIViewController {
             stripScroll.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
             stripScroll.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
             stripScroll.heightAnchor.constraint(equalToConstant: 70),
-            stripContent.topAnchor.constraint(equalTo: stripScroll.topAnchor),
-            stripContent.bottomAnchor.constraint(equalTo: stripScroll.bottomAnchor),
-            stripContent.leadingAnchor.constraint(equalTo: stripScroll.leadingAnchor),
-            stripContent.trailingAnchor.constraint(equalTo: stripScroll.trailingAnchor),
-            stripContent.heightAnchor.constraint(equalTo: stripScroll.heightAnchor),
+            // Pin the strip content to the scroll view's content, and give it
+            // the full width of its thumbnails. Pinning its trailing edge to the
+            // scroll view itself kept it only as wide as the screen, so
+            // thumbnails drawn past that edge were visible but could not be tapped.
+            stripContent.topAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.topAnchor),
+            stripContent.bottomAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.bottomAnchor),
+            stripContent.leadingAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.leadingAnchor),
+            stripContent.trailingAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.trailingAnchor),
+            stripContent.heightAnchor.constraint(equalTo: stripScroll.frameLayoutGuide.heightAnchor),
 
             pageSlider.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 16),
             pageSlider.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16),
@@ -438,26 +460,28 @@ final class OfflineComicReaderViewController: UIViewController {
             modeButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
             modeButton.widthAnchor.constraint(equalToConstant: 84),
 
-            prevButton.leadingAnchor.constraint(equalTo: modeButton.trailingAnchor, constant: 2),
-            prevButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 110),
-            prevButton.widthAnchor.constraint(equalToConstant: 40),
-            prevButton.heightAnchor.constraint(equalToConstant: 38),
+            prevButton.trailingAnchor.constraint(equalTo: pageLabel.leadingAnchor, constant: -2),
+            prevButton.leadingAnchor.constraint(greaterThanOrEqualTo: modeButton.trailingAnchor, constant: 12),
+            prevButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 107),
+            prevButton.widthAnchor.constraint(equalToConstant: 44),
+            prevButton.heightAnchor.constraint(equalToConstant: 44),
 
-            nextButton.trailingAnchor.constraint(equalTo: spreadButton.leadingAnchor, constant: -2),
-            nextButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 110),
+            nextButton.leadingAnchor.constraint(equalTo: pageLabel.trailingAnchor, constant: 2),
+            nextButton.trailingAnchor.constraint(lessThanOrEqualTo: fillButton.leadingAnchor, constant: -12),
+            nextButton.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 107),
             spreadButton.trailingAnchor.constraint(equalTo: fillButton.leadingAnchor, constant: -2),
             spreadButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
             spreadButton.widthAnchor.constraint(equalToConstant: 36),
             spreadButton.heightAnchor.constraint(equalToConstant: 38),
-            nextButton.widthAnchor.constraint(equalToConstant: 40),
-            nextButton.heightAnchor.constraint(equalToConstant: 38),
+            nextButton.widthAnchor.constraint(equalToConstant: 44),
+            nextButton.heightAnchor.constraint(equalToConstant: 44),
 
             fillButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -10),
             fillButton.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
             fillButton.widthAnchor.constraint(equalToConstant: 76),
 
-            pageLabel.leadingAnchor.constraint(equalTo: prevButton.trailingAnchor, constant: 4),
-            pageLabel.trailingAnchor.constraint(equalTo: nextButton.leadingAnchor, constant: -4),
+            pageLabel.centerXAnchor.constraint(equalTo: bottomBar.centerXAnchor),
+            pageLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 190),
             pageLabel.centerYAnchor.constraint(equalTo: prevButton.centerYAnchor),
 
             emptyLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -683,8 +707,22 @@ final class OfflineComicReaderViewController: UIViewController {
         }
     }
 
+    /// Hide the slider preview unless a finger is dragging the slider.
+    /// The preview is placed with a frame, and Auto Layout moves a
+    /// frame-positioned view back to the origin on the next layout, which
+    /// is how a stale preview ended up in the top-left corner.
+    @objc private func resetScrubPreview() {
+        scrubbing = false
+        scrubView.isHidden = true
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if !pageSlider.isTracking {
+            scrubView.isHidden = true
+        } else {
+            positionScrubPreview()
+        }
         dimView.frame = pdfView.frame
         guidedContainer.frame = pdfView.frame
         guard pdfDocument != nil else { return }
@@ -1242,7 +1280,9 @@ final class OfflineComicReaderViewController: UIViewController {
         stripThumbs.removeAll()
         var x: CGFloat = 8
         for i in 0..<doc.pageCount {
-            let cell = UIView(frame: CGRect(x: x, y: 4, width: 48, height: 62))
+            let cell = UIButton(type: .custom)
+            cell.frame = CGRect(x: x, y: 4, width: 48, height: 62)
+            cell.accessibilityLabel = "Page \(i + 1)"
             let img = UIImageView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
             img.contentMode = .scaleAspectFit
             img.tag = 1
@@ -1256,8 +1296,6 @@ final class OfflineComicReaderViewController: UIViewController {
             cell.addSubview(num)
             cell.layer.borderColor = UIColor.white.cgColor
             cell.layer.cornerRadius = 4
-            let tap = UITapGestureRecognizer(target: self, action: #selector(stripTapped(_:)))
-            cell.addGestureRecognizer(tap)
             cell.tag = i + 1
             stripContent.addSubview(cell)
             stripCells[i] = cell
@@ -1265,6 +1303,12 @@ final class OfflineComicReaderViewController: UIViewController {
         }
         stripContent.frame = CGRect(x: 0, y: 0, width: x + 2, height: 70)
         stripScroll.contentSize = stripContent.frame.size
+        if stripWidth == nil {
+            stripWidth = stripContent.widthAnchor.constraint(equalToConstant: x + 2)
+            stripWidth?.isActive = true
+        } else {
+            stripWidth?.constant = x + 2
+        }
         let count = doc.pageCount
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let doc = self?.pdfDocument, doc.pageCount == count else { return }
@@ -1294,18 +1338,24 @@ final class OfflineComicReaderViewController: UIViewController {
                 num.font = .systemFont(ofSize: 10, weight: isCur ? .bold : .medium)
             }
         }
-        if chromeVisible, let cell = stripCells[idx] {
-            let target = max(0, cell.frame.midX - stripScroll.bounds.width / 2)
-            if abs(stripScroll.contentOffset.x - target) > 60 {
-                stripScroll.setContentOffset(CGPoint(x: target, y: 0), animated: true)
-            }
+        if chromeVisible, !stripScroll.isDragging, !stripScroll.isDecelerating {
+            centerStrip(on: idx, animated: true)
         }
     }
 
     @objc private func stripTapped(_ gesture: UITapGestureRecognizer) {
-        guard let n = gesture.view?.tag else { return }
+        let point = gesture.location(in: stripContent)
+        guard let hit = stripCells.first(where: { $0.value.frame.insetBy(dx: -4, dy: -4).contains(point) }) else { return }
         hideEndCard(dismiss: false)
-        goToPage(n)
+        goToPage(hit.key + 1)
+        centerStrip(on: hit.key, animated: true)
+    }
+
+    private func centerStrip(on idx: Int, animated: Bool) {
+        guard let cell = stripCells[idx] else { return }
+        let maxX = max(0, stripScroll.contentSize.width - stripScroll.bounds.width)
+        let target = min(maxX, max(0, cell.frame.midX - stripScroll.bounds.width / 2))
+        stripScroll.setContentOffset(CGPoint(x: target, y: 0), animated: animated)
     }
 
     /// showPage(n) for the strip and the slider (1-based).
@@ -1325,6 +1375,8 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     @objc private func sliderChanged() {
+        // A value change delivered after the finger lifts must not bring the preview back.
+        guard pageSlider.isTracking else { return }
         scrubbing = true
         let n = Int(pageSlider.value.rounded())
         pageLabel.text = "Page \(n) of \(pdfDocument?.pageCount ?? 0)"
@@ -1333,20 +1385,51 @@ final class OfflineComicReaderViewController: UIViewController {
             scrubImage.image = stripThumbs[n - 1]
                 ?? page.thumbnail(of: CGSize(width: 168, height: 252), for: .mediaBox)
         }
+        positionScrubPreview()
+        scrubView.isHidden = false
+    }
+
+    private func positionScrubPreview() {
+        guard pageSlider.isTracking || scrubbing else {
+            scrubView.isHidden = true
+            return
+        }
         let frame = pageSlider.convert(pageSlider.bounds, to: view)
+        guard frame.width > 1, view.bounds.width > 1 else {
+            scrubView.isHidden = true
+            return
+        }
         let frac = pageSlider.maximumValue > pageSlider.minimumValue
             ? CGFloat((pageSlider.value - pageSlider.minimumValue)
                       / (pageSlider.maximumValue - pageSlider.minimumValue)) : 0
         let cx = min(max(frame.minX + frac * frame.width, 56), view.bounds.width - 56)
-        scrubView.frame = CGRect(x: cx - 48, y: frame.minY - 158, width: 96, height: 150)
-        scrubView.isHidden = false
+        let y = frame.minY - 158
+        guard y > 0 else {
+            scrubView.isHidden = true
+            return
+        }
+        scrubView.frame = CGRect(x: cx - 48, y: y, width: 96, height: 150)
+    }
+
+    @objc private func sliderTouchEnded(_ gesture: UILongPressGestureRecognizer) {
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+            scrubbing = false
+            scrubView.isHidden = true
+        }
     }
 
     @objc private func sliderEnded() {
         scrubbing = false
         scrubView.isHidden = true
         hideEndCard(dismiss: false)
-        goToPage(Int(pageSlider.value.rounded()))
+        let n = Int(pageSlider.value.rounded())
+        goToPage(n)
+        centerStrip(on: n - 1, animated: true)
+        // Hide again on the next turn in case a late value change re-showed it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.pageSlider.isTracking else { return }
+            self.scrubView.isHidden = true
+        }
     }
 
     // MARK: Keyboard (the web reader's keydown map)
@@ -1470,7 +1553,9 @@ final class OfflineComicReaderViewController: UIViewController {
 extension OfflineComicReaderViewController: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        gestureRecognizer === pageSwipe || otherGestureRecognizer === pageSwipe
+        if gestureRecognizer.view === pageSlider || otherGestureRecognizer.view === pageSlider { return true }
+        if gestureRecognizer.view === stripScroll || otherGestureRecognizer.view === stripScroll { return true }
+        return gestureRecognizer === pageSwipe || otherGestureRecognizer === pageSwipe
     }
 }
 
