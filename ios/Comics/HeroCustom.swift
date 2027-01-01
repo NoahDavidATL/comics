@@ -1,3 +1,4 @@
+import SwiftUI
 // Generated from public/home.js's HERO_CUSTOM map (Dec 30, 2026):
 // the pitches that have bespoke hero art + logo served by
 // /api/hero?id=<pitch id>&k=art|logo. Regenerate when the web's
@@ -357,6 +358,7 @@ let khHeroCustomIds: Set<String> = [
     "p6-young-avengers-2013",
     "sabrina",
     "scrooge",
+    "spectacular-spider-man-2026",
     "spider-man-incursions-2026",
     "thief",
     "tz",
@@ -367,3 +369,74 @@ let khHeroCustomIds: Set<String> = [
     "witcher",
     "x-men-incursions-2026"
 ]
+
+// Logo placement codes, same encoding as web HERO_CUSTOM
+// (docs/hero-logo-placements.md): t/tr/br/bc/tc/c, size -s (~75%) / -l (~125%).
+// Default is bottom-left, standard size.
+let khHeroLogoCodes: [String: String] = [
+    "longhalloween": "t",
+    "ev-age-of-x-man": "t",
+    "ev-spider-island": "t",
+    "ev-ends-of-the-earth": "t",
+    "ev-road-to-armageddon": "t",
+    "ev-damnation": "t",
+    "ev-lucifer-by-mike-carey-the-complete-saga": "t",
+    "ev-death-of-the-family-endgame": "t",
+    "ev-smallville-season-11-guardian-to-olympus": "t",
+    "ev-the-joker-the-manhunt": "t",
+    "ev-spider-women": "t",
+    "ev-sleeping-beauties": "tr",
+    "ev-dark-knights-of-steel": "tr",
+    "ev-apocalypse-wars": "tr",
+    "ev-one-world-under-doom": "s",
+    "ev-inhumans-vs-x-men": "bc-s",
+    "ev-deadpool-kills-the-marvel-universe": "l",
+    "ev-the-sentry": "c",
+    "ev-war-of-kings": "tc",
+    "spectacular-spider-man-2026": "t",
+]
+
+let khHeroLogo2Codes: [String: String] = [
+    "ev-house-of-x-powers-of-x": "br",
+]
+
+struct KHHeroLogoPlacement {
+    var pos: String
+    var scale: Double
+
+    static func parse(_ code: String?) -> KHHeroLogoPlacement {
+        guard let code, !code.isEmpty else { return KHHeroLogoPlacement(pos: "bl", scale: 1) }
+        let parts = code.split(separator: "-").map(String.init)
+        var pos = parts.first ?? ""
+        var size = parts.count > 1 ? parts[1] : ""
+        if pos == "s" || pos == "l" {
+            size = pos
+            pos = "bl"
+        }
+        if pos.isEmpty { pos = "bl" }
+        let scale = size == "s" ? 0.75 : (size == "l" ? 1.25 : 1)
+        return KHHeroLogoPlacement(pos: pos, scale: scale)
+    }
+
+    var alignment: Alignment {
+        switch pos {
+        case "t": return .topLeading
+        case "tr": return .topTrailing
+        case "br": return .bottomTrailing
+        case "bc": return .bottom
+        case "tc": return .top
+        case "c": return .center
+        default: return .bottomLeading
+        }
+    }
+}
+
+func khHeroLogoPlacement(for id: String) -> KHHeroLogoPlacement {
+    KHHeroLogoPlacement.parse(khHeroLogoCodes[id])
+}
+
+/// Cropped showcase art starts below the baked cover logo, so the
+/// focal point is the top of that art.
+func khHeroFocalOverride(id: String, fallback: Double) -> Double {
+    id == "spectacular-spider-man-2026" ? 0 : fallback
+}
