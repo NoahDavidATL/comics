@@ -16,6 +16,12 @@ final class OfflineComicReaderViewController: UIViewController {
     private var pdfFullBottom: NSLayoutConstraint?
     private var pdfBetweenTop: NSLayoutConstraint?
     private var pdfBetweenBottom: NSLayoutConstraint?
+    private var pdfLeading: NSLayoutConstraint?
+    private var pdfTrailing: NSLayoutConstraint?
+    /// True after the reader has fitted the page once; later streamed
+    /// redraws must not flash a different scale.
+    private var userZoomed = false
+    private var didFitOnce = false
     private let topBar = UIView()
     private let readerNavBar = UINavigationBar()
     private var fillTrailing: NSLayoutConstraint?
@@ -31,7 +37,7 @@ final class OfflineComicReaderViewController: UIViewController {
     private let nextButton = UIButton(type: .system)
     private let emptyLabel = UILabel()
 
-    private var chromeVisible = true
+    private var chromeVisible = false
     private var previousIdleTimerDisabled = false
 
     /// Phase 3: the unified reader reports page turns and closing
@@ -214,10 +220,14 @@ final class OfflineComicReaderViewController: UIViewController {
         pdfFullBottom = fullBottom
         pdfBetweenTop = betweenTop
         pdfBetweenBottom = betweenBottom
+        let leading = pdfView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let trailing = pdfView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        pdfLeading = leading
+        pdfTrailing = trailing
         NSLayoutConstraint.activate([
             fullTop,
-            pdfView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            pdfView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            leading,
+            trailing,
             fullBottom,
         ])
 
@@ -226,6 +236,10 @@ final class OfflineComicReaderViewController: UIViewController {
         setupCurl()
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        tap.require(toFail: doubleTap)
+        pdfView.addGestureRecognizer(doubleTap)
         tap.cancelsTouchesInView = false
         pdfView.addGestureRecognizer(tap)
 
@@ -258,8 +272,15 @@ final class OfflineComicReaderViewController: UIViewController {
             name: .PDFViewPageChanged,
             object: pdfView
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(pdfScaleChanged),
+            name: .PDFViewScaleChanged,
+            object: pdfView
+        )
 
         loadComic()
+        setChromeVisible(false, animated: false)
 
         // Offline opens arrive without /api/meta data: fetch the
         // cached panels + corrections for Guided when we can.
@@ -638,22 +659,79 @@ final class OfflineComicReaderViewController: UIViewController {
 
     private var laidOutDuo: Bool? = nil
 
-    /// Full Page keeps the page between the top bar and the bottom controls so
-    /// the whole page is visible. Guided View and Fill Screen stay full screen.
+    /// The page always uses the full screen height. Controls overlay it, so
+    /// showing or hiding them never changes the page's size or position.
+    /// The closed Duo's right rail is kept clear horizontally.
     private func updatePageAreaConstraints() {
         guard let fullTop = pdfFullTop, let fullBottom = pdfFullBottom,
-              let betweenTop = pdfBetweenTop, let betweenBottom = pdfBetweenBottom,
-              topBar.superview != nil, bottomBar.superview != nil else { return }
-        let between = khReaderFitsPagesBetweenBars(mode: mode, fill: fill)
-        if between {
-            if fullTop.isActive || !betweenTop.isActive {
-                NSLayoutConstraint.deactivate([fullTop, fullBottom])
-                NSLayoutConstraint.activate([betweenTop, betweenBottom])
-            }
-        } else if betweenTop.isActive || !fullTop.isActive {
+              let betweenTop = pdfBetweenTop, let betweenBottom = pdfBetweenBottom else { return }
+        if betweenTop.isActive || betweenBottom.isActive || !fullTop.isActive || !fullBottom.isActive {
             NSLayoutConstraint.deactivate([betweenTop, betweenBottom])
             NSLayoutConstraint.activate([fullTop, fullBottom])
         }
+        let rail = readerRailInsets()
+        let sides = khReaderPageSideInsets(safeLeft: view.safeAreaInsets.left,
+                                           safeRight: view.safeAreaInsets.right,
+                                           railLeft: rail.left, railRight: rail.right)
+        if let leading = pdfLeading, abs(leading.constant - sides.left) > 0.5 {
+            leading.constant = sides.left
+        }
+        var left = sides.left
+        var right = sides.right
+        // At fit, size the PDF view to the spread itself so two pages meet at
+        // the spine instead of sitting centered in each half. While zoomed,
+        // the PDF view uses the full width so panning covers the screen.
+        if !userZoomed, mode != "guided", !fill, let doc = pdfDocument,
+           let page = pdfView.currentPage ?? doc.page(at: 0) {
+            let box = page.bounds(for: .mediaBox)
+            let rotated = abs(page.rotation % 180) == 90
+            let pw = rotated ? box.height : box.width
+            let ph = rotated ? box.width : box.height
+            let availW = view.bounds.width - sides.left - sides.right
+            let availH = view.bounds.height
+            if pw > 0, ph > 0, availW > 0, availH > 0 {
+                let idx = doc.index(for: page)
+                let duo = duoActiveNow()
+                let across = (duo && idx > 0) ? 2 : 1
+                let fitted = khReaderFittedPageRect(container: CGSize(width: availW, height: availH),
+                                                    pageSize: CGSize(width: pw, height: ph),
+                                                    pagesAcross: across)
+                if duo && idx == 0 {
+                    // The cover stays alone on the right half of the book spread.
+                    let spread = khReaderFittedPageRect(container: CGSize(width: availW, height: availH),
+                                                        pageSize: CGSize(width: pw, height: ph),
+                                                        pagesAcross: 2)
+                    left = sides.left + spread.minX
+                    right = view.bounds.width - (sides.left + spread.maxX)
+                } else {
+                    left = sides.left + fitted.minX
+                    right = view.bounds.width - (sides.left + fitted.maxX)
+                }
+            }
+        }
+        if let leading = pdfLeading, abs(leading.constant - left) > 0.5 {
+            leading.constant = left
+        }
+        if let trailing = pdfTrailing, abs(trailing.constant + right) > 0.5 {
+            trailing.constant = -right
+        }
+        _ = khReaderFitsPagesBetweenBars(mode: mode, fill: fill)
+    }
+
+    /// Fit the whole page from the first frame, and again after PDFKit
+    /// reloads tiles, unless the reader has pinched in.
+    private func fitWholePageIfNeeded(force: Bool = false) {
+        guard mode != "guided", !fill, pdfView.bounds.width > 0, pdfView.bounds.height > 0 else { return }
+        let fit = pdfView.scaleFactorForSizeToFit
+        guard fit > 0, fit.isFinite else { return }
+        if pdfView.minScaleFactor > fit { pdfView.minScaleFactor = fit }
+        if userZoomed && !force { return }
+        if abs(pdfView.scaleFactor - fit) > 0.001 {
+            pdfView.autoScales = false
+            pdfView.scaleFactor = fit
+            pdfView.autoScales = true
+        }
+        didFitOnce = true
     }
 
     /// Keep pinch-out able to return to the fitted whole page.
@@ -718,6 +796,7 @@ final class OfflineComicReaderViewController: UIViewController {
                 if let page = doc.page(at: curIdx) {
                     pdfView.go(to: page)
                 }
+                fitWholePageIfNeeded()
             }
             if idx == curIdx && (mode == "guided" || fill) {
                 guidedPage = nil
@@ -747,6 +826,7 @@ final class OfflineComicReaderViewController: UIViewController {
         if let page = fullDoc.page(at: curIdx) {
             pdfView.go(to: page)
         }
+        fitWholePageIfNeeded()
         if mode == "guided" || fill {
             guidedPage = nil
             frameCurrentStep()
@@ -957,14 +1037,19 @@ final class OfflineComicReaderViewController: UIViewController {
         }
     }
 
-    private func setChromeVisible(_ visible: Bool) {
+    private func setChromeVisible(_ visible: Bool, animated: Bool = true) {
         chromeVisible = visible
-        UIView.animate(withDuration: 0.2) {
+        let apply = {
             self.topBar.alpha = visible ? 1 : 0
             self.readerNavBar.alpha = visible ? 1 : 0
             self.bottomBar.alpha = visible ? 1 : 0
             self.sideToolbar.alpha = visible ? 1 : 0
             self.setNeedsStatusBarAppearanceUpdate()
+        }
+        if animated {
+            UIView.animate(withDuration: 0.2, animations: apply)
+        } else {
+            apply()
         }
         topBar.isUserInteractionEnabled = visible
         readerNavBar.isUserInteractionEnabled = visible
@@ -973,6 +1058,7 @@ final class OfflineComicReaderViewController: UIViewController {
         if !visible { resetScrubPreview(); optionsMenu.dismiss(animated: false) }
         updateSideToolbarPlacement()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
+        // Controls overlay the page; never relayout the page for chrome.
     }
 
     override func viewDidLayoutSubviews() {
@@ -991,6 +1077,7 @@ final class OfflineComicReaderViewController: UIViewController {
         updatePageAreaConstraints()
         layoutCurl()
         allowZoomOutToFit()
+        fitWholePageIfNeeded()
         guard pdfDocument != nil else { return }
         // The first layout is when the real size is known. A reader
         // opened already wide must switch to two-page view then,
@@ -1020,6 +1107,20 @@ final class OfflineComicReaderViewController: UIViewController {
         } else if !resumeSettled, pdfView.bounds.width > 0 {
             resumeSettled = true
             if mode == "guided" || fill { frameCurrentStep() }
+        }
+    }
+
+    @objc private func pdfScaleChanged() {
+        guard mode != "guided", !fill else { return }
+        let fit = pdfView.scaleFactorForSizeToFit
+        guard fit > 0 else { return }
+        let zoomed = pdfView.scaleFactor > fit * 1.02
+        if zoomed != userZoomed {
+            userZoomed = zoomed
+            view.setNeedsLayout()
+        }
+        if !zoomed && didFitOnce && pdfView.scaleFactor < fit * 0.98 {
+            fitWholePageIfNeeded()
         }
     }
 
@@ -1175,9 +1276,17 @@ final class OfflineComicReaderViewController: UIViewController {
         stepWaiters[idx] = [then]
         let finish: (KHPageSteps) -> Void = { [weak self] steps in
             guard let self else { return }
+            if let existing = self.stepsByPage[idx], existing.fallback != "page" || steps.fallback == "page" {
+                return
+            }
             self.stepsByPage[idx] = steps
             let waiters = self.stepWaiters.removeValue(forKey: idx) ?? []
             waiters.forEach { $0() }
+            if waiters.isEmpty, self.mode == "guided",
+               let cur = self.pdfView.currentPage, self.pdfDocument?.index(for: cur) == idx {
+                self.frameCurrentStep()
+                self.updatePageIndicator()
+            }
         }
         let page = idx + 1
         let detector = KHPanelDetector.shared
@@ -1203,6 +1312,11 @@ final class OfflineComicReaderViewController: UIViewController {
         case .detect:
             break
         }
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.stepsByPage[idx] == nil else { return }
+            finish(KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: timeout)
         guard let doc = pdfDocument, let pdfPage = doc.page(at: idx) else {
             finish(KHPageSteps(panels: [.wholePage], fallback: "page", gutter: nil))
             return
@@ -1280,9 +1394,15 @@ final class OfflineComicReaderViewController: UIViewController {
 
         var r = KHPanelRect.wholePage
         if mode == "guided" {
-            guard let steps = stepsByPage[idx], !steps.panels.isEmpty else { return }
+            // Panels still resolving: frame the whole page now. Do not cache
+            // that placeholder, so the real panels can replace it.
+            let steps = stepsByPage[idx]
             framedPageIndex = idx
-            r = steps.panels[min(max(panelIndex, 0), steps.panels.count - 1)]
+            if let steps, !steps.panels.isEmpty {
+                r = steps.panels[min(max(panelIndex, 0), steps.panels.count - 1)]
+            } else {
+                r = .wholePage
+            }
         }
         let box = page.bounds(for: .mediaBox)
         guard box.width > 0, box.height > 0 else { return }
@@ -1825,6 +1945,10 @@ final class OfflineComicReaderViewController: UIViewController {
             let dx = t.x, dy = t.y
             let dt = Date().timeIntervalSince1970 - swipeStartedAt
             guard abs(dx) > 40, abs(dx) > 1.5 * abs(dy) else { return }
+            if mode != "guided", !fill,
+               !khReaderSwipeTurnsPage(scale: pdfView.scaleFactor, fitScale: pdfView.scaleFactorForSizeToFit) {
+                return
+            }
             if canPan {
                 let w = guidedContainer.bounds.width
                 let minX = min(0, w - fillPanStart.width)
@@ -1837,6 +1961,39 @@ final class OfflineComicReaderViewController: UIViewController {
         default:
             break
         }
+    }
+
+    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard mode != "guided" else { return }
+        let fit = pdfView.scaleFactorForSizeToFit
+        guard fit > 0 else { return }
+        if pdfView.scaleFactor > fit * 1.02 {
+            userZoomed = false
+            pdfView.scaleFactor = fit
+            view.setNeedsLayout()
+            return
+        }
+        userZoomed = true
+        let target = min(pdfView.maxScaleFactor, fit * 2.5)
+        let point = gesture.location(in: pdfView)
+        pdfView.scaleFactor = target
+        if let scroll = pdfScrollView() {
+            let scaled = CGPoint(x: point.x * (target / fit), y: point.y * (target / fit))
+            var offset = CGPoint(x: scaled.x - scroll.bounds.width / 2, y: scaled.y - scroll.bounds.height / 2)
+            offset.x = max(0, min(offset.x, max(0, scroll.contentSize.width - scroll.bounds.width)))
+            offset.y = max(0, min(offset.y, max(0, scroll.contentSize.height - scroll.bounds.height)))
+            scroll.setContentOffset(offset, animated: false)
+        }
+        view.setNeedsLayout()
+    }
+
+    private func pdfScrollView() -> UIScrollView? {
+        func find(_ v: UIView) -> UIScrollView? {
+            if let s = v as? UIScrollView { return s }
+            for c in v.subviews { if let s = find(c) { return s } }
+            return nil
+        }
+        return find(pdfView)
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -1967,7 +2124,7 @@ extension OfflineComicReaderViewController {
         pdfView.alpha = active ? 0 : 1
         pdfView.isUserInteractionEnabled = !active
         guard active else { return }
-        curl.view.frame = pdfView.frame
+        curl.view.frame = view.bounds.inset(by: UIEdgeInsets(top: 0, left: pdfLeading?.constant ?? 0, bottom: 0, right: -(pdfTrailing?.constant ?? 0)))
         let duo = duoActiveNow()
         let duoChanged = curl.duo != duo
         curl.setDuo(duo)
