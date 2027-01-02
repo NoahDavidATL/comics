@@ -1028,6 +1028,12 @@ final class NativeSearchStore: ObservableObject {
         return khSiteOrigin + "/v/" + ver + "/debut-" + slug + ".jpg"
     }
 
+    /// curatedHeroForGroup: the web's mapping from a reading-order
+    /// group name to the curated hero it stands for (ordKey).
+    func curatedHeroForGroup(_ name: String) -> String? {
+        khCuratedHeroForGroup(name, heroes: Array(r9Curated.keys))
+    }
+
     /// curatedOrderDef: R9.CO[hero], or the X-Men chapter list
     /// wrapped as a definition.
     func curatedDef(for hero: String) -> KHCuratedDef? {

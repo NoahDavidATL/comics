@@ -196,11 +196,18 @@ struct KHCharCompactCoverFlow: View {
     @State private var dragStart: Double? = nil
 
     init(items: [KHCharCoverFlowItem], geom: KHCompactCoverFlowGeom,
+         startIndex: Int? = nil,
          onSelect: @escaping (KHCharCoverFlowItem) -> Void) {
         self.items = items
         self.geom = geom
         self.onSelect = onSelect
         let n = items.count
+        if let startIndex {
+            // Runs carousel (curated reading orders): the web's
+            // cfOldestUnfinishedIndex start.
+            _pos = State(initialValue: Double(min(max(0, startIndex), max(0, n - 1))))
+            return
+        }
         // The web starts the character Cover Flow on a random
         // event. Screenshot runs pin the start to the first
         // event so the end-to-end captures are repeatable.
@@ -623,6 +630,69 @@ struct KHCoverFlowView: View {
                 }
             }
         }
+    }
+}
+
+
+/// Full-width runs Cover Flow geometry — the web's cfMount with
+/// compact: false (curated reading-order runs carousel).
+func khRunsCoverFlowGeom(stageW: CGFloat) -> KHCompactCoverFlowGeom {
+    let rowW = stageW > 0 ? stageW : 360
+    let three = rowW < 500
+    let gap: CGFloat = 14
+    let edge: CGFloat = 10
+    let a1 = 50.0, a2 = 56.0
+    let s1 = 0.87, s2 = 0.8
+    let pcf = 2.8
+    let cw0 = max(36, min(three ? 150 : 140, floor((Double(rowW) - 2 * Double(edge) - (three ? 2 : 4) * Double(gap)) / (three ? 1.75 : 2.3))))
+    let pc = (cw0 * 1.5 * pcf).rounded()
+    func foot(_ w: Double, _ a: Double) -> Double {
+        let t = a * .pi / 180
+        let hw = w / 2
+        let l = (hw * cos(t)) / (1 + (hw * sin(t)) / pc)
+        let rr = (hw * cos(t)) / (1 - (hw * sin(t)) / pc)
+        return (l + rr) * (three ? 1.27 : 1.12)
+    }
+    let unit = three ? foot(1, a1) * s1 : foot(1, a1) * s1 + foot(1, a2) * s2
+    let outerExtra: Double = three ? 0 : 14
+    let cwMax: Double = three ? 118 : 114
+    let cw = max(48, min(cwMax, floor((Double(rowW) - 2 * Double(edge) - (three ? 2 : 4) * Double(gap) - (three ? 0 : 2 * outerExtra)) / (1 + 2 * unit))))
+    let ch = (cw * 1.5).rounded()
+    let w1 = foot(cw * s1, a1)
+    let w2 = foot(cw * s2, a2)
+    let x1 = cw / 2 + Double(gap) + w1 / 2
+    let x2 = x1 + w1 / 2 + Double(gap) + outerExtra + w2 / 2
+    let x3 = x2 + w2 / 2 + Double(gap) + w2 / 2
+    let reflH = (ch * 0.2).rounded()
+    let stageH = 6 + ch + 2 + reflH + 8
+    return KHCompactCoverFlowGeom(
+        cw: CGFloat(cw), ch: CGFloat(ch), pc: CGFloat(pc),
+        x1: CGFloat(x1), x2: CGFloat(x2), x3: CGFloat(x3),
+        reflH: CGFloat(reflH), stageH: CGFloat(stageH),
+        pxPerCover: CGFloat(max(30, x1)),
+        fadeStart: three ? 1.35 : 2.35,
+        fadeEnd: three ? 1.9 : 3.0,
+        three: three)
+}
+
+/// Measures its width and draws the full-width runs Cover Flow.
+struct KHRunsCoverFlow: View {
+    let items: [KHCharCoverFlowItem]
+    let startIndex: Int
+    let onSelect: (KHCharCoverFlowItem) -> Void
+    @State private var width: CGFloat = 360
+
+    var body: some View {
+        KHCharCompactCoverFlow(items: items, geom: khRunsCoverFlowGeom(stageW: width),
+                               startIndex: startIndex, onSelect: onSelect)
+            .id(items.map(\.id).joined(separator: "|"))
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { width = geo.size.width }
+                        .onChange(of: geo.size.width) { _, w in width = w }
+                }
+            )
     }
 }
 

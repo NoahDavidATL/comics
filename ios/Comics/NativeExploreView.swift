@@ -412,7 +412,7 @@ struct KHExploreGlobalSearchView: View {
 
 // MARK: - Big tiles (the web Explore's tile look)
 
-private func khExploreLite(_ row: KHSeriesRow, store: NativeSearchStore) -> KHSeriesLite {
+func khExploreLite(_ row: KHSeriesRow, store: NativeSearchStore) -> KHSeriesLite {
     KHSeriesLite(d: row.d, n: row.n, p: row.p, c: row.c, k: row.k, v: row.v,
                  lg: row.lg, f: row.f, m: row.m, one: row.one, ni: row.ni, nb: row.nb,
                  dup: row.dup, deep: row.deep,
@@ -1824,7 +1824,7 @@ struct NativeCharView: View {
                         orderPush = gi2
                     }
                 } else if let chId = item.chapterId {
-                    openChapters.insert(chId)
+                    openChapters.remove(chId)
                     scrollTarget = chId
                 } else if !item.path.isEmpty {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -2331,63 +2331,35 @@ struct NativeCharView: View {
 
     private var curatedBody: some View {
         let res = coResult
+        let runs = res.chs.map { ch in
+            KHCharCoverFlowItem(id: ch.id, title: ch.t, years: ch.y, total: ch.items.count,
+                                coverURL: ch.cover.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
+        }
+        let runStart = res.chs.firstIndex { !$0.done } ?? 0
         return VStack(alignment: .leading, spacing: 12) {
-            if !res.chs.isEmpty {
-                // Item 30: the web mounts the chapters as a
-                // Cover Flow strip ON the page (mountCoCoverFlow)
-                // — a horizontally swipeable strip of chapter
-                // covers; tapping one scrolls to that chapter
-                // in the list below. (There was only a
-                // "Chapters" heading here before.)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Chapters").font(.title3.bold()).foregroundStyle(.white)
-                        Spacer()
-                        Button {
-                            cf = KHCharCfRequest(items: res.chs.map {
-                                KHCoverFlowItem(path: $0.cover ?? "", title: $0.t,
-                                                chapterId: $0.id)
-                            })
-                        } label: {
-                            Image(systemName: "rectangle.stack")
-                                .foregroundStyle(.white.opacity(0.7))
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open Chapters Cover Flow")
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 10) {
-                            ForEach(res.chs, id: \.id) { ch in
-                                Button {
-                                    openChapters.insert(ch.id)
-                                    scrollTarget = ch.id
-                                } label: {
-                                    VStack(spacing: 4) {
-                                        KHRemoteImage(urlString: ch.cover.flatMap {
-                                            store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
-                                        })
-                                        .frame(width: 72, height: 108)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                        Text(ch.t)
-                                            .font(.caption2)
-                                            .foregroundStyle(.white.opacity(0.75))
-                                            .lineLimit(2)
-                                            .frame(width: 72)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
+            // The web character page: Include Side Stories, then the
+            // runs Cover Flow, then "Reading Order" and the chapters.
+            Button { sideStories.toggle() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: sideStories ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 20))
+                        .foregroundStyle(sideStories ? Color.white : Color.white.opacity(0.7))
+                    Text("Include Side Stories").font(.system(size: 14)).foregroundStyle(.white)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Include Side Stories")
+            .accessibilityValue(sideStories ? "On" : "Off")
+            if !runs.isEmpty {
+                KHRunsCoverFlow(items: runs, startIndex: runStart) { item in
+                    openChapters.remove(item.id)
+                    scrollTarget = item.id
                 }
             }
             Text("Reading Order").font(.title3.bold()).foregroundStyle(.white)
                 .id("kh-progress-screenshot-anchor")
-            Toggle("Include Side Stories", isOn: $sideStories)
-                .foregroundStyle(.white)
             ForEach(Array(res.chs.enumerated()), id: \.element.id) { ci, ch in
                 curatedChapter(ch, index: ci)
             }
@@ -2398,7 +2370,7 @@ struct NativeCharView: View {
     }
 
     private func curatedChapter(_ ch: KHCoChapter, index: Int) -> some View {
-        let open = openChapters.contains(ch.id)
+        let open = !openChapters.contains(ch.id)
         let shown = shownInChapter[ch.id] ?? 6
         var arcGroups: [(arc: String, rows: [KHCoRow])] = []
         for row in ch.items {
@@ -2411,7 +2383,7 @@ struct NativeCharView: View {
         let visiblePaths = Set(ch.items.prefix(shown).map { $0.path })
         return VStack(alignment: .leading, spacing: 8) {
             Button {
-                if open { openChapters.remove(ch.id) } else { openChapters.insert(ch.id) }
+                if open { openChapters.insert(ch.id) } else { openChapters.remove(ch.id) }
             } label: {
                 HStack(spacing: 10) {
                     ZStack {
@@ -3525,8 +3497,10 @@ private struct ExploreOrdersView: View {
         let dirs = Set(own.map { khDirOf(khFullPath($0)) })
         return NavigationLink {
             // openOrder: an order whose owned books live in a
-            // single series opens that series instead.
-            if dirs.count == 1, let d = dirs.first, store.byDir[d] != nil {
+            // single series opens that series instead, unless it
+            // is a curated hero's order (checked first on the web).
+            if store.curatedHeroForGroup(g.n) == nil,
+               dirs.count == 1, let d = dirs.first, store.byDir[d] != nil {
                 NativeSeriesView(dir: d)
             } else {
                 NativeOrderView(group: g)
@@ -3697,6 +3671,23 @@ struct NativeOrderView: View {
     }
 
     var body: some View {
+        // The web's openOrder: a reading-order group named for a
+        // curated hero opens that curated reading order.
+        if let hero = store.curatedHeroForGroup(group.n) {
+            NativeCuratedOrderView(hero: hero)
+        } else if !store.secondaryLoaded && store.r9Curated.isEmpty {
+            ProgressView()
+                .tint(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(khBG)
+                .navigationTitle(group.n)
+                .navigationBarTitleDisplayMode(.inline)
+        } else {
+            legacyOrderBody
+        }
+    }
+
+    private var legacyOrderBody: some View {
         let segs = segments
         return List {
             headerSection

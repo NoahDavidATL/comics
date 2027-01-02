@@ -115,3 +115,15 @@ final class OrdersModelTests: XCTestCase {
         XCTAssertEqual(segs[0].done, true)
     }
 }
+
+    /// Reading-order groups named for a curated hero open the
+    /// curated order (web curatedHeroForGroup / ordKey).
+    func testCuratedHeroForGroup() {
+        let heroes = ["X-Men", "Spider-Man", "Batman", "Superman", "Fantastic Four", "Thanos"]
+        for h in heroes {
+            XCTAssertEqual(khCuratedHeroForGroup(h, heroes: heroes), h)
+        }
+        XCTAssertEqual(khCuratedHeroForGroup("spider man", heroes: heroes), "Spider-Man")
+        XCTAssertNil(khCuratedHeroForGroup("The Avengers", heroes: heroes))
+        XCTAssertNil(khCuratedHeroForGroup("Civil War", heroes: heroes))
+    }

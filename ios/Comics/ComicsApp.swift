@@ -84,6 +84,8 @@ struct ComicsApp: App {
 
 private struct KHProgressScreenshotRoot: View {
     @State private var showProgress = false
+    @State private var showCuratedOrder = false
+    @State private var curatedOrderName = "Spider-Man"
     @State private var rx = ""
     @State private var showCreator = false
 
@@ -102,6 +104,32 @@ private struct KHProgressScreenshotRoot: View {
             }
         #endif
         #if targetEnvironment(simulator) && DEBUG
+            .fullScreenCover(isPresented: $showCuratedOrder) {
+                NavigationStack {
+                    // Opens the reading-order GROUP page, the same
+                    // destination Explore → Reading Orders uses.
+                    if let g = NativeSearchStore.shared.orders.first(where: { $0.n == curatedOrderName }) {
+                        NativeOrderView(group: g)
+                    } else {
+                        NativeCuratedOrderView(hero: curatedOrderName)
+                    }
+                }
+            }
+            .task {
+                let args = ProcessInfo.processInfo.arguments
+                guard let i = args.firstIndex(of: "-ComicsScreenshotCuratedOrder"), i + 1 < args.count else { return }
+                curatedOrderName = args[i + 1]
+                for _ in 0..<90 {
+                    let store = NativeSearchStore.shared
+                    if store.secondaryLoaded && !store.orders.isEmpty {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        showCuratedOrder = true
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+                showCuratedOrder = true
+            }
             .fullScreenCover(isPresented: $showProgress) {
                 NavigationStack {
                     NativeCharView(name: "X-Men", rx: rx)
