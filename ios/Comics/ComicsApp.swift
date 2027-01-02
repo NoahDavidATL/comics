@@ -230,6 +230,7 @@ private struct KHComicsRootSwitch: View {
         #if DEBUG && targetEnvironment(simulator)
         KHLandscapeTestRoot(content: KHProgressScreenshotRoot())
             .onAppear { KHReaderToolbarTestWindow.installIfRequested() }
+            .modifier(KHDropCloseScreenshotModifier())
         #else
         KHProgressScreenshotRoot()
         #endif

@@ -3499,6 +3499,33 @@ private struct KHDropAboutCloseButton: View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+struct KHDropCloseScreenshotModifier: ViewModifier {
+    @State private var info: KHDropSheetInfo?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $info) { value in
+                KHDropAboutSheet(info: value).preferredColorScheme(.dark)
+            }
+            .onAppear {
+                let args = ProcessInfo.processInfo.arguments
+                guard args.contains("-ComicsDropCloseScreenshot") else { return }
+                let long = args.contains("-ComicsDropCloseLongTitle")
+                let issue = KHDropIssue(
+                    id: 205,
+                    t: long ? "Spider-Man '94 Annual with a Very Long Comic Title for Layout Testing" : "Spider-Man '94 Annual",
+                    y: 2026, no: "#1", print: "2026-12-09", avail: "2027-01-08",
+                    img: "https://dcp-ops-phinf.pstatic.net/20261125/1435/17a83cc0-d38f-412f-9762-eacd4a41f0fc.jpg?type=f540_810_webp",
+                    readable: false, available: nil, inLibrary: false, hasPathKey: false, pathEmpty: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    info = KHDropSheetInfo(issue: issue, fri: "2027-01-08", owned: false)
+                }
+            }
+    }
+}
+#endif
+
 /// The web's drop about sheet for a release that is not in the library.
 private struct KHDropAboutSheet: View {
     let info: KHDropSheetInfo
