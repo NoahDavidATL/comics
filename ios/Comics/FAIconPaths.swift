@@ -30,7 +30,7 @@ enum KHFA {
     /// fa-arrow-down (home.js DLI).
     static let arrowDown = KHFAIconDef(viewW: 384, viewH: 512, path: "M169.4 470.6c12.5 12.5 32.8 12.5 45.3 0l160-160c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L224 370.8 224 64c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 306.7L54.6 265.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l160 160z")
     /// fa-info (home.js INFOI).
-    static let info = KHFAIconDef(viewW: 192, viewH: 512, path: "M48 80a48 48 0 1 1 96 0A48 48 0 1 1 48 80zM0 224c0-17.7 14.3-32 32-32l64 0c17.7 0 32 14.3 32 32l0 224 32 0c17.7 0 32-14.3 32 32s-14.3 32-32 32L32 512c-17.7 0-32-14.3-32-32s14.3-32 32-32l32 0 0-192-32 0c-17.7 0-32-14.3-32-32z")
+    static let info = KHFAIconDef(viewW: 192, viewH: 512, path: "M48 80a48 48 0 1 1 96 0A48 48 0 1 1 48 80zM0 224c0-17.7 14.3-32 32-32l64 0c17.7 0 32 14.3 32 32l0 224 32 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L32 512c-17.7 0-32-14.3-32-32s14.3-32 32-32l32 0 0-192-32 0c-17.7 0-32-14.3-32-32z")
     /// fa-bell (home.js BELLI).
     static let bell = KHFAIconDef(viewW: 448, viewH: 512, path: "M224 0c-17.7 0-32 14.3-32 32l0 19.2C119 66 64 130.6 64 208l0 18.8c0 47-17.3 92.4-48.5 127.6l-7.4 8.3c-8.4 9.4-10.4 22.9-5.3 34.4S19.4 416 32 416l384 0c12.6 0 24-7.4 29.2-18.9s3.1-25-5.3-34.4l-7.4-8.3C401.3 319.2 384 273.9 384 226.8l0-18.8c0-77.4-55-142-128-156.8L256 32c0-17.7-14.3-32-32-32zm45.3 493.3c12-12 18.7-28.3 18.7-45.3l-64 0-64 0c0 17 6.7 33.3 18.7 45.3s28.3 18.7 45.3 18.7s33.3-6.7 45.3-18.7z")
     /// fa-bolt, solid (Font Awesome 6 path data). NOT a
@@ -80,7 +80,7 @@ enum KHFA {
     static let share = KHFAIconDef(viewW: 24, viewH: 24, path: "M12 16V3M7.5 7.5L12 3l4.5 4.5M5 12v9h14v-9", stroke: true, strokeWidth: 2)
     static let previous = KHFAIconDef(viewW: 24, viewH: 24, path: "m15 5-7 7 7 7", stroke: true, strokeWidth: 2)
     static let next = KHFAIconDef(viewW: 24, viewH: 24, path: "m9 5 7 7-7 7", stroke: true, strokeWidth: 2)
-    static let fill = KHFAIconDef(viewW: 24, viewH: 24, path: "M12 3h5v5M17 3l-5.5 5.5M8 17H3v-5M3 17l5.5-5.5", stroke: true, strokeWidth: 2)
+    static let fill = KHFAIconDef(viewW: 20, viewH: 20, path: "M12 3h5v5M17 3l-5.5 5.5M8 17H3v-5M3 17l5.5-5.5", stroke: true, strokeWidth: 2)
     static let spread = KHFAIconDef(viewW: 24, viewH: 24, path: "M3 4h18v16H3z M12 4v16", stroke: true, strokeWidth: 2)
     static let gear = KHFAIconDef(viewW: 24, viewH: 24, path: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z M15 12a3 3 0 1 0-6 0a3 3 0 1 0 6 0", stroke: true, strokeWidth: 2)
 }
