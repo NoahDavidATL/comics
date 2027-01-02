@@ -1460,10 +1460,20 @@ func khEvMatchesRx(_ ev: KHEvent, rx: String, share: Int = 4) -> Bool {
 func khEvsForChar(_ events: [KHEvent], name: String, rx: String,
                   limit: Int = 30,
                   ownCount: (KHEvent) -> Int) -> [KHEvent] {
-    var list = events.filter { khEvMatchesRx($0, rx: rx) }
-    if list.isEmpty {
-        list = events.filter { $0.b.contains(name) }
+    // Queen in Black belongs to Venom. Spider-Man's broad series pattern
+    // includes Venom titles, but none of the event's core issues are Spider-Man.
+    func characterMatches(_ ev: KHEvent) -> Bool? {
+        if ev.id == "queen-in-black" && (name == "Venom" || name == "Spider-Man") {
+            return name == "Venom"
+        }
+        return nil
     }
+    let others = events.filter { characterMatches($0) == nil }
+    var list = others.filter { khEvMatchesRx($0, rx: rx) }
+    if list.isEmpty {
+        list = others.filter { $0.b.contains(name) }
+    }
+    list.append(contentsOf: events.filter { characterMatches($0) == true })
     return list.sorted { ownCount($0) > ownCount($1) }.prefix(limit).map { $0 }
 }
 

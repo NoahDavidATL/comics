@@ -68,6 +68,7 @@ final class CuratedReadingOrderScreenshotTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
         let count = text("label CONTAINS 'Curated Reading Order'")
         XCTAssertTrue(count.waitForExistence(timeout: 120), "\(hero): curated reading order header missing")
+        XCTAssertTrue(app.staticTexts[hero].firstMatch.waitForExistence(timeout: 20), hero + ": wrong reading order opened")
         XCTAssertFalse(text("label CONTAINS 'in reading order'").exists, "\(hero): old automatic order header shown")
         XCTAssertFalse(app.staticTexts["Events & Eras"].firstMatch.exists, "\(hero): old Events & Eras row shown")
         let side = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Include Side Stories")).firstMatch

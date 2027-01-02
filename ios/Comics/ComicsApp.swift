@@ -54,7 +54,7 @@ struct ComicsApp: App {
                 .task {
                     await KHOfflineLaunch.run()
                 }
-                .onAppear { KHAdminFooterOverlay.install() }
+                .onAppear { KHAdminFooterOverlay.install(); KHBackToTop.shared.start() }
                 .task {
                     #if DEBUG
                     // Fallback for simulator screenshots: open Downloads
@@ -82,10 +82,18 @@ struct ComicsApp: App {
     }
 }
 
+private func khScreenshotCuratedOrderName() -> String {
+    let args = ProcessInfo.processInfo.arguments
+    if let i = args.firstIndex(of: "-ComicsScreenshotCuratedOrder"), i + 1 < args.count {
+        return args[i + 1]
+    }
+    return "Spider-Man"
+}
+
 private struct KHProgressScreenshotRoot: View {
     @State private var showProgress = false
     @State private var showCuratedOrder = false
-    @State private var curatedOrderName = "Spider-Man"
+    @State private var curatedOrderName = khScreenshotCuratedOrderName()
     @State private var rx = ""
     @State private var showCreator = false
 
@@ -108,10 +116,13 @@ private struct KHProgressScreenshotRoot: View {
                 NavigationStack {
                     // Opens the reading-order GROUP page, the same
                     // destination Explore → Reading Orders uses.
-                    if let g = NativeSearchStore.shared.orders.first(where: { $0.n == curatedOrderName }) {
+                    // Read launch arguments directly because the cover can
+                    // retain state from before the launch task updated it.
+                    let requested = khScreenshotCuratedOrderName()
+                    if let g = NativeSearchStore.shared.orders.first(where: { $0.n == requested }) {
                         NativeOrderView(group: g)
                     } else {
-                        NativeCuratedOrderView(hero: curatedOrderName)
+                        NativeCuratedOrderView(hero: requested)
                     }
                 }
             }

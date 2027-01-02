@@ -12,6 +12,10 @@ final class OfflineComicReaderViewController: UIViewController {
     private var streamingDocument: PDFDocument?
 
     private let pdfView = PDFView()
+    private var pdfFullTop: NSLayoutConstraint?
+    private var pdfFullBottom: NSLayoutConstraint?
+    private var pdfBetweenTop: NSLayoutConstraint?
+    private var pdfBetweenBottom: NSLayoutConstraint?
     private let topBar = UIView()
     private let readerNavBar = UINavigationBar()
     private var fillTrailing: NSLayoutConstraint?
@@ -182,11 +186,22 @@ final class OfflineComicReaderViewController: UIViewController {
         pdfView.usePageViewController(false, withViewOptions: nil)
         view.addSubview(pdfView)
 
+        // Full-page reading fits pages between the top bar and the bottom
+        // controls, like the web reader shows whole pages. Guided View and
+        // Fill Screen keep the full-screen PDF view.
+        let fullTop = pdfView.topAnchor.constraint(equalTo: view.topAnchor)
+        let fullBottom = pdfView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        let betweenTop = pdfView.topAnchor.constraint(equalTo: topBar.bottomAnchor)
+        let betweenBottom = pdfView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor)
+        pdfFullTop = fullTop
+        pdfFullBottom = fullBottom
+        pdfBetweenTop = betweenTop
+        pdfBetweenBottom = betweenBottom
         NSLayoutConstraint.activate([
-            pdfView.topAnchor.constraint(equalTo: view.topAnchor),
+            fullTop,
             pdfView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             pdfView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            pdfView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            fullBottom,
         ])
 
         setupChrome()
@@ -324,7 +339,12 @@ final class OfflineComicReaderViewController: UIViewController {
         backLabel.configuration = backConfig
         backLabel.accessibilityLabel = "Back to Library"
         backLabel.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-        item.leftBarButtonItem = UIBarButtonItem(customView: backLabel)
+        let backItem = UIBarButtonItem(customView: backLabel)
+        // Plain text + chevron: no glass capsule behind the Library exit.
+        if #available(iOS 26.0, *) {
+            backItem.hidesSharedBackground = true
+        }
+        item.leftBarButtonItem = backItem
         let shareItem = UIBarButtonItem(image: KHActionIcon.share.uiImage(), style: .plain, target: self, action: #selector(shareCurrentPage))
         shareItem.accessibilityLabel = "Share Current Page"
         item.rightBarButtonItem = shareItem
@@ -596,7 +616,36 @@ final class OfflineComicReaderViewController: UIViewController {
 
     private var laidOutDuo: Bool? = nil
 
+    /// Full Page keeps the page between the top bar and the bottom controls so
+    /// the whole page is visible. Guided View and Fill Screen stay full screen.
+    private func updatePageAreaConstraints() {
+        guard let fullTop = pdfFullTop, let fullBottom = pdfFullBottom,
+              let betweenTop = pdfBetweenTop, let betweenBottom = pdfBetweenBottom,
+              topBar.superview != nil, bottomBar.superview != nil else { return }
+        let between = khReaderFitsPagesBetweenBars(mode: mode, fill: fill)
+        if between {
+            if fullTop.isActive || !betweenTop.isActive {
+                NSLayoutConstraint.deactivate([fullTop, fullBottom])
+                NSLayoutConstraint.activate([betweenTop, betweenBottom])
+            }
+        } else if betweenTop.isActive || !fullTop.isActive {
+            NSLayoutConstraint.deactivate([betweenTop, betweenBottom])
+            NSLayoutConstraint.activate([fullTop, fullBottom])
+        }
+    }
+
+    /// Keep pinch-out able to return to the fitted whole page.
+    private func allowZoomOutToFit() {
+        guard mode != "guided", !fill, pdfView.bounds.width > 0, pdfView.bounds.height > 0 else { return }
+        let fit = pdfView.scaleFactorForSizeToFit
+        guard fit > 0, fit.isFinite else { return }
+        if pdfView.minScaleFactor > fit {
+            pdfView.minScaleFactor = fit
+        }
+    }
+
     private func configureReaderMode() {
+        updatePageAreaConstraints()
         if mode != "guided" && !fill {
             hideGuidedPage()
         }
@@ -902,9 +951,13 @@ final class OfflineComicReaderViewController: UIViewController {
         } else {
             positionScrubPreview()
         }
-        dimView.frame = pdfView.frame
-        guidedContainer.frame = pdfView.frame
+        // Guided View and Fill Screen draw over the whole screen even when
+        // Full Page keeps the PDF view between the bars.
+        dimView.frame = view.bounds
+        guidedContainer.frame = view.bounds
         applyReaderRailInsets()
+        updatePageAreaConstraints()
+        allowZoomOutToFit()
         guard pdfDocument != nil else { return }
         // The first layout is when the real size is known. A reader
         // opened already wide must switch to two-page view then,

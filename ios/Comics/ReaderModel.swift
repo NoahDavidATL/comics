@@ -390,3 +390,10 @@ func khSpreadStep(page: Int, pageCount: Int, dir: Int) -> Int? {
     if dest < 1 || dest > pageCount { return nil }
     return dest
 }
+
+/// Full Page fits comic pages between the reader's top bar and bottom
+/// controls so the whole page stays visible. Guided View and Fill Screen
+/// keep the full screen.
+func khReaderFitsPagesBetweenBars(mode: String, fill: Bool) -> Bool {
+    !(mode == "guided" || fill)
+}

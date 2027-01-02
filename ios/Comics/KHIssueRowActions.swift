@@ -10,6 +10,8 @@ import UIKit
 // Tapping the larger cover opens a full-screen high-resolution
 // cover viewer with Save Image. Tapping the row itself opens the
 // reader (the separate issue page is no longer pushed from rows).
+// CB-203: tapping any issue list row, its cover, or its info button expands
+// the same inline panel. Reading starts from that panel's Read button.
 
 /// Download state of one issue, polled from the download manager.
 struct KHRowDownloadState: Equatable {
@@ -56,6 +58,9 @@ struct KHIssueRowBlock: View {
     @Binding var expandedPath: String?
     let onOpen: (String) -> Void
     let onCover: (KHBookRow) -> Void
+    var subtitle: String? = nil
+    var siblingPaths: [String] = []
+    var compact: Bool = false
 
     @ObservedObject private var store = NativeSearchStore.shared
     @State private var dl = KHRowDownloadState()
@@ -70,16 +75,18 @@ struct KHIssueRowBlock: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button { onOpen(book.path) } label: { rowBody }
+                Button { toggleInfo() } label: { rowBody }
                     .buttonStyle(.plain)
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .accessibilityHint(expanded ? "Hides issue details" : "Shows issue details")
                 actions
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 12)
+            .padding(.leading, compact ? 0 : 16)
+            .padding(.trailing, compact ? 0 : 12)
             .padding(.vertical, 10)
             if expanded {
                 KHIssueInlineInfo(book: book, dir: dir, seriesName: seriesName,
-                                  siblings: [], onOpen: onOpen, onCover: onCover)
+                                  siblings: siblingPaths, onOpen: onOpen, onCover: onCover)
                     .transition(.opacity)
             }
             Divider().background(Color.white.opacity(0.12))
@@ -107,11 +114,17 @@ struct KHIssueRowBlock: View {
         }
     }
 
+    private func toggleInfo() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            expandedPath = expanded ? nil : book.path
+        }
+    }
+
     private var rowBody: some View {
         let lgy = khLgyTag(book.path)
-        let label = khBookLabel(book.path, siblings: [], iss: store.iss ?? [:])
+        let label = khBookLabel(book.path, siblings: siblingPaths, iss: store.iss ?? [:])
         return HStack(spacing: 12) {
-            KHRemoteImage(urlString: store.cardCoverURL(k: book.k, v: book.v))
+            KHRemoteImage(urlString: store.cardCoverURL(k: book.k, v: book.v) ?? store.coverCardURL(path: book.path))
                 .frame(width: 48, height: 72)
                 .overlay(alignment: .bottom) { KHReadBar(path: book.path, height: 4) }
                 .clipShape(RoundedRectangle(cornerRadius: 5))
@@ -138,12 +151,18 @@ struct KHIssueRowBlock: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.75))
                 }
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 6) {
-                    if let d = meta?.date, !d.isEmpty {
+                    if subtitle == nil, let d = meta?.date, !d.isEmpty {
                         Text(String(d.prefix(10)))
                     }
                     if dl.kind == .downloading {
-                        Text((meta?.date?.isEmpty == false ? "· " : "") + "Downloading \(dl.pct)%").foregroundStyle(khRowGreen)
+                        Text((subtitle == nil && meta?.date?.isEmpty == false ? "· " : "") + "Downloading \(dl.pct)%").foregroundStyle(khRowGreen)
                     }
                 }
                 .font(.caption)
@@ -203,11 +222,7 @@ struct KHIssueRowBlock: View {
             .buttonStyle(.plain)
             .accessibilityLabel(dl.kind == .downloaded ? "Downloaded: \(book.t)" : "Download \(book.t)")
 
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    expandedPath = expanded ? nil : book.path
-                }
-            } label: {
+            Button { toggleInfo() } label: {
                 KHRowRing(active: expanded) {
                     KHFAIcon(def: KHFA.info, height: 14)
                 }
@@ -219,6 +234,94 @@ struct KHIssueRowBlock: View {
     }
 }
 
+
+/// Shared expansion state for issue lists outside the series page.
+/// Each mounted row has its own identity, so duplicate occurrences of the
+/// same issue still expand independently.
+final class KHIssueListExpansion: ObservableObject {
+    static let shared = KHIssueListExpansion()
+    @Published var active: UUID? = nil
+}
+
+/// Adapter that gives lists the standard issue row, including its
+/// full-screen high-resolution cover viewer.
+struct KHIssueListRow: View {
+    let path: String
+    var title: String? = nil
+    var subtitle: String? = nil
+    var compact: Bool = false
+    var readOrderName: String? = nil
+    var readOrderPaths: [String] = []
+    var onRead: ((String) -> Void)? = nil
+
+    @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var expansion = KHIssueListExpansion.shared
+    @State private var identity = UUID()
+    @State private var coverBook: KHBookRow? = nil
+
+    private var full: String { khFullPath(path) }
+
+    var body: some View {
+        let p = full
+        let k = khShortHash(p)
+        let dir = khDirOf(p)
+        let book = KHBookRow(path: p, t: title ?? khBookName(p), k: k, v: store.covers[k])
+        let relDir = dir.hasPrefix(khComicsRoot) ? String(dir.dropFirst(khComicsRoot.count)) : dir
+        let series = store.byDir[dir]
+        let siblings: [String] = khIsBookFile(p)
+            ? (store.issuePathsByDir[relDir] ?? store.issuePathsByDir[dir] ?? [])
+            : []
+        KHIssueRowBlock(
+            book: book, dir: dir,
+            seriesName: series?.n ?? String(relDir.split(separator: "/").last ?? ""),
+            expandedPath: Binding(
+                get: { expansion.active == identity ? p : nil },
+                set: { value in expansion.active = value == nil ? nil : identity }),
+            onOpen: { opened in
+                if let onRead {
+                    onRead(opened)
+                } else if let readOrderName, !readOrderPaths.isEmpty {
+                    khOpenIssueFromOrder(opened, groupName: readOrderName,
+                                         paths: readOrderPaths, router: AppRouter.shared)
+                } else {
+                    khOpenIssue(opened, router: AppRouter.shared) {}
+                }
+            },
+            onCover: { b in coverBook = b },
+            subtitle: subtitle, siblingPaths: siblings, compact: compact)
+            .fullScreenCover(isPresented: Binding(
+                get: { coverBook != nil },
+                set: { if !$0 { coverBook = nil } })) {
+                if let b = coverBook {
+                    KHIssueCoverViewer(book: b) { coverBook = nil }
+                }
+            }
+    }
+}
+
+/// A single comic listed among series is an issue row. Multi-issue series
+/// and magazines keep their normal navigation.
+func khSingleIssuePath(count: Int, first: String?, magazine: Bool) -> String? {
+    guard count == 1, !magazine, let first, !first.isEmpty else { return nil }
+    return khFullPath(first)
+}
+
+struct KHSingleSeriesListItem<Content: View>: View {
+    let count: Int
+    let first: String?
+    let magazine: Bool
+    var subtitle: String? = nil
+    var compact: Bool = true
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        if let path = khSingleIssuePath(count: count, first: first, magazine: magazine) {
+            KHIssueListRow(path: path, subtitle: subtitle, compact: compact)
+        } else {
+            content()
+        }
+    }
+}
 
 /// v5: reading status shows only as a bar along the bottom edge of the cover.
 /// Full-width green when read, gold filled to the fraction read when partly

@@ -1073,7 +1073,7 @@ final class NativeSearchStore: ObservableObject {
     private func loadR9() async {
         guard let data = await fetchVersioned("r9-data.js"),
               let text = String(data: data, encoding: .utf8),
-              let obj = extractJSObject(text) else { return }
+              let obj = extractR9Object(text) else { return }
         r9New = khJArr(obj["NEW"]).compactMap { raw -> KHNamedRx? in
             let pair = khJArr(raw)
             guard let name = khJStr(pair.count > 0 ? pair[0] : nil),
@@ -2463,6 +2463,53 @@ final class NativeSearchStore: ObservableObject {
     private func parseJSON(_ text: String) -> Any? {
         guard let data = text.data(using: .utf8) else { return nil }
         return parseJSON(data)
+    }
+
+    /// Like the browser, use the last window.KH_R9 assignment when the
+    /// published file contains more than one complete copy of the data.
+    private func extractR9Object(_ text: String) -> [String: Any]? {
+        if let obj = extractJSObject(text) { return obj }
+        let bytes = Array(text.utf8)
+        var start: Int? = nil
+        var previousEnd: Int? = nil
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var result: [String: Any]? = nil
+        for i in bytes.indices {
+            let b = bytes[i]
+            if let s = start {
+                if inString {
+                    if escaped { escaped = false }
+                    else if b == 92 { escaped = true }
+                    else if b == 34 { inString = false }
+                    continue
+                }
+                if b == 34 {
+                    inString = true
+                } else if b == 123 {
+                    depth += 1
+                } else if b == 125 {
+                    depth -= 1
+                    if depth == 0 {
+                        guard let obj = parseJSON(Data(bytes[s...i])) as? [String: Any] else { return nil }
+                        result = obj
+                        previousEnd = i
+                        start = nil
+                    }
+                }
+            } else if b == 123 {
+                if let e = previousEnd {
+                    let separator = String(decoding: bytes[(e + 1)..<i], as: UTF8.self)
+                        .filter { !$0.isWhitespace }
+                    guard separator == ";window.KH_R9=" || separator == ";KH_R9=" else { return nil }
+                }
+                start = i
+                depth = 1
+            }
+        }
+        guard start == nil else { return nil }
+        return result
     }
 
     /// window.KH_DATA = {...} / window.KH_R9 = {...}: first '{' to last '}'.

@@ -840,6 +840,17 @@ final class KHSearchEngine {
             + st.own.filter { $0 != lead && khDirOf($0) != leadDir }
             + st.own.filter { $0 != lead && khDirOf($0) == leadDir }
     }
+
+    /// Keep the lead issue when it has art; otherwise choose the first
+    /// owned issue that has a cover.
+    func evCoverPath(_ ev: KHEvent) -> String? {
+        func hasArt(_ p: String) -> Bool {
+            store.coverCardURL(path: p) != nil || store.coverURL(path: p) != nil
+        }
+        let lead = evLead(ev).first
+        if let lead, hasArt(lead) { return lead }
+        return evState(ev).own.first(where: hasArt) ?? lead
+    }
 }
 
 extension KHSearchEngine {
