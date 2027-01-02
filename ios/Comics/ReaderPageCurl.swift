@@ -478,6 +478,7 @@ extension KHReaderCurlController: UIScrollViewDelegate {
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         guard scrollView === zoomScroll else { return }
+        centerZoomContent()
         let zoomed = scrollView.zoomScale > 1.02
         scrollView.panGestureRecognizer.isEnabled = zoomed
         updateCurlEnabled()
@@ -504,6 +505,7 @@ extension KHReaderCurlController: UIScrollViewDelegate {
         zoomContent.frame = view.bounds
         zoomScroll.contentSize = view.bounds.size
         layoutCurlPageView()
+        centerZoomContent()
     }
 
     /// Size the curl controller to the visible page bounds so the curl
@@ -522,6 +524,21 @@ extension KHReaderCurlController: UIScrollViewDelegate {
         let rect = khReaderFittedPageRect(container: view.bounds.size, pageSize: pageSize, pagesAcross: across)
         if pvc.view.frame != rect {
             pvc.view.frame = rect
+        }
+    }
+}
+
+extension KHReaderCurlController {
+    /// Center the fitted spread, and drop the centering inset to 0 once the
+    /// zoomed content is larger than the screen so it can pan edge to edge.
+    func centerZoomContent() {
+        let bounds = zoomScroll.bounds.size
+        let content = CGSize(width: zoomContent.frame.width, height: zoomContent.frame.height)
+        let dx = max(0, (bounds.width - content.width) / 2)
+        let dy = max(0, (bounds.height - content.height) / 2)
+        let inset = UIEdgeInsets(top: dy, left: dx, bottom: dy, right: dx)
+        if zoomScroll.contentInset != inset {
+            zoomScroll.contentInset = inset
         }
     }
 }

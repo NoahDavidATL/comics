@@ -673,49 +673,41 @@ final class OfflineComicReaderViewController: UIViewController {
         let sides = khReaderPageSideInsets(safeLeft: view.safeAreaInsets.left,
                                            safeRight: view.safeAreaInsets.right,
                                            railLeft: rail.left, railRight: rail.right)
-        if let leading = pdfLeading, abs(leading.constant - sides.left) > 0.5 {
-            leading.constant = sides.left
-        }
-        var left = sides.left
-        var right = sides.right
-        // At fit, size the PDF view to the spread itself so two pages meet at
-        // the spine instead of sitting centered in each half. While zoomed,
-        // the PDF view uses the full width so panning covers the screen.
-        if !userZoomed, mode != "guided", !fill, let doc = pdfDocument,
-           let page = pdfView.currentPage ?? doc.page(at: 0) {
-            let box = page.bounds(for: .mediaBox)
-            let rotated = abs(page.rotation % 180) == 90
-            let pw = rotated ? box.height : box.width
-            let ph = rotated ? box.width : box.height
-            let availW = view.bounds.width - sides.left - sides.right
-            let availH = view.bounds.height
-            if pw > 0, ph > 0, availW > 0, availH > 0 {
-                let idx = doc.index(for: page)
-                let duo = duoActiveNow()
-                let across = (duo && idx > 0) ? 2 : 1
-                let fitted = khReaderFittedPageRect(container: CGSize(width: availW, height: availH),
-                                                    pageSize: CGSize(width: pw, height: ph),
-                                                    pagesAcross: across)
-                if duo && idx == 0 {
-                    // The cover stays alone on the right half of the book spread.
-                    let spread = khReaderFittedPageRect(container: CGSize(width: availW, height: availH),
-                                                        pageSize: CGSize(width: pw, height: ph),
-                                                        pagesAcross: 2)
-                    left = sides.left + spread.minX
-                    right = view.bounds.width - (sides.left + spread.maxX)
-                } else {
-                    left = sides.left + fitted.minX
-                    right = view.bounds.width - (sides.left + fitted.maxX)
-                }
-            }
-        }
-        if let leading = pdfLeading, abs(leading.constant - left) > 0.5 {
-            leading.constant = left
-        }
-        if let trailing = pdfTrailing, abs(trailing.constant + right) > 0.5 {
-            trailing.constant = -right
-        }
+        // The zoom/pan area is the whole screen, edge to edge. The page is
+        // fitted and centered inside it; zooming can fill the bands around it.
+        _ = sides
+        _ = rail
+        if let leading = pdfLeading, leading.constant != 0 { leading.constant = 0 }
+        if let trailing = pdfTrailing, trailing.constant != 0 { trailing.constant = 0 }
         _ = khReaderFitsPagesBetweenBars(mode: mode, fill: fill)
+    }
+
+    /// Slide two-page spreads: PDFKit centers each page in its half, which
+    /// leaves a gap at the spine. Shift the two page views toward the middle
+    /// so they meet, without shrinking the PDF view.
+    private func meetSpreadPagesAtSpine() {
+        guard duoActiveNow(), !userZoomed, mode != "guided", !fill else { return }
+        guard let doc = pdfDocument, let cur = pdfView.currentPage, doc.index(for: cur) > 0 else { return }
+        var pages: [UIView] = []
+        func walk(_ v: UIView) {
+            let name = String(describing: type(of: v))
+            if name.contains("PDFPageView") || name.contains("PDFPage") {
+                pages.append(v)
+            }
+            for c in v.subviews { walk(c) }
+        }
+        walk(pdfView)
+        let visible = pages.filter { !$0.isHidden && $0.bounds.width > 40 && $0.bounds.height > 40 }
+        guard visible.count >= 2 else { return }
+        let sorted = visible.sorted { $0.convert($0.bounds, to: pdfView).minX < $1.convert($1.bounds, to: pdfView).minX }
+        let left = sorted[0]
+        let right = sorted[sorted.count - 1]
+        let lf = left.convert(left.bounds, to: pdfView)
+        let rf = right.convert(right.bounds, to: pdfView)
+        let gap = rf.minX - lf.maxX
+        guard gap > 1 else { return }
+        left.transform = CGAffineTransform(translationX: gap / 2, y: 0)
+        right.transform = CGAffineTransform(translationX: -gap / 2, y: 0)
     }
 
     /// Fit the whole page from the first frame, and again after PDFKit
@@ -797,6 +789,12 @@ final class OfflineComicReaderViewController: UIViewController {
                     pdfView.go(to: page)
                 }
                 fitWholePageIfNeeded()
+        if let scroll = pdfScrollView() {
+            scroll.contentInsetAdjustmentBehavior = .never
+            scroll.clipsToBounds = false
+        }
+        pdfView.clipsToBounds = true
+        meetSpreadPagesAtSpine()
             }
             if idx == curIdx && (mode == "guided" || fill) {
                 guidedPage = nil
@@ -2110,11 +2108,7 @@ extension OfflineComicReaderViewController {
     /// zoomed spread can pan across the whole screen. The curl controller then
     /// sizes the page itself to the page bounds.
     private func curlHostFrame() -> CGRect {
-        let rail = readerRailInsets()
-        let sides = khReaderPageSideInsets(safeLeft: view.safeAreaInsets.left,
-                                           safeRight: view.safeAreaInsets.right,
-                                           railLeft: rail.left, railRight: rail.right)
-        return view.bounds.inset(by: UIEdgeInsets(top: 0, left: sides.left, bottom: 0, right: sides.right))
+        view.bounds
     }
 
     fileprivate func layoutCurl() {
