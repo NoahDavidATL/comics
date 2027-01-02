@@ -2098,9 +2098,7 @@ struct NativeCharView: View {
                                     title: a.title,
                                     years: a.years,
                                     total: a.total,
-                                    coverURL: a.cover.flatMap {
-                                        store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
-                                    })
+                                    coverURL: eventCoverURL(a))
                             },
                             geom: geom
                         ) { item in
@@ -2110,10 +2108,31 @@ struct NativeCharView: View {
                         // the side covers, which sit under a
                         // two-line label (14pt line + 6pt gap).
                         .padding(.top, 34 - 6)
+                        .overlay(alignment: .top) {
+                            Text("EVENTS")
+                                .font(.system(size: 11, weight: .semibold))
+                                .tracking(0.22)
+                                .foregroundStyle(.white.opacity(0.55))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .center)
+                                .accessibilityLabel("Events")
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
             )
         }
+    }
+
+    private func eventCoverURL(_ t: KHCharTlItem) -> String? {
+        func art(_ p: String) -> String? {
+            store.coverCardURL(path: p) ?? store.coverURL(path: p)
+        }
+        if let p = t.cover, let url = art(p) { return url }
+        for part in t.parts {
+            if let url = art(part.path) { return url }
+        }
+        return nil
     }
 
     private func appearanceLabel(_ text: String, width: CGFloat) -> some View {
@@ -2608,7 +2627,7 @@ struct NativeCharView: View {
                 if open { tlOpen.remove(t.id) } else { tlOpen.insert(t.id) }
             } label: {
                 HStack(spacing: 10) {
-                    KHRemoteImage(urlString: t.cover.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
+                    KHRemoteImage(urlString: eventCoverURL(t))
                         .frame(width: 44, height: 66)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                     VStack(alignment: .leading, spacing: 3) {
@@ -2970,7 +2989,7 @@ struct NativeLocView: View {
             items.append(LocEvItem(id: ev.id, title: engine.evName(ev),
                                    years: engine.evYears(ev),
                                    total: engine.evState(ev).own.count,
-                                   cover: engine.evLead(ev).first,
+                                   cover: engine.evCoverPath(ev),
                                    eventId: ev.id,
                                    sortYear: ev.y.first ?? 9999))
         }
@@ -2997,7 +3016,7 @@ struct NativeLocView: View {
                 items.append(LocEvItem(id: ev.id, title: engine.evName(ev),
                                        years: engine.evYears(ev),
                                        total: engine.evState(ev).own.count,
-                                       cover: engine.evLead(ev).first,
+                                       cover: engine.evCoverPath(ev),
                                        eventId: ev.id,
                                        sortYear: ev.y.first ?? 9999))
             } else if let kd = store.kdEvents.first(where: { $0.name == nm }) {
