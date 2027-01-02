@@ -1942,6 +1942,7 @@ struct KHRateMenuItems: View {
                 option(1, "Like", .like)
                 option(2, "Love", .love)
             }
+            .controlGroupStyle(.palette)
         } label: {
             KHMenuLabel("Rate", .rate)
         }

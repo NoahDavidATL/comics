@@ -42,9 +42,9 @@ final class ActionIconsScreenshotTests: XCTestCase {
         let rate = app.buttons["Rate"].firstMatch
         XCTAssertTrue(rate.exists, "Rate menu item is missing")
         rate.tap()
-        let dislike = app.buttons["Dislike"].firstMatch
-        let like = app.buttons["Like"].firstMatch
-        let love = app.buttons["Love"].firstMatch
+        let dislike = ratingButton(app, -1, "Dislike")
+        let like = ratingButton(app, 1, "Like")
+        let love = ratingButton(app, 2, "Love")
         XCTAssertTrue(like.waitForExistence(timeout: 10), "Rating row did not appear")
         XCTAssertTrue(dislike.exists && love.exists)
         if dislike.exists && like.exists && love.exists {
@@ -132,6 +132,10 @@ final class ActionIconsScreenshotTests: XCTestCase {
             settle(2)
             capture("05-icons-series-rate-selected")
         }
+    }
+
+    private func ratingButton(_ app: XCUIApplication, _ value: Int, _ name: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "rating-\(value)", name)).firstMatch
     }
 
     private func settle(_ seconds: TimeInterval) {
