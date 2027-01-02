@@ -55,6 +55,9 @@ struct ComicsApp: App {
                     await KHOfflineLaunch.run()
                 }
                 .onAppear { KHAdminFooterOverlay.install() }
+                #if DEBUG && targetEnvironment(simulator)
+                .onAppear { KHReaderFitTestWindow.installIfRequested() }
+                #endif
                 .task {
                     #if DEBUG
                     // Fallback for simulator screenshots: open Downloads
