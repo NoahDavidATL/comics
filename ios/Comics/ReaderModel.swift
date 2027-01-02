@@ -394,6 +394,52 @@ func khSpreadStep(page: Int, pageCount: Int, dir: Int) -> Int? {
 /// Full Page fits comic pages between the reader's top bar and bottom
 /// controls so the whole page stays visible. Guided View and Fill Screen
 /// keep the full screen.
+/// Full Page fits the whole page to the full screen height, whether or not
+/// the controls are showing. The controls overlay the comic, so showing or
+/// hiding them never resizes or moves the page. (Replaces the earlier
+/// between-the-bars fit.)
 func khReaderFitsPagesBetweenBars(mode: String, fill: Bool) -> Bool {
-    !(mode == "guided" || fill)
+    _ = mode
+    _ = fill
+    return false
+}
+
+/// Horizontal insets for the page area: the closed Duo's side rail (and any
+/// safe-area side inset) so the page never runs under the rail. Height is
+/// always the full screen.
+func khReaderPageSideInsets(safeLeft: CGFloat, safeRight: CGFloat,
+                            railLeft: CGFloat, railRight: CGFloat) -> (left: CGFloat, right: CGFloat) {
+    (max(0, safeLeft, railLeft), max(0, safeRight, railRight))
+}
+
+/// A swipe turns the page only when the page is fully zoomed out.
+/// While zoomed in, the swipe only pans.
+func khReaderSwipeTurnsPage(scale: CGFloat, fitScale: CGFloat) -> Bool {
+    guard fitScale > 0, fitScale.isFinite, scale.isFinite else { return true }
+    return scale <= fitScale * 1.02
+}
+
+/// The rectangle the visible page (or two-page spread) occupies inside a
+/// container, aspect-fit. In a two-page spread both pages share one height
+/// and meet at the spine, so the pair is one rectangle.
+func khReaderFittedPageRect(container: CGSize, pageSize: CGSize, pagesAcross: Int) -> CGRect {
+    guard container.width > 0, container.height > 0, pageSize.width > 0, pageSize.height > 0 else {
+        return CGRect(origin: .zero, size: container)
+    }
+    let across = CGFloat(max(1, pagesAcross))
+    let content = CGSize(width: pageSize.width * across, height: pageSize.height)
+    let scale = min(container.width / content.width, container.height / content.height)
+    let size = CGSize(width: content.width * scale, height: content.height * scale)
+    return CGRect(x: (container.width - size.width) / 2, y: (container.height - size.height) / 2,
+                  width: size.width, height: size.height)
+}
+
+/// Where a curl leaf's page image sits inside its half.
+/// Two-page spreads: the left page hugs the spine on its right, the right
+/// page hugs the spine on its left. Single page: centered.
+enum KHCurlLeafAlignment { case center, spineRight, spineLeft }
+
+func khCurlLeafAlignment(leafIndex: Int, leafCount: Int) -> KHCurlLeafAlignment {
+    guard leafCount == 2 else { return .center }
+    return leafIndex == 0 ? .spineRight : .spineLeft
 }

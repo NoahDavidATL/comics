@@ -95,6 +95,7 @@ final class KHCurlPageViewController: UIViewController, UIScrollViewDelegate {
     let scrollView = UIScrollView()
     let imageView = UIImageView()
     var onZoomChange: (() -> Void)?
+    var alignment: KHCurlLeafAlignment = .center
     private var laidOutSize: CGSize = .zero
 
     init(leaf: KHCurlLeaf, image: UIImage?) {
@@ -116,7 +117,7 @@ final class KHCurlPageViewController: UIViewController, UIScrollViewDelegate {
         scrollView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         scrollView.delegate = self
         scrollView.minimumZoomScale = 1
-        scrollView.maximumZoomScale = leaf.page == nil ? 1 : 5
+        scrollView.maximumZoomScale = 1
         scrollView.bouncesZoom = true
         scrollView.showsVerticalScrollIndicator = false
         scrollView.showsHorizontalScrollIndicator = false
@@ -155,8 +156,15 @@ final class KHCurlPageViewController: UIViewController, UIScrollViewDelegate {
     private func centerImage() {
         let bounds = scrollView.bounds
         let content = scrollView.contentSize
-        let dx = max(0, (bounds.width - content.width) / 2)
+        var dx = max(0, (bounds.width - content.width) / 2)
         let dy = max(0, (bounds.height - content.height) / 2)
+        if scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01 {
+            switch alignment {
+            case .center: break
+            case .spineRight: dx = max(0, bounds.width - content.width)
+            case .spineLeft: dx = 0
+            }
+        }
         imageView.center = CGPoint(x: content.width / 2 + dx, y: content.height / 2 + dy)
     }
 
@@ -215,6 +223,9 @@ enum KHCurlPageRenderer {
 /// Hosts the UIPageViewController that performs the page curl.
 final class KHReaderCurlController: UIViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
     private(set) var pageViewController: UIPageViewController!
+    let zoomScroll = UIScrollView()
+    private let zoomContent = UIView()
+    private var laidOutCurlSize: CGSize = .zero
     weak var document: PDFDocument?
     var duo = false
     /// Called with the new current page (0-based) after a curl settles.
@@ -230,6 +241,22 @@ final class KHReaderCurlController: UIViewController, UIPageViewControllerDataSo
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 15.0 / 255.0, alpha: 1.0)
+        zoomScroll.frame = view.bounds
+        zoomScroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        zoomScroll.minimumZoomScale = 1
+        zoomScroll.maximumZoomScale = 5
+        zoomScroll.delegate = self
+        zoomScroll.showsVerticalScrollIndicator = false
+        zoomScroll.showsHorizontalScrollIndicator = false
+        zoomScroll.contentInsetAdjustmentBehavior = .never
+        zoomScroll.backgroundColor = .clear
+        zoomScroll.panGestureRecognizer.isEnabled = false
+        view.addSubview(zoomScroll)
+        zoomContent.frame = view.bounds
+        zoomScroll.addSubview(zoomContent)
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleSpreadDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        zoomScroll.addGestureRecognizer(doubleTap)
         buildPageViewController()
     }
 
@@ -247,10 +274,10 @@ final class KHReaderCurlController: UIViewController, UIPageViewControllerDataSo
         pvc.delegate = self
         pvc.isDoubleSided = duo
         addChild(pvc)
-        pvc.view.frame = view.bounds
-        pvc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pvc.view.frame = zoomContent.bounds
+        pvc.view.autoresizingMask = []
         pvc.view.backgroundColor = .clear
-        view.addSubview(pvc.view)
+        zoomContent.addSubview(pvc.view)
         pvc.didMove(toParent: self)
         pageViewController = pvc
         builtDuo = duo
@@ -289,6 +316,21 @@ final class KHReaderCurlController: UIViewController, UIPageViewControllerDataSo
 
     private func makeController(_ leaf: KHCurlLeaf) -> KHCurlPageViewController {
         let vc = KHCurlPageViewController(leaf: leaf, image: image(for: leaf.page))
+        if duo {
+            let leaves = khCurlLeaves(page: currentPage, pageCount: max(pageCount, 1), duo: true)
+            if let i = leaves.firstIndex(of: leaf) {
+                vc.alignment = khCurlLeafAlignment(leafIndex: i, leafCount: leaves.count)
+            } else if case .leadingBlank = leaf {
+                vc.alignment = .spineRight
+            } else {
+                // Left pages are odd indices (1, 3, …); right pages are even (2, 4, …).
+                if let p = leaf.page {
+                    vc.alignment = (p % 2 == 1) ? .spineRight : .spineLeft
+                } else {
+                    vc.alignment = .spineLeft
+                }
+            }
+        }
         vc.onZoomChange = { [weak self] in self?.onZoomChange?() }
         return vc
     }
@@ -304,6 +346,7 @@ final class KHReaderCurlController: UIViewController, UIPageViewControllerDataSo
         currentPage = khCurlCurrentPage(leaves) ?? 0
         pageViewController.setViewControllers(leaves.map { makeController($0) },
                                               direction: .forward, animated: false)
+        layoutCurlPageView()
         updateCurlEnabled()
     }
 
@@ -349,7 +392,7 @@ final class KHReaderCurlController: UIViewController, UIPageViewControllerDataSo
     }
 
     var anyPageZoomed: Bool {
-        (pageViewController?.viewControllers ?? []).contains { ($0 as? KHCurlPageViewController)?.isZoomed == true }
+        zoomScroll.zoomScale > 1.02
     }
 
     /// The curl does not fire while a page is zoomed in.
@@ -424,5 +467,61 @@ final class KHReaderCurlController: UIViewController, UIPageViewControllerDataSo
                             previousViewControllers: [UIViewController],
                             transitionCompleted completed: Bool) {
         if completed { settled() }
+    }
+}
+
+
+extension KHReaderCurlController: UIScrollViewDelegate {
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        scrollView === zoomScroll ? zoomContent : nil
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        guard scrollView === zoomScroll else { return }
+        let zoomed = scrollView.zoomScale > 1.02
+        scrollView.panGestureRecognizer.isEnabled = zoomed
+        updateCurlEnabled()
+        onZoomChange?()
+    }
+
+    @objc func handleSpreadDoubleTap(_ gesture: UITapGestureRecognizer) {
+        if zoomScroll.zoomScale > 1.02 {
+            zoomScroll.setZoomScale(1, animated: true)
+            return
+        }
+        let point = gesture.location(in: zoomContent)
+        let scale: CGFloat = 2.5
+        let size = CGSize(width: zoomScroll.bounds.width / scale, height: zoomScroll.bounds.height / scale)
+        let rect = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
+        zoomScroll.zoom(to: rect, animated: true)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard view.bounds.size != laidOutCurlSize, view.bounds.width > 0 else { return }
+        laidOutCurlSize = view.bounds.size
+        zoomScroll.zoomScale = 1
+        zoomContent.frame = view.bounds
+        zoomScroll.contentSize = view.bounds.size
+        layoutCurlPageView()
+    }
+
+    /// Size the curl controller to the visible page bounds so the curl
+    /// starts at the page edge, not the screen edge. Two-page spreads are
+    /// sized to the pair, which meets at the spine.
+    func layoutCurlPageView() {
+        guard let pvc = pageViewController, view.bounds.width > 0 else { return }
+        let pageSize: CGSize
+        if let page = document?.page(at: max(0, currentPage)) {
+            let box = page.bounds(for: .mediaBox)
+            pageSize = abs(page.rotation % 180) == 90 ? CGSize(width: box.height, height: box.width) : box.size
+        } else {
+            pageSize = CGSize(width: 2, height: 3)
+        }
+        let across = duo ? 2 : 1
+        let rect = khReaderFittedPageRect(container: view.bounds.size, pageSize: pageSize, pagesAcross: across)
+        if pvc.view.frame != rect {
+            pvc.view.frame = rect
+        }
     }
 }

@@ -199,7 +199,7 @@ final class KHReaderLoadingViewController: UIViewController {
         // 1. Downloaded issue path — unchanged.
         if offline.has(path), let local = offline.entry(for: path) {
             let fileURL = offline.fileURL(path)
-            let server = await store.fetchProgress(path: path)
+            let server = await Self.progressBeforeOpen(store: store, path: path)
             if Task.isCancelled { return }
             let resume = resolveResume(server: server, pageCount: 0)
             let reader = OfflineComicReaderViewController(entry: local, fileURL: fileURL)
@@ -212,14 +212,14 @@ final class KHReaderLoadingViewController: UIViewController {
 
         // 2. Online open: fetch metadata and saved progress concurrently.
         async let metaTask = store.fetchBookMeta(path: path)
-        async let progressTask = store.fetchProgress(path: path)
+        let progressTask = Task { await store.fetchProgress(path: path) }
         guard let meta = await metaTask else {
             if !Task.isCancelled {
                 await MainActor.run { self.fail("Couldn't reach your library. Check your connection and try again.") }
             }
             return
         }
-        let server = await progressTask
+        let server = await Self.progressOrTimeout(progressTask)
         lastMeta = meta
         if Task.isCancelled { return }
 
@@ -256,14 +256,17 @@ final class KHReaderLoadingViewController: UIViewController {
                 let openingText = resume > 0 ? "Opening page \(resume + 1)…" : "Opening…"
                 await MainActor.run { self.setStatus(openingText) }
 
-                let rendered = await source.prepareInitialPage(index: resume)
+                // Open as soon as the skeleton document exists. The first
+                // pages render in the background and replace placeholders
+                // without changing the fitted scale.
+                source.startBackgroundDownload(prioritizingPage: resume)
+                let rendered = true
                 if Task.isCancelled {
                     source.cancel()
                     activeStreamingSource = nil
                     return
                 }
                 if rendered {
-                    source.startBackgroundDownload(prioritizingPage: resume)
                     let doc = source.makeDocument()
                     let reader = OfflineComicReaderViewController(
                         entry: entry,
@@ -319,6 +322,32 @@ final class KHReaderLoadingViewController: UIViewController {
             contentType: "application/octet-stream", rev: meta.rev, id: meta.id,
             series: seriesName, seriesDir: dir, issueNum: "",
             coverUrl: "", smart: false, pages: nil)
+    }
+
+    private static func progressBeforeOpen(store: NativeSearchStore, path: String) async -> (page: Int, pages: Int, finished: Bool, panel: Int, rect: KHPanelRect?)? {
+        await withTaskGroup(of: (page: Int, pages: Int, finished: Bool, panel: Int, rect: KHPanelRect?)?.self) { group in
+            group.addTask { await store.fetchProgress(path: path) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static func progressOrTimeout(_ task: Task<(page: Int, pages: Int, finished: Bool, panel: Int, rect: KHPanelRect?)?, Never>) async -> (page: Int, pages: Int, finished: Bool, panel: Int, rect: KHPanelRect?)? {
+        await withTaskGroup(of: (page: Int, pages: Int, finished: Bool, panel: Int, rect: KHPanelRect?)?.self) { group in
+            group.addTask { await task.value }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     private func resolveResume(
