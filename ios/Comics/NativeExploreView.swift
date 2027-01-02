@@ -3032,7 +3032,7 @@ struct NativeLocView: View {
                         Button {
                             store.toggleWatch(kind: "l", name: loc.id)
                         } label: {
-                            Image(systemName: store.wfHas(kind: "l", name: loc.id) ? "bell.fill" : "bell")
+                            KHFAIcon(def: KHActionIcon.follow.glyph, height: 15)
                                 .foregroundStyle(.white)
                         }
                         .accessibilityLabel("Follow")
@@ -3422,7 +3422,7 @@ private struct ExploreCreatorsView: View {
                         Button {
                             crSortRaw = crSort.next.rawValue
                         } label: {
-                            Label(crSort.label, systemImage: "arrow.up.arrow.down")
+                            KHActionLabel(crSort.label, .sort)
                                 .font(.subheadline.weight(.semibold))
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
@@ -3818,8 +3818,7 @@ struct NativeOrderView: View {
                             Button {
                                 store.toggleSavedBook(path: cta.path)
                             } label: {
-                                Image(systemName: store.savedList.contains("bk:" + cta.path)
-                                      ? "bookmark.fill" : "bookmark")
+                                KHFAIcon(def: KHActionIcon.myList(store.savedList.contains("bk:" + cta.path)).glyph, height: 16)
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
@@ -4014,7 +4013,7 @@ struct NativeOrderView: View {
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.55))
                     if OfflineComicStore.shared.has(path) {
-                        Image(systemName: "arrow.down.circle.fill")
+                        KHFAIcon(def: KHActionIcon.downloaded.glyph, height: 12)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.6))
                     }
@@ -4499,7 +4498,7 @@ struct NativeEventView: View {
                     Button {
                         showFlow = true
                     } label: {
-                        Label("Cover Flow", systemImage: "rectangle.stack")
+                        KHActionLabel("Cover Flow", .coverFlow)
                             .font(.subheadline.weight(.semibold))
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())

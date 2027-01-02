@@ -504,17 +504,17 @@ struct NativeSeriesView: View {
             // information as a sheet.
             Button {
                 showDetails = true
-            } label: { Label("Details", systemImage: "info.circle") }
+            } label: { KHMenuLabel("Details", .details) }
             KHRateMenuItems(ratingKey: ratingKey)
             Button {
                 Task { await store.setReads(paths: (books ?? []).map { $0.path }, read: true) }
-            } label: { Label("Mark All as Read", systemImage: "checkmark.circle") }
+            } label: { KHMenuLabel("Mark All as Read", .markRead) }
             Button(role: .destructive) {
                 // Item H #15: the web confirms before
                 // Mark All Unread (it wipes the series'
                 // progress); native fired immediately.
                 confirmMarkAllUnread = true
-            } label: { Label("Mark All as Unread", systemImage: "arrow.uturn.backward.circle") }
+            } label: { KHMenuLabel("Mark All as Unread", .markUnread) }
         } label: {
             KHFAIcon(def: KHFA.ellipsisVertical, height: 20)
                 .frame(width: 44, height: 44)
@@ -682,8 +682,7 @@ struct KHSeriesDetailsSheet: View {
             Button {
                 setBord(old: !bordOld)
             } label: {
-                Label(bordOld ? "Oldest First" : "Newest First",
-                      systemImage: "arrow.up.arrow.down")
+                KHActionLabel(bordOld ? "Oldest First" : "Newest First", .sort)
                     .font(.subheadline.weight(.semibold))
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -712,7 +711,7 @@ struct KHSeriesDetailsSheet: View {
                     Button {
                         flowStart = 0
                     } label: {
-                        Label("Cover Flow", systemImage: "rectangle.stack")
+                        KHActionLabel("Cover Flow", .coverFlow)
                             .font(.subheadline.weight(.semibold))
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
@@ -932,8 +931,7 @@ struct NativeIssueView: View {
                     Button {
                         Task { await store.setReads(paths: [book.path], read: state?.done != true) }
                     } label: {
-                        Label(state?.done == true ? "Mark as Unread" : "Mark as Read",
-                              systemImage: state?.done == true ? "arrow.uturn.backward.circle" : "checkmark.circle")
+                        KHActionLabel(state?.done == true ? "Mark as Unread" : "Mark as Read", KHActionIcon.mark(state?.done == true))
                             .font(.subheadline.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
@@ -1077,7 +1075,7 @@ struct NativeIssueView: View {
                 Button(role: .destructive) {
                     BackgroundDownloadManager.shared.delete(path: book.path)
                 } label: {
-                    Label("Downloaded", systemImage: "trash")
+                    KHActionLabel("Downloaded", .remove)
                         .font(.subheadline.weight(.semibold))
                 }
                 .buttonStyle(.bordered)
@@ -1309,13 +1307,13 @@ struct KHIssueMenuItems: View {
         Button {
             khOpenIssue(book.path, router: router) { dismiss() }
         } label: {
-            Label("Read", systemImage: "book")
+            KHMenuLabel("Read", .read)
         }
         if downloaded {
             Button(role: .destructive) {
                 BackgroundDownloadManager.shared.delete(path: book.path)
             } label: {
-                Label("Remove Download", systemImage: "trash")
+                KHMenuLabel("Remove Download", .remove)
             }
         } else if case .cancel(let pct) = downloadAction {
             // The web's issue menu while a download is in flight
@@ -1323,7 +1321,7 @@ struct KHIssueMenuItems: View {
             Button {
                 BackgroundDownloadManager.shared.cancel(path: book.path)
             } label: {
-                Label(KHIssueMenuDownload.cancel(pct: pct).label, systemImage: "xmark")
+                KHMenuLabel(KHIssueMenuDownload.cancel(pct: pct).label, .cancel)
             }
         } else {
             Button {
@@ -1335,26 +1333,19 @@ struct KHIssueMenuItems: View {
                         coverUrl: store.cardCoverURL(k: book.k, v: book.v) ?? "",
                         smart: false, pages: store.issMeta(forPath: book.path)?.pg))
             } label: {
-                HStack(spacing: 6) {
-                    KHFAIcon(def: KHFA.arrowDown, height: 13)
-                    Text("Download")
-                }
+                KHMenuLabel("Download", .download)
             }
         }
         Button {
             Task { await store.setReads(paths: [book.path], read: state?.done != true) }
         } label: {
-            Label(state?.done == true ? "Mark as Unread" : "Mark as Read",
-                  systemImage: state?.done == true
-                    ? "arrow.uturn.backward.circle" : "checkmark.circle")
+            KHMenuLabel(state?.done == true ? "Mark as Unread" : "Mark as Read", KHActionIcon.mark(state?.done == true))
         }
         Button {
             store.toggleSavedBook(path: book.path)
         } label: {
-            Label(store.savedList.contains("bk:" + book.path)
-                  ? "Remove from My List" : "Save to My List",
-                  systemImage: store.savedList.contains("bk:" + book.path)
-                    ? "bookmark.fill" : "bookmark")
+            KHMenuLabel(store.savedList.contains("bk:" + book.path)
+                  ? "Remove from My List" : "Save to My List", KHActionIcon.myList(store.savedList.contains("bk:" + book.path)))
         }
         KHRateMenuItems(ratingKey: khRkIssue(book.path))
     }

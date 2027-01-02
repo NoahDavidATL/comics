@@ -95,7 +95,7 @@ final class KHReaderLoadingViewController: UIViewController {
         view.addSubview(spinner)
 
         closeButton.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        closeButton.setImage(KHActionIcon.cancel.uiImage(), for: .normal)
         closeButton.tintColor = .white
         closeButton.accessibilityLabel = "Cancel"
         closeButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)

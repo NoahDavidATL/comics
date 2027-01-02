@@ -1917,19 +1917,19 @@ struct KHRateMenuItems: View {
     @ObservedObject private var store = NativeSearchStore.shared
 
     var body: some View {
-        Menu("Rate") {
+        Menu {
             ForEach([(2, "Love"), (1, "Like"), (-1, "Dislike")], id: \.0) { v, label in
                 Button {
                     let cur = store.ratingsRaw[ratingKey]?.value ?? 0
                     Task { await store.setRating(key: ratingKey, value: cur == v ? 0 : v) }
                 } label: {
-                    if (store.ratingsRaw[ratingKey]?.value ?? 0) == v {
-                        Label(label, systemImage: "checkmark")
-                    } else {
-                        Text(label)
-                    }
+                    let selected = (store.ratingsRaw[ratingKey]?.value ?? 0) == v
+                    KHMenuLabel(selected ? label + " ✓" : label,
+                                  v == 2 ? .love : v == 1 ? .like : .dislike)
                 }
             }
+        } label: {
+            KHMenuLabel("Rate", .rate)
         }
     }
 }
@@ -1946,23 +1946,23 @@ struct KHBookMenuItems: View {
         Button {
             onOpen()
         } label: {
-            Label("Open", systemImage: "book")
+            KHMenuLabel("Open", .read)
         }
         Button {
             Task { await store.setReads(paths: [path], read: true) }
         } label: {
-            Label("Mark as Read", systemImage: "checkmark.circle")
+            KHMenuLabel("Mark as Read", .markRead)
         }
         Button {
             Task { await store.setReads(paths: [path], read: false) }
         } label: {
-            Label("Mark as Unread", systemImage: "arrow.uturn.backward.circle")
+            KHMenuLabel("Mark as Unread", .markUnread)
         }
         if inContinue {
             Button(role: .destructive) {
                 store.hideRecent(path: path)
             } label: {
-                Label("Remove", systemImage: "trash")
+                KHMenuLabel("Remove", .remove)
             }
         }
         KHRateMenuItems(ratingKey: khRkIssue(path))
@@ -2050,13 +2050,12 @@ struct HomeCardView: View {
                 router.openFromNativeHome(["kind": "series", "dir": card.seriesDir]) { _ in }
             }
         } label: {
-            Label("Open", systemImage: "book")
+            KHMenuLabel("Open", .read)
         }
         Button {
             markAll(read: true)
         } label: {
-            Label(multiBook ? "Mark All as Read" : "Mark as Read",
-                  systemImage: "checkmark.circle")
+            KHMenuLabel(multiBook ? "Mark All as Read" : "Mark as Read", .markRead)
         }
         Button {
             if multiBook {
@@ -2065,8 +2064,7 @@ struct HomeCardView: View {
                 markAll(read: false)
             }
         } label: {
-            Label(multiBook ? "Mark All as Unread" : "Mark as Unread",
-                  systemImage: "arrow.uturn.backward.circle")
+            KHMenuLabel(multiBook ? "Mark All as Unread" : "Mark as Unread", .markUnread)
         }
         KHRateMenuItems(ratingKey: khRkSeries(card.seriesDir))
     }
@@ -2254,7 +2252,7 @@ struct DropCardView: View {
                         }
                         Task { await store.setFollows(next) }
                     } label: {
-                        KHFAIcon(def: KHFA.bellStroke, height: 22)
+                        KHFAIcon(def: KHActionIcon.follow.glyph, height: 22)
                             .foregroundStyle(followed ? Color.yellow : Color.white)
                             .frame(maxWidth: .infinity, minHeight: 40)
                             .contentShape(Rectangle())
@@ -2273,7 +2271,7 @@ struct DropCardView: View {
                                                 fri: f.fri, img: f.img)
                         }
                     } label: {
-                        KHFAIcon(def: KHFA.plusStroke, height: 22)
+                        KHFAIcon(def: KHActionIcon.add.glyph, height: 22)
                             .foregroundStyle(savedUp ? Color.yellow : Color.white)
                             .frame(maxWidth: .infinity, minHeight: 40)
                             .contentShape(Rectangle())
@@ -3221,19 +3219,17 @@ struct KHSeriesMenuItems: View {
                 }
             }
         } label: {
-            Label("Open", systemImage: "book")
+            KHMenuLabel("Open", .read)
         }
         Button {
             markAll(read: true)
         } label: {
-            Label(multiBook ? "Mark All as Read" : "Mark as Read",
-                  systemImage: "checkmark.circle")
+            KHMenuLabel(multiBook ? "Mark All as Read" : "Mark as Read", .markRead)
         }
         Button {
             if multiBook { confirmUnread = true } else { markAll(read: false) }
         } label: {
-            Label(multiBook ? "Mark All as Unread" : "Mark as Unread",
-                  systemImage: "arrow.uturn.backward.circle")
+            KHMenuLabel(multiBook ? "Mark All as Unread" : "Mark as Unread", .markUnread)
         }
         KHRateMenuItems(ratingKey: khRkSeries(dir))
     }
@@ -3414,7 +3410,7 @@ private struct KHDropFollowBar: View {
                 }
                 Task { await store.setFollows(next) }
             } label: {
-                KHFAIcon(def: KHFA.bellStroke, height: 22)
+                KHFAIcon(def: KHActionIcon.follow.glyph, height: 22)
                     .foregroundStyle(followed ? Color.yellow : Color.white)
                     .frame(maxWidth: .infinity, minHeight: 40)
                     .contentShape(Rectangle())
@@ -3428,7 +3424,7 @@ private struct KHDropFollowBar: View {
                 store.toggleSavedUp(id: issue.id, t: follow.t, no: follow.no,
                                     fri: follow.fri, img: follow.img)
             } label: {
-                KHFAIcon(def: KHFA.plusStroke, height: 22)
+                KHFAIcon(def: KHActionIcon.add.glyph, height: 22)
                     .foregroundStyle(savedUp ? Color.yellow : Color.white)
                     .frame(maxWidth: .infinity, minHeight: 40)
                     .contentShape(Rectangle())

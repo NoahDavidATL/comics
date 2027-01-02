@@ -204,8 +204,10 @@ struct NativeLibraryView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 if totalIssues > 0 {
                     Menu {
-                        Button("Go to Classic Library") {
+                        Button {
                             router.openClassicLibrary()
+                        } label: {
+                            KHMenuLabel("Go to Classic Library", .read)
                         }
                     } label: {
                         Text("\(totalIssues.formatted()) Comics")
@@ -1638,7 +1640,7 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
                                     Button {
                                         store.toggleSavedEntry("up:" + up.id)
                                     } label: {
-                                        Image(systemName: "bookmark.fill")
+                                        KHFAIcon(def: KHActionIcon.saved.glyph, height: 15)
                                             .frame(width: 40, height: 40)
                                     }
                                     .buttonStyle(.plain)
@@ -1783,8 +1785,10 @@ private struct LibraryFollowingView: View {
             }
         }
         .swipeActions(edge: .trailing) {
-            Button("Unfollow", role: .destructive) {
+            Button(role: .destructive) {
                 store.toggleWatch(kind: kind, name: name)
+            } label: {
+                KHMenuLabel("Unfollow", .follow)
             }
         }
     }
@@ -1988,7 +1992,7 @@ private struct KHNdEditButton: View {
                         .frame(height: 44)
                         .background(Color.white, in: Capsule())
                 } else {
-                    Image(systemName: "pencil")
+                    KHFAIcon(def: KHActionIcon.edit.glyph, height: 18)
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
@@ -2031,7 +2035,7 @@ private struct KHNdStatusButton: View {
                 switch item.state {
                 case "done":
                     KHNdRing(color: khNdGreen) {
-                        Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold))
+                        KHFAIcon(def: KHActionIcon.downloaded.glyph, height: 15)
                     }
                 case "downloading":
                     ZStack {
@@ -2044,11 +2048,11 @@ private struct KHNdStatusButton: View {
                     .frame(width: 34, height: 34)
                 case "failed":
                     KHNdRing(color: .orange) {
-                        Image(systemName: "exclamationmark").font(.system(size: 14, weight: .semibold))
+                        KHFAIcon(def: KHActionIcon.failed.glyph, height: 15)
                     }
                 default:
                     KHNdRing(color: .white.opacity(0.7)) {
-                        Image(systemName: "clock").font(.system(size: 14, weight: .medium))
+                        KHFAIcon(def: KHActionIcon.waiting.glyph, height: 15)
                     }
                 }
             }
@@ -2068,7 +2072,7 @@ private struct KHNdTrashButton: View {
     var body: some View {
         Button(action: action) {
             KHNdRing(color: khNdRed) {
-                Image(systemName: "trash").font(.system(size: 14, weight: .medium))
+                KHFAIcon(def: KHActionIcon.remove.glyph, height: 15)
             }
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
@@ -2118,7 +2122,7 @@ private struct KHNdSheetView: View {
                         Text(a.title).font(.system(size: 19, weight: .medium))
                         Spacer()
                         KHNdRing(color: a.danger ? khNdRed : .white) {
-                            Image(systemName: a.icon).font(.system(size: 15, weight: .medium))
+                            KHFAIcon(def: KHActionIcon(rawValue: a.icon)?.glyph ?? KHActionIcon.read.glyph, height: 18)
                         }
                     }
                     .foregroundStyle(a.danger ? khNdDanger : .white)
@@ -2160,17 +2164,17 @@ private func khNdOptionsActions(_ it: DLItem,
     switch it.state {
     case "done":
         return ("Downloaded \u{00B7} " + khByteText(it.size), [
-            .init(title: "Read", icon: "book", run: read),
-            .init(title: "Delete Download", icon: "trash", danger: true, run: delete),
+            .init(title: "Read", icon: KHActionIcon.read.rawValue, run: read),
+            .init(title: "Delete Download", icon: KHActionIcon.remove.rawValue, danger: true, run: delete),
         ])
     case "failed":
         return ("Failed \u{00B7} Download didn\u{2019}t finish", [
-            .init(title: "Retry Download", icon: "arrow.clockwise", run: retry),
-            .init(title: "Remove", icon: "trash", danger: true, run: remove),
+            .init(title: "Retry Download", icon: KHActionIcon.download.rawValue, run: retry),
+            .init(title: "Remove", icon: KHActionIcon.remove.rawValue, danger: true, run: remove),
         ])
     default:
         return (khNdStateText(state: it.state, pct: it.pct), [
-            .init(title: "Cancel Download", icon: "xmark", danger: true, run: cancelDownload),
+            .init(title: "Cancel Download", icon: KHActionIcon.cancel.rawValue, danger: true, run: cancelDownload),
         ])
     }
 }
@@ -2314,7 +2318,7 @@ private struct LibraryDownloadsView: View {
                     } label: {
                         HStack(spacing: 12) {
                             KHNdRing(color: .white, size: 40) {
-                                Image(systemName: "gearshape").font(.system(size: 17))
+                                KHFAIcon(def: KHActionIcon.smartDownloads.glyph, height: 17)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Smart Downloads")
@@ -2377,14 +2381,14 @@ private struct LibraryDownloadsView: View {
             KHNdSheetView(title: khNdItemTitle(it), subtitle: sub, actions: actions, cancel: { sheet = nil })
         case .confirmItem(let it):
             KHNdSheetView(title: "Delete \(khNdItemTitle(it)) from this device?",
-                          actions: [.init(title: "Delete Download", icon: "trash", danger: true, run: {
+                          actions: [.init(title: "Delete Download", icon: KHActionIcon.remove.rawValue, danger: true, run: {
                               sheet = nil
                               performDelete(it)
                           })],
                           cancel: { sheet = nil })
         case .confirmGroup(let g):
             KHNdSheetView(title: "Delete all downloads of \(g.series) from this device?",
-                          actions: [.init(title: "Delete Download", icon: "trash", danger: true, run: {
+                          actions: [.init(title: "Delete Download", icon: KHActionIcon.remove.rawValue, danger: true, run: {
                               sheet = nil
                               for it in g.items { performDelete(it) }
                           })],
@@ -2522,9 +2526,9 @@ private struct LibraryDownloadsView: View {
                 Text("\(pct)%").font(.caption2).foregroundStyle(.white.opacity(0.65))
             }
         case "waiting":
-            Image(systemName: "clock").foregroundStyle(.white.opacity(0.65))
+            KHFAIcon(def: KHActionIcon.waiting.glyph, height: 15).foregroundStyle(.white.opacity(0.65))
         case "failed":
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            KHFAIcon(def: KHActionIcon.failed.glyph, height: 15).foregroundStyle(.orange)
         default:
             EmptyView()
         }
@@ -2834,7 +2838,7 @@ private struct DownloadSeriesDetailView: View {
             KHNdSheetView(title: khNdItemTitle(it), subtitle: sub, actions: actions, cancel: { sheet = nil })
         case .confirmItem(let it):
             KHNdSheetView(title: "Delete \(khNdItemTitle(it)) from this device?",
-                          actions: [.init(title: "Delete Download", icon: "trash", danger: true, run: {
+                          actions: [.init(title: "Delete Download", icon: KHActionIcon.remove.rawValue, danger: true, run: {
                               sheet = nil
                               performDelete(it)
                           })],

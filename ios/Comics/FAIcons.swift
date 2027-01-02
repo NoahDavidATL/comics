@@ -28,7 +28,7 @@ struct KHFAIcon: View {
     }
 }
 
-private func khFAPath(_ def: KHFAIconDef, in rect: CGRect) -> Path {
+func khFAPath(_ def: KHFAIconDef, in rect: CGRect) -> Path {
     var path = Path()
     let sx = Double(rect.width) / def.viewW
     let sy = Double(rect.height) / def.viewH

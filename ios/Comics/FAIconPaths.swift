@@ -71,6 +71,18 @@ enum KHFA {
     static let saveImage = KHFAIconDef(viewW: 24, viewH: 24, path: "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14", stroke: true, strokeWidth: 1.8)
     /// The web's close glyph (home.js XI, stroke).
     static let xStroke = KHFAIconDef(viewW: 24, viewH: 24, path: "M6 6l12 12M18 6L6 18", stroke: true, strokeWidth: 2)
+    static let undo = KHFAIconDef(viewW: 24, viewH: 24, path: "M5 12a7 7 0 1 1 2.1 5 M5 6.5V12h5.5", stroke: true, strokeWidth: 2)
+    static let sort = KHFAIconDef(viewW: 24, viewH: 24, path: "M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3", stroke: true, strokeWidth: 2)
+    static let coverFlow = KHFAIconDef(viewW: 24, viewH: 24, path: "M5 7h14v14H5z M8 3h14v14", stroke: true, strokeWidth: 2)
+    static let pencil = KHFAIconDef(viewW: 24, viewH: 24, path: "m15 5 4 4M4 20l4.5-1L20 7.5a2.1 2.1 0 0 0-3-3L5.5 16 4 20Z", stroke: true, strokeWidth: 2)
+    static let clock = KHFAIconDef(viewW: 24, viewH: 24, path: "M20 12a8 8 0 1 0-16 0a8 8 0 1 0 16 0 M12 7.5V12l3 2", stroke: true, strokeWidth: 2)
+    static let alert = KHFAIconDef(viewW: 24, viewH: 24, path: "M12 6v7M12 17.5v.1", stroke: true, strokeWidth: 2)
+    static let share = KHFAIconDef(viewW: 24, viewH: 24, path: "M12 16V3M7.5 7.5L12 3l4.5 4.5M5 12v9h14v-9", stroke: true, strokeWidth: 2)
+    static let previous = KHFAIconDef(viewW: 24, viewH: 24, path: "m15 5-7 7 7 7", stroke: true, strokeWidth: 2)
+    static let next = KHFAIconDef(viewW: 24, viewH: 24, path: "m9 5 7 7-7 7", stroke: true, strokeWidth: 2)
+    static let fill = KHFAIconDef(viewW: 24, viewH: 24, path: "M12 3h5v5M17 3l-5.5 5.5M8 17H3v-5M3 17l5.5-5.5", stroke: true, strokeWidth: 2)
+    static let spread = KHFAIconDef(viewW: 24, viewH: 24, path: "M3 4h18v16H3z M12 4v16", stroke: true, strokeWidth: 2)
+    static let gear = KHFAIconDef(viewW: 24, viewH: 24, path: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z M15 12a3 3 0 1 0-6 0a3 3 0 1 0 6 0", stroke: true, strokeWidth: 2)
 }
 
 /// One resolved (absolute) path command.

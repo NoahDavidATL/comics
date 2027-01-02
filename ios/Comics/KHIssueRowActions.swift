@@ -342,8 +342,7 @@ struct KHIssueInlineInfo: View {
                 Button {
                     Task { await store.setReads(paths: [book.path], read: state?.done != true) }
                 } label: {
-                    Label(state?.done == true ? "Mark as Unread" : "Mark as Read",
-                          systemImage: state?.done == true ? "arrow.uturn.backward.circle" : "checkmark.circle")
+                    KHActionLabel(state?.done == true ? "Mark as Unread" : "Mark as Read", KHActionIcon.mark(state?.done == true))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
@@ -457,7 +456,7 @@ struct KHIssueCoverViewer: View {
                 VStack(spacing: gap) {
                     HStack(spacing: 8) {
                         Button(action: onClose) {
-                            Image(systemName: "xmark")
+                            KHFAIcon(def: KHActionIcon.cancel.glyph, height: 17)
                                 .font(.system(size: 17, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
@@ -521,7 +520,7 @@ struct KHIssueCoverViewer: View {
                             if saving {
                                 ProgressView().tint(.black)
                             } else {
-                                Image(systemName: "arrow.down")
+                                KHFAIcon(def: KHActionIcon.saveImage.glyph, height: 17)
                             }
                             Text("Save Image").lineLimit(1).minimumScaleFactor(0.7)
                         }

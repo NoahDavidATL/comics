@@ -325,7 +325,7 @@ final class OfflineComicReaderViewController: UIViewController {
         backLabel.accessibilityLabel = "Back to Library"
         backLabel.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         item.leftBarButtonItem = UIBarButtonItem(customView: backLabel)
-        let shareItem = UIBarButtonItem(image: UIImage(systemName: "square.and.arrow.up"), style: .plain, target: self, action: #selector(shareCurrentPage))
+        let shareItem = UIBarButtonItem(image: KHActionIcon.share.uiImage(), style: .plain, target: self, action: #selector(shareCurrentPage))
         shareItem.accessibilityLabel = "Share Current Page"
         item.rightBarButtonItem = shareItem
         readerNavBar.items = [item]
@@ -336,13 +336,13 @@ final class OfflineComicReaderViewController: UIViewController {
         view.addSubview(bottomBar)
 
         prevButton.translatesAutoresizingMaskIntoConstraints = false
-        prevButton.setImage(UIImage(systemName: "chevron.left"), for: .normal)
+        prevButton.setImage(KHActionIcon.previous.uiImage(), for: .normal)
         prevButton.tintColor = .white
         prevButton.accessibilityLabel = "Previous Page"
         prevButton.addTarget(self, action: #selector(prevTapped), for: .touchUpInside)
 
         nextButton.translatesAutoresizingMaskIntoConstraints = false
-        nextButton.setImage(UIImage(systemName: "chevron.right"), for: .normal)
+        nextButton.setImage(KHActionIcon.next.uiImage(), for: .normal)
         nextButton.tintColor = .white
         nextButton.accessibilityLabel = "Next Page"
         nextButton.addTarget(self, action: #selector(nextTapped), for: .touchUpInside)
@@ -403,7 +403,7 @@ final class OfflineComicReaderViewController: UIViewController {
         bottomBar.addSubview(pageSlider)
 
         spreadButton.translatesAutoresizingMaskIntoConstraints = false
-        spreadButton.setImage(UIImage(systemName: "rectangle.split.2x1"), for: .normal)
+        spreadButton.setImage(KHActionIcon.spread.uiImage(), for: .normal)
         spreadButton.tintColor = .white
         spreadButton.accessibilityLabel = "Two-Page Spread"
         spreadButton.addTarget(self, action: #selector(spreadTapped), for: .touchUpInside)
@@ -1374,7 +1374,7 @@ final class OfflineComicReaderViewController: UIViewController {
         endCard.addSubview(endNextButton)
         let endClose = UIButton(type: .system)
         endClose.translatesAutoresizingMaskIntoConstraints = false
-        endClose.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        endClose.setImage(KHActionIcon.cancel.uiImage(), for: .normal)
         endClose.tintColor = .white
         endClose.accessibilityLabel = "Close"
         endClose.addTarget(self, action: #selector(endCloseTapped), for: .touchUpInside)
