@@ -88,6 +88,11 @@ final class ReaderToolbarScreenshotTests: XCTestCase {
         XCTAssertNotNil(open["menu"], "Options menu did not open on the closed Duo")
     }
 
+    func testClosedSinglePageCurl() throws {
+        _ = launch(closed: true, curl: true, menu: false, midCurl: true, shot: "26-reader-single-curl-closed")
+        _ = launch(closed: true, curl: true, menu: false, shot: "27-reader-single-page-closed")
+    }
+
     func testCurlMidFrame() throws {
         _ = launch(closed: false, curl: true, menu: false, midCurl: true, shot: "24-reader-mid-curl")
         _ = launch(closed: false, curl: true, menu: false, shot: "25-reader-curl-landscape")
