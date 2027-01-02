@@ -1,13 +1,13 @@
 import XCTest
 
 final class ActionIconsScreenshotTests: XCTestCase {
-    func testLongPressMenuAndRatingRow() throws {
+    func testA_LongPressMenuAndRatingRow() throws {
         continueAfterFailure = true
         let app = XCUIApplication()
         app.launchArguments = ["-ComicsScreenshotLibrary"]
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
-        let cards = app.descendants(matching: .any).matching(identifier: "kh-menu-card")
+        let cards = app.buttons.matching(identifier: "kh-menu-card")
         _ = cards.firstMatch.waitForExistence(timeout: 60)
         settle(4)
 
@@ -55,6 +55,83 @@ final class ActionIconsScreenshotTests: XCTestCase {
         }
         settle(1)
         capture("02-icons-rate-row")
+    }
+
+    func testSeriesOverflowMenuAndRatingRow() throws {
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchArguments = ["-ComicsScreenshotLibrary"]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+        let cards = app.buttons.matching(identifier: "kh-menu-card")
+        var card = cards.firstMatch
+        if !card.waitForExistence(timeout: 60) {
+            app.terminate()
+            app.launchArguments = []
+            app.launch()
+            settle(8)
+            app.swipeUp()
+            card = cards.firstMatch
+            _ = card.waitForExistence(timeout: 30)
+        }
+        settle(4)
+        XCTAssertTrue(card.exists && card.isHittable, "Series card did not appear")
+        if card.exists && card.isHittable { card.tap() }
+
+        let more = app.buttons["More Actions"].firstMatch
+        if !more.waitForExistence(timeout: 15) {
+            for _ in 0..<3 {
+                app.swipeUp()
+                if more.waitForExistence(timeout: 3) { break }
+            }
+        }
+        // Use the series card's Open action if tapping the card did not navigate.
+        if !more.exists {
+            app.terminate()
+            app.launchArguments = ["-ComicsScreenshotLibrary"]
+            app.launch()
+            let again = app.buttons.matching(identifier: "kh-menu-card").firstMatch
+            if again.waitForExistence(timeout: 60) {
+                settle(4)
+                again.press(forDuration: 1.2)
+                let open = app.buttons["Open"].firstMatch
+                if open.waitForExistence(timeout: 5) { open.tap() }
+            }
+        }
+        XCTAssertTrue(more.waitForExistence(timeout: 30), "Series page overflow button did not appear")
+        guard more.exists else { capture("00-series-navigation"); return }
+        for _ in 0..<4 {
+            if more.isHittable { break }
+            app.swipeUp()
+            settle(1)
+        }
+        settle(2)
+        more.tap()
+        let rate = app.buttons["Rate"].firstMatch
+        XCTAssertTrue(rate.waitForExistence(timeout: 10), "Series Rate menu item is missing")
+        XCTAssertTrue(app.buttons["Details"].exists || app.buttons["Hide Details"].exists)
+        settle(1)
+        capture("03-icons-series-overflow")
+
+        rate.tap()
+        let dislike = app.buttons["Dislike"].firstMatch
+        let like = app.buttons["Like"].firstMatch
+        let love = app.buttons["Love"].firstMatch
+        XCTAssertTrue(like.waitForExistence(timeout: 10), "Series rating row did not appear")
+        XCTAssertTrue(dislike.exists && love.exists)
+        if dislike.exists && like.exists && love.exists {
+            XCTAssertEqual(dislike.frame.midY, like.frame.midY, accuracy: 8)
+            XCTAssertEqual(like.frame.midY, love.frame.midY, accuracy: 8)
+            XCTAssertLessThan(dislike.frame.midX, like.frame.midX)
+            XCTAssertLessThan(like.frame.midX, love.frame.midX)
+        }
+        settle(1)
+        capture("04-icons-series-rate-row")
+        if like.exists {
+            like.tap()
+            settle(2)
+            capture("05-icons-series-rate-selected")
+        }
     }
 
     private func settle(_ seconds: TimeInterval) {
