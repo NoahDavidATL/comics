@@ -130,6 +130,15 @@ final class OfflineComicReaderViewController: UIViewController {
     private var guidedPage: PDFPage?
     private var guidedLayoutSize: CGSize = .zero
     private var fillPanStart: CGRect = .zero
+    private var guidedZoom = KHGuidedPinchZoom()
+    private var guidedZoomKey: String?
+    private var guidedZoomViewport: CGSize = .zero
+    private let guidedPinch = UIPinchGestureRecognizer()
+    private let disabledGuidedGestures = NSHashTable<UIGestureRecognizer>.weakObjects()
+    private var guidedPinchStart: CGRect = .zero
+    private var guidedPinchAnchor: CGPoint = .zero
+    private var guidedPinchBlockedSwipe = false
+    private var guidedPanStartZoomed = false
     private var fillPanMoved = false
     private var stepsByPage: [Int: KHPageSteps] = [:]   // 0-based page index
     private var stepWaiters: [Int: [() -> Void]] = [:]
@@ -253,6 +262,10 @@ final class OfflineComicReaderViewController: UIViewController {
         swipe.maximumNumberOfTouches = 1
         pdfView.addGestureRecognizer(swipe)
         pageSwipe = swipe
+        guidedPinch.addTarget(self, action: #selector(handleGuidedPinch(_:)))
+        guidedPinch.delegate = self
+        guidedPinch.cancelsTouchesInView = false
+        pdfView.addGestureRecognizer(guidedPinch)
 
         guidedContainer.isUserInteractionEnabled = false
         guidedContainer.clipsToBounds = true
@@ -737,6 +750,7 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     private func configureReaderMode() {
+        restorePDFKitGesturesAfterGuided()
         updatePageAreaConstraints()
         defer { updateCurlVisibility(resync: true) }
         if mode != "guided" && !fill {
@@ -1214,7 +1228,87 @@ final class OfflineComicReaderViewController: UIViewController {
 
     // MARK: Guided stepping
 
+    @objc private func handleGuidedPinch(_ gesture: UIPinchGestureRecognizer) {
+        guard mode == "guided", !guidedContainer.isHidden else { return }
+        let point = gesture.location(in: guidedContainer)
+        switch gesture.state {
+        case .began:
+            disablePDFKitGesturesForGuided()
+            guidedPinchBlockedSwipe = true
+            let visible = guidedImage.layer.presentation()?.frame ?? guidedImage.frame
+            guidedImage.layer.removeAllAnimations()
+            guidedImage.frame = visible
+            guidedPinchStart = visible
+            guidedPinchAnchor = point
+            guidedZoom.current = visible
+            dimView.setHole(nil, animated: false)
+        case .changed:
+            guard guidedPinchStart.width > 0 else { return }
+            guidedImage.frame = guidedZoom.pinch(start: guidedPinchStart, factor: gesture.scale,
+                                                 from: guidedPinchAnchor, to: point,
+                                                 viewport: guidedContainer.bounds.size)
+        case .ended, .cancelled, .failed:
+            let wasZooming = guidedPinchStart.width > 0
+            guidedPinchStart = .zero
+            guard wasZooming else { return }
+            _ = guidedZoom.finish()
+            if !guidedZoom.active {
+                let base = guidedZoom.base
+                UIView.animate(withDuration: 0.2) { self.guidedImage.frame = base }
+                restoreGuidedDim()
+            }
+            // Ignore any one-finger remainder of this pinch.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.pageSwipe?.state != .began && self.pageSwipe?.state != .changed {
+                    self.guidedPinchBlockedSwipe = false
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    /// PDFKit sits underneath the Guided image. Keep its own pinch and pan
+    /// from moving the hidden view while Guided View is showing.
+    private func disablePDFKitGesturesForGuided() {
+        func disable(_ v: UIView, _ disabled: Bool) {
+            for g in v.gestureRecognizers ?? [] {
+                if g === guidedPinch || g === pageSwipe { continue }
+                if g is UIPinchGestureRecognizer || v is UIScrollView && g === (v as? UIScrollView)?.panGestureRecognizer {
+                    if disabled && g.isEnabled {
+                        g.isEnabled = false
+                        disabledGuidedGestures.add(g)
+                    }
+                }
+            }
+            for c in v.subviews { disable(c, disabled) }
+        }
+        disable(pdfView, true)
+    }
+
+    private func restorePDFKitGesturesAfterGuided() {
+        for case let g as UIGestureRecognizer in disabledGuidedGestures.allObjects {
+            g.isEnabled = true
+        }
+        disabledGuidedGestures.removeAllObjects()
+    }
+
+    private func restoreGuidedDim() {
+        guidedZoomKey = nil
+        guidedZoom.active = false
+        frameCurrentStep()
+    }
+
+    private func resetGuidedZoomBeforeStep() {
+        if mode == "guided", guidedZoom.active || guidedZoom.current != guidedZoom.base {
+            guidedZoom.active = false
+            guidedZoom.current = guidedZoom.base
+        }
+    }
+
     private func stepForward() {
+        resetGuidedZoomBeforeStep()
         guard let doc = pdfDocument, let cur = pdfView.currentPage else { return }
         let idx = doc.index(for: cur)
         if let steps = stepsByPage[idx], panelIndex < steps.panels.count - 1 {
@@ -1237,6 +1331,7 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     private func stepBackward() {
+        resetGuidedZoomBeforeStep()
         guard let doc = pdfDocument, let cur = pdfView.currentPage else { return }
         let idx = doc.index(for: cur)
         if panelIndex > 0 {
@@ -1460,6 +1555,19 @@ final class OfflineComicReaderViewController: UIViewController {
         }
         guidedContainer.isHidden = false
 
+        let zoomKey = "\(ObjectIdentifier(page).hashValue):\(idx):\(mode):\(panelIndex):\(fill):\(r.x):\(r.y):\(r.w):\(r.h)"
+        // A layout pass on the same panel keeps the reader's pinch zoom.
+        // Any other panel, page, or mode starts at that panel's fit.
+        if mode == "guided", guidedZoom.active, !wasHidden,
+           guidedZoomKey == zoomKey, guidedZoomViewport == guidedContainer.bounds.size {
+            guidedContainer.frame = pdfView.frame
+            dimView.frame = pdfView.frame
+            return
+        }
+        guidedZoomKey = zoomKey
+        guidedZoomViewport = guidedContainer.bounds.size
+        guidedZoom.reset(to: target)
+
         let hole: CGRect? = full ? nil : CGRect(
             x: tx + r.x * pw * scale + Double(pdfView.frame.minX),
             y: ty + r.y * ph * scale + Double(pdfView.frame.minY),
@@ -1487,6 +1595,8 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     private func hideGuidedPage() {
+        guidedZoom = KHGuidedPinchZoom()
+        guidedZoomKey = nil
         guidedContainer.isHidden = true
         guidedPage = nil
         guidedImage.image = nil
@@ -1930,7 +2040,16 @@ final class OfflineComicReaderViewController: UIViewController {
             swipeStartedAt = Date().timeIntervalSince1970
             fillPanStart = guidedImage.frame
             fillPanMoved = false
+            guidedPanStartZoomed = mode == "guided" && (guidedZoom.active || guidedPinchBlockedSwipe)
         case .changed:
+            if mode == "guided", guidedPanStartZoomed || guidedPinchBlockedSwipe || guidedZoom.active {
+                guidedPanStartZoomed = true
+                if guidedZoom.active && !guidedPinchBlockedSwipe {
+                    guidedImage.frame = guidedZoom.pan(start: fillPanStart, translation: t,
+                                                       viewport: guidedContainer.bounds.size)
+                }
+                return
+            }
             if canPan {
                 var f = fillPanStart
                 f.origin.x += t.x
@@ -1942,6 +2061,13 @@ final class OfflineComicReaderViewController: UIViewController {
                 fillPanMoved = true
             }
         case .ended:
+            if guidedPanStartZoomed || (mode == "guided" && (guidedPinchBlockedSwipe || guidedZoom.active)) {
+                guidedPanStartZoomed = false
+                if guidedPinch.state != .began && guidedPinch.state != .changed {
+                    guidedPinchBlockedSwipe = false
+                }
+                return
+            }
             let dx = t.x, dy = t.y
             let dt = Date().timeIntervalSince1970 - swipeStartedAt
             guard abs(dx) > 40, abs(dx) > 1.5 * abs(dy) else { return }
@@ -1958,6 +2084,11 @@ final class OfflineComicReaderViewController: UIViewController {
             }
             releaseResumeHold()
             if dx < 0 { nextTapped() } else { prevTapped() }
+        case .cancelled, .failed:
+            guidedPanStartZoomed = false
+            if guidedPinch.state != .began && guidedPinch.state != .changed {
+                guidedPinchBlockedSwipe = false
+            }
         default:
             break
         }
@@ -2017,9 +2148,26 @@ final class OfflineComicReaderViewController: UIViewController {
 extension OfflineComicReaderViewController: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if guidedPinchGestureInvolved(gestureRecognizer, otherGestureRecognizer) { return mode != "guided" }
         if gestureRecognizer.view === pageSlider || otherGestureRecognizer.view === pageSlider { return true }
         if gestureRecognizer.view === stripScroll || otherGestureRecognizer.view === stripScroll { return true }
         return gestureRecognizer === pageSwipe || otherGestureRecognizer === pageSwipe
+    }
+
+    private func guidedPinchGestureInvolved(_ a: UIGestureRecognizer, _ b: UIGestureRecognizer) -> Bool {
+        guard a === guidedPinch || b === guidedPinch else { return false }
+        let other = a === guidedPinch ? b : a
+        if other === pageSwipe { return false }
+        return true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === guidedPinch {
+            guard mode == "guided", !guidedContainer.isHidden else { return false }
+            disablePDFKitGesturesForGuided()
+            return true
+        }
+        return true
     }
 }
 

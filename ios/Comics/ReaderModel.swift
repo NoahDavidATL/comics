@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 // MARK: - Online reader model (Phase 3, Dec 30 2026)
 //
@@ -442,4 +445,65 @@ enum KHCurlLeafAlignment { case center, spineRight, spineLeft }
 func khCurlLeafAlignment(leafIndex: Int, leafCount: Int) -> KHCurlLeafAlignment {
     guard leafCount == 2 else { return .center }
     return leafIndex == 0 ? .spineRight : .spineLeft
+}
+
+// MARK: - Guided View pinch zoom
+
+/// Pinch zoom for the Guided View panel, matching the web reader: zoom in up
+/// to 6x the panel fit, and pinch back out no further than the panel fit.
+struct KHGuidedPinchZoom {
+    var base: CGRect = .zero
+    var current: CGRect = .zero
+    var active = false
+
+    static let maxZoom: CGFloat = 6
+
+    static func clamp(_ frame: CGRect, viewport: CGSize) -> CGRect {
+        guard viewport.width > 0, viewport.height > 0 else { return frame }
+        var f = frame
+        // As on the web: a page larger than the screen covers it; a smaller
+        // page stays inside the screen.
+        f.origin.x = min(max(f.origin.x, min(0, viewport.width - f.width)), max(0, viewport.width - f.width))
+        f.origin.y = min(max(f.origin.y, min(0, viewport.height - f.height)), max(0, viewport.height - f.height))
+        return f
+    }
+
+    mutating func reset(to frame: CGRect) {
+        base = frame
+        current = frame
+        active = false
+    }
+
+    mutating func pinch(start: CGRect, factor: CGFloat, from anchor: CGPoint,
+                        to midpoint: CGPoint, viewport: CGSize) -> CGRect {
+        guard base.width > 0, base.height > 0, start.width > 0,
+              factor.isFinite, factor > 0 else { return current }
+        let requested = start.width * factor / base.width
+        let zoom = min(max(requested, 1), Self.maxZoom)
+        let width = base.width * zoom
+        let height = base.height * zoom
+        let k = width / start.width
+        let f = CGRect(x: midpoint.x - (anchor.x - start.origin.x) * k,
+                       y: midpoint.y - (anchor.y - start.origin.y) * k,
+                       width: width, height: height)
+        current = Self.clamp(f, viewport: viewport)
+        active = zoom > 1.02
+        return current
+    }
+
+    mutating func pan(start: CGRect, translation: CGPoint, viewport: CGSize) -> CGRect {
+        guard active else { return current }
+        current = Self.clamp(start.offsetBy(dx: translation.x, dy: translation.y), viewport: viewport)
+        return current
+    }
+
+    /// Settle on the panel fit if the pinch ended there.
+    mutating func finish() -> Bool {
+        if !active {
+            let changed = current != base
+            current = base
+            return changed
+        }
+        return false
+    }
 }
