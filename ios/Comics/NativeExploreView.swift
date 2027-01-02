@@ -4200,6 +4200,7 @@ struct NativeEventView: View {
         .background(khBG)
         .navigationTitle(event.map { khEvName($0) } ?? "Event")
         .navigationBarTitleDisplayMode(.inline)
+        .khLandscapeDetailHeader()
         .task(id: "\(id)|\(store.events.count)|\(store.iixRaw != nil)|\(store.series.count)") {
             // Item H #4: this was a one-shot .task — if the
             // events/iix datasets hadn't landed when the page
@@ -4233,6 +4234,50 @@ struct NativeEventView: View {
         }
     }
 
+    private func eventCharacterRx(_ name: String) -> String? {
+        if let c = store.kdChars.first(where: { $0.name == name }) {
+            return c.rx.isEmpty ? name : c.rx
+        }
+        if store.r9CharFacts[name] != nil || store.r9Teams[name] != nil || store.r9CharNames.contains(name) {
+            return name
+        }
+        return nil
+    }
+
+    private func eventMeta(_ event: KHEvent) -> some View {
+        var names = event.b.filter { !$0.isEmpty }
+        if names.count > 1 { names = names.filter { $0 != "DC" } }
+        return KHFlowLayout(spacing: 0) {
+            if names.isEmpty {
+                Text(event.pub)
+            } else {
+                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                    HStack(spacing: 0) {
+                        if index > 0 { Text(", ") }
+                        if let rx = eventCharacterRx(name) {
+                            Button {
+                                if !router.presentShelfModal(name: name, rx: rx, kind: "char") {
+                                    router.openFromNativeExplore(["kind": "char", "name": name, "rx": rx]) { _ in }
+                                }
+                            } label: {
+                                Text(name)
+                                    .underline()
+                                    .foregroundStyle(Color(red: 107 / 255, green: 184 / 255, blue: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens the " + name + " page")
+                        } else {
+                            Text(name)
+                        }
+                    }
+                }
+            }
+            Text(" Event · " + khEventYearsText(event))
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Color(red: 185 / 255, green: 183 / 255, blue: 192 / 255))
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let event {
@@ -4246,24 +4291,10 @@ struct NativeEventView: View {
                         // Item 36: the web's evYears — one
                         // year or an en-dash range, never
                         // "2025, 2025".
-                        Text(event.pub + " Event · " + khEventYearsText(event))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.65))
+                        eventMeta(event)
                         Text(event.n)
                             .font(.title2.bold())
                             .foregroundStyle(.white)
-                        if !event.b.isEmpty {
-                            HStack(spacing: 6) {
-                                ForEach(event.b, id: \.self) { badge in
-                                    Text(badge)
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(Color.white.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(.white.opacity(0.9))
-                                }
-                            }
-                        }
                         if !event.full {
                             Text("Core issues (no full sourced order yet)")
                                 .font(.subheadline)
@@ -4282,15 +4313,6 @@ struct NativeEventView: View {
                         // (the web's creatorLinks) — both were
                         // missing here.
                         if let pitch {
-                            Text(khShowcasePill(pitch, seriesName: nil,
-                                                seriesCount: pitch.n,
-                                                seriesFile: nil, eventNames: []))
-                                .textCase(.uppercase)
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.white.opacity(0.2), in: Capsule())
-                                .foregroundStyle(.white)
                             if !pitch.cr.isEmpty {
                                 KHCredText(text: pitch.cr, names: creatorNames)
                                     .font(.caption)
@@ -4385,11 +4407,20 @@ struct NativeEventView: View {
                     .foregroundStyle(.white)
                 Spacer()
                 if let event, event.o.contains(where: { $0.kind != "c" }) {
-                    Toggle("Include Tie-Ins", isOn: $includeTieIns)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .fixedSize()
-                        .tint(.white)
+                    Button { includeTieIns.toggle() } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: includeTieIns ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 20))
+                                .foregroundStyle(includeTieIns ? Color.white : Color.white.opacity(0.7))
+                            Text("Include Tie-Ins").font(.system(size: 14)).foregroundStyle(.white)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Include Tie-Ins")
+                    .accessibilityValue(includeTieIns ? "On" : "Off")
+                    .accessibilityAddTraits(includeTieIns ? [.isSelected] : [])
                 }
                 if ownPaths.count > 1 {
                     Button {
