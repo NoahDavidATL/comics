@@ -13,7 +13,7 @@ concurrency:
 jobs:
   testflight:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -73,9 +73,7 @@ jobs:
         working-directory: ios
         run: |
           # UI gate before archive/upload. Prefer an iPhone Duo simulator.
-          # The test rotates to landscape and fails when the Home showcase
-          # is stacked, using the laid-out window size (open Duo landscape
-          # content beside the right rail is about 930x720pt).
+          # The test lays out Home at open Duo landscape size and fails if stacked.
           LIST=$(xcrun simctl list devices available)
           UDID=$(echo "$LIST" | grep -i 'duo' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()' || true)
           if [ -z "$UDID" ]; then
@@ -84,8 +82,47 @@ jobs:
           echo "Landscape layout test on simulator $UDID"
           echo "$LIST" | grep "$UDID" || true
           test -n "$UDID"
-          xcodebuild test             -project Comics.xcodeproj             -scheme ComicsScreenshots             -destination "platform=iOS Simulator,id=$UDID"             -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests             CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/landscape-test.log
-          test_status=${PIPESTATUS[0]}
+          DERIVED="$RUNNER_TEMP/comics-testflight-landscape"
+          xcodebuild build-for-testing -quiet \
+            -project Comics.xcodeproj \
+            -scheme ComicsScreenshots \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=NO
+          test_status=1
+          for attempt in 1 2 3; do
+            if [ "$attempt" -gt 1 ]; then
+              xcrun simctl shutdown "$UDID" 2>/dev/null || true
+            fi
+            xcrun simctl shutdown all 2>/dev/null || true
+            xcrun simctl boot "$UDID" 2>/dev/null || true
+            xcrun simctl bootstatus "$UDID" -b || true
+            APP=$(find "$DERIVED/Build/Products" -maxdepth 2 -name Comics.app -type d | head -1)
+            test -n "$APP"
+            xcrun simctl install "$UDID" "$APP"
+            xcrun simctl launch "$UDID" "$COMICS_BUNDLE_ID" || true
+            sleep 8
+            xcrun simctl terminate "$UDID" "$COMICS_BUNDLE_ID" 2>/dev/null || true
+            set +e
+            xcodebuild test-without-building \
+              -project Comics.xcodeproj \
+              -scheme ComicsScreenshots \
+              -destination "platform=iOS Simulator,id=$UDID" \
+              -derivedDataPath "$DERIVED" \
+              -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests \
+              -parallel-testing-enabled NO \
+              -collect-test-diagnostics never \
+              CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/landscape-test.log
+            test_status=${PIPESTATUS[0]}
+            set -e
+            if [ "$test_status" = "0" ]; then break; fi
+            # Retry only when the simulator could not start the UI test runner.
+            if grep -Eq "failed to initialize for UI testing|Failed to initialize for UI testing|Timed out waiting for AX loaded notification|Timed out while evaluating UI query" /tmp/landscape-test.log; then
+              echo "Simulator UI test runner failed on attempt $attempt."
+              continue
+            fi
+            break
+          done
           test "$test_status" = "0"
           grep -Eq "Test Case .*HomeHeroLandscapeLayoutTests testLandscapeShowcaseIsTwoColumns.*passed" /tmp/landscape-test.log
 
