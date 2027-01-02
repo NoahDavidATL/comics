@@ -87,7 +87,7 @@ func KHMenuLabel(_ title: String, _ icon: KHActionIcon) -> Label<Text, Image> {
     Label {
         Text(title)
     } icon: {
-        Image(uiImage: icon.uiImage(size: 26, ring: true))
+        Image(uiImage: icon.uiImage(size: 22))
     }
 }
 
@@ -112,7 +112,7 @@ struct KHActionLabel: View {
 @MainActor
 enum KHRatingImage {
     static func make(_ icon: KHActionIcon, selected: Bool) -> UIImage {
-        let image = icon.uiImage(size: 30, ring: true)
+        let image = icon.uiImage(size: 26)
         guard selected else { return image }
         let green = UIColor(red: 52 / 255, green: 199 / 255, blue: 89 / 255, alpha: 1)
         return image.withTintColor(green, renderingMode: .alwaysOriginal)
