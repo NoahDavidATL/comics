@@ -2106,9 +2106,20 @@ extension OfflineComicReaderViewController {
         updateCurlVisibility(resync: true)
     }
 
+    /// The curl host covers the full screen (clear of the closed-Duo rail) so a
+    /// zoomed spread can pan across the whole screen. The curl controller then
+    /// sizes the page itself to the page bounds.
+    private func curlHostFrame() -> CGRect {
+        let rail = readerRailInsets()
+        let sides = khReaderPageSideInsets(safeLeft: view.safeAreaInsets.left,
+                                           safeRight: view.safeAreaInsets.right,
+                                           railLeft: rail.left, railRight: rail.right)
+        return view.bounds.inset(by: UIEdgeInsets(top: 0, left: sides.left, bottom: 0, right: sides.right))
+    }
+
     fileprivate func layoutCurl() {
         guard let curl = curlController else { return }
-        let frame = pdfView.frame
+        let frame = curlHostFrame()
         if curl.view.frame != frame, frame.width > 0 {
             curl.view.frame = frame
             if !curl.view.isHidden { curl.invalidateLayout() }
@@ -2126,7 +2137,7 @@ extension OfflineComicReaderViewController {
         pdfView.alpha = active ? 0 : 1
         pdfView.isUserInteractionEnabled = !active
         guard active else { return }
-        curl.view.frame = view.bounds.inset(by: UIEdgeInsets(top: 0, left: pdfLeading?.constant ?? 0, bottom: 0, right: -(pdfTrailing?.constant ?? 0)))
+        curl.view.frame = curlHostFrame()
         let duo = duoActiveNow()
         let duoChanged = curl.duo != duo
         curl.setDuo(duo)
