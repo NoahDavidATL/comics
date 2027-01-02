@@ -2807,7 +2807,7 @@ func khCfIssueSuffix(_ name: String) -> String {
     return " #" + name[r].dropFirst().trimmingCharacters(in: .whitespaces)
 }
 
-private enum KHTimelineColors {
+enum KHTimelineColors {
     static let gold = Color(red: 201/255, green: 162/255, blue: 39/255)
     static let goldText = Color(red: 212/255, green: 175/255, blue: 55/255)
     static let goldNumber = Color(red: 43/255, green: 33/255, blue: 5/255)
