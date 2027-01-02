@@ -134,7 +134,7 @@ final class KHBackToTop {
             seen.insert(id)
             if observations[id]?.scroll.value !== scroll {
                 observations[id]?.observation.invalidate()
-                let observation = scroll.observe(.contentOffset, options: [.new]) { [weak self] sv, _ in
+                let observation = scroll.observe(\UIScrollView.contentOffset, options: [.new]) { [weak self] sv, _ in
                     guard Thread.isMainThread else {
                         Task { @MainActor in self?.scan() }
                         return
