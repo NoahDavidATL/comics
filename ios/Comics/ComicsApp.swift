@@ -48,7 +48,17 @@ struct ComicsApp: App {
 
     var body: some Scene {
         WindowGroup {
-            KHComicsRootSwitch()
+            Group {
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("-ComicsDropCloseScreenshot") {
+                    KHDropCloseScreenshotRoot()
+                } else {
+                    KHComicsRootSwitch()
+                }
+                #else
+                KHComicsRootSwitch()
+                #endif
+            }
                 .background(Color(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 15.0 / 255.0))
                 .preferredColorScheme(.dark)
                 .task {
