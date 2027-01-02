@@ -182,7 +182,12 @@ struct NativeCuratedOrderView: View {
             KHCharCoverFlowItem(id: ch.id, title: ch.t, years: ch.y, total: ch.items.count,
                                 coverURL: ch.cover.flatMap { store.coverCardURL(path: $0) ?? store.coverURL(path: $0) })
         }
-        let start = chs.firstIndex { !$0.done } ?? 0
+        var start = chs.firstIndex { !$0.done } ?? 0
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-ComicsCoverFlowStartSecond") && chs.count > 1 {
+            start = 1
+        }
+        #endif
         return Group {
             if !items.isEmpty {
                 KHRunsCoverFlow(items: items, startIndex: start) { item in
