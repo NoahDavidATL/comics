@@ -746,9 +746,20 @@ final class NativeSearchStore: ObservableObject {
                 current.heroFocalY = ed.heroFocalY
                 current.hero2FocalY = ed.hero2FocalY
                 for (id, pitch) in ed.pitches {
-                    if let existing = current.pitches[id], existing.focalY != pitch.focalY {
-                        current.pitches[id]?.focalY = pitch.focalY
-                        changed = true
+                    if let existing = current.pitches[id] {
+                        if existing.focalY != pitch.focalY {
+                            current.pitches[id]?.focalY = pitch.focalY
+                            changed = true
+                        }
+                        // Labels can also be republished within the same edition.
+                        if existing.showcaseTag != pitch.showcaseTag ||
+                           existing.showcasePill != pitch.showcasePill ||
+                           existing.seriesCount != pitch.seriesCount {
+                            current.pitches[id]?.showcaseTag = pitch.showcaseTag
+                            current.pitches[id]?.showcasePill = pitch.showcasePill
+                            current.pitches[id]?.seriesCount = pitch.seriesCount
+                            changed = true
+                        }
                     }
                 }
                 if changed {

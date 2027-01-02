@@ -184,6 +184,12 @@ struct KHPitch: Equatable {
     /// numbered Sources links on the series page.
     var src: [String] = []
     var focalY: Double? = nil
+    /// Published showcase kind (SERIES, ISSUE, BOOK, EVENT).
+    /// The existing tag field is the pitch's separate tagline.
+    var showcaseTag: String? = nil
+    var seriesCount: Int? = nil
+    /// Full published pill, including the franchise label.
+    var showcasePill: String? = nil
 }
 
 struct KHReadState: Equatable {
@@ -3394,6 +3400,10 @@ func khShowcaseLabel(_ p: KHPitch, seriesName: String?) -> String {
 /// tagOf(p): EVENT / SERIES / ISSUE / BOOK, the web's rule.
 func khTagOf(_ p: KHPitch, seriesName: String?, seriesCount: Int,
              seriesFile: String?, eventNames: Set<String>) -> String {
+    if let published = p.showcaseTag?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !published.isEmpty {
+        return published
+    }
     let base = seriesName ?? ((p.dir as NSString).lastPathComponent)
     var n = khShowcasePlain(base).lowercased()
     n = n.replacingOccurrences(of: #"\s*\((?:19|20)\d\d[^)]*\)\s*$"#,
@@ -3405,6 +3415,20 @@ func khTagOf(_ p: KHPitch, seriesName: String?, seriesCount: Int,
     }
     if p.oneShot { return "SERIES" }
     if seriesCount > 1 { return "SERIES" }
+    if let publishedCount = p.seriesCount, publishedCount > 0 {
+        if publishedCount > 1 { return "SERIES" }
+    } else if seriesCount <= 0 && !p.ev {
+        // Older editions already carry the count, even when Home has
+        // not loaded the library. Mirror the count shown beside the pill.
+        if p.n > 1 { return "SERIES" }
+        for part in p.kicker.split(separator: "\u{00B7}") {
+            let text = part.trimmingCharacters(in: .whitespaces)
+            if text.range(of: #"^(?:[2-9]|[1-9][0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)\s+(?:issues|books|omnibuses)$"#,
+                          options: [.regularExpression, .caseInsensitive]) != nil {
+                return "SERIES"
+            }
+        }
+    }
     let file = ((seriesFile ?? p.path) as NSString).lastPathComponent
     return file.range(of: #"#\s*\d"#, options: .regularExpression) != nil ? "ISSUE" : "BOOK"
 }
@@ -3413,6 +3437,10 @@ func khTagOf(_ p: KHPitch, seriesName: String?, seriesCount: Int,
 /// ends with the kind word.
 func khShowcasePill(_ p: KHPitch, seriesName: String?, seriesCount: Int,
                     seriesFile: String?, eventNames: Set<String>) -> String {
+    if let published = p.showcasePill?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !published.isEmpty {
+        return published
+    }
     let kind = khTagOf(p, seriesName: seriesName, seriesCount: seriesCount,
                        seriesFile: seriesFile, eventNames: eventNames)
     let lab = khShowcaseLabel(p, seriesName: seriesName)
@@ -3420,6 +3448,40 @@ func khShowcasePill(_ p: KHPitch, seriesName: String?, seriesCount: Int,
     let tail = lab.split(separator: " ").last.map { $0.lowercased() } ?? ""
     if tail == kind.lowercased() { return lab }
     return lab + " " + kind
+}
+
+/// Find a showcase's library series even when the saved directory differs
+/// only by a trailing slash, the comics root prefix, or Unicode encoding.
+func khShowcaseLibrarySeries<T>(_ p: KHPitch, byDir: [String: T]) -> T? {
+    if byDir.isEmpty { return nil }
+    var candidates: [String] = []
+    if !p.dir.isEmpty {
+        var d = p.dir
+        while d.count > 1 && d.hasSuffix("/") { d.removeLast() }
+        candidates.append(d)
+        if !d.hasPrefix("/") {
+            candidates.append("/Documents/Fun & Games/Comics/" + d)
+        }
+    }
+    if !p.path.isEmpty {
+        var parent = (p.path as NSString).deletingLastPathComponent
+        if !parent.isEmpty && !parent.hasPrefix("/") {
+            parent = "/Documents/Fun & Games/Comics/" + parent
+        }
+        if !parent.isEmpty && !candidates.contains(parent) { candidates.append(parent) }
+    }
+    for c in candidates {
+        if let hit = byDir[c] { return hit }
+    }
+    let normalized = Set(candidates.map { $0.precomposedStringWithCanonicalMapping.lowercased() })
+    for (key, value) in byDir {
+        var k = key
+        while k.count > 1 && k.hasSuffix("/") { k.removeLast() }
+        if normalized.contains(k.precomposedStringWithCanonicalMapping.lowercased()) {
+            return value
+        }
+    }
+    return nil
 }
 
 /// The hero tag line's meta text (heroHtml): the kicker with
@@ -3624,7 +3686,10 @@ func khPitchFromJSON(_ raw: Any) -> KHPitch {
                    sheetOnly: khJBool(p["sheetOnly"]),
                    new: khJStr(p["new"]),
                    src: khJArr(p["src"]).compactMap { khJStr($0) },
-                   focalY: khFocalY(p["focalY"]))
+                   focalY: khFocalY(p["focalY"]),
+                   showcaseTag: p["showcaseTag"] as? String,
+                   seriesCount: p["seriesCount"] != nil ? khJInt(p["seriesCount"]) : nil,
+                   showcasePill: p["showcasePill"] as? String)
 }
 
 func khEditionCardFromJSON(_ raw: Any) -> KHEditionCard {

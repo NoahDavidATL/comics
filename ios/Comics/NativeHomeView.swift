@@ -1356,7 +1356,7 @@ struct HeroCardView: View {
     /// the franchise label + kind, e.g. "Fantastic Four
     /// Series" for the FF one-shot.
     private var pill: String {
-        let s = snapshot.byDir[pitch.dir]
+        let s = snapshot.byDir[pitch.dir] ?? khShowcaseLibrarySeries(pitch, byDir: snapshot.byDir)
         return khShowcasePill(pitch, seriesName: s?.n, seriesCount: s?.c ?? 0,
                               seriesFile: s?.f, eventNames: snapshot.eventNames)
     }
@@ -2600,6 +2600,18 @@ struct EditionHeroView: View {
     /// no series counts, so series: nil.
     private var metaText: String { khHeroMetaText(pitch, series: nil) }
 
+    /// Use the published label, falling back to the library and the
+    /// edition pitch's own count for editions published before that label.
+    private var editionPill: String {
+        let needsLibrary = (pitch.showcaseTag ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (pitch.showcasePill ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let s = needsLibrary ? khShowcaseLibrarySeries(pitch, byDir: store.byDir) : nil
+        return khShowcasePill(pitch, seriesName: s?.n, seriesCount: s?.c ?? 0,
+                              seriesFile: s?.f,
+                              eventNames: needsLibrary && !store.kdEvents.isEmpty
+                                ? Set(store.kdEvents.map { $0.name.lowercased() }) : [])
+    }
+
     /// The hero's open action: the native series page,
     /// web-layer fallback (the Start button's route).
     private func openHero() {
@@ -2658,8 +2670,7 @@ struct EditionHeroView: View {
         VStack(alignment: .leading, spacing: 8) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
-                            Text(khShowcasePill(pitch, seriesName: nil, seriesCount: 0,
-                                                seriesFile: nil, eventNames: []))
+                            Text(editionPill)
                                 .textCase(.uppercase)
                                 .font(.caption2.weight(.bold))
                                 // Item N: one line, always.
@@ -2681,8 +2692,7 @@ struct EditionHeroView: View {
                             .fixedSize(horizontal: true, vertical: false)
                         }
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(khShowcasePill(pitch, seriesName: nil, seriesCount: 0,
-                                                seriesFile: nil, eventNames: []))
+                            Text(editionPill)
                                 .textCase(.uppercase)
                                 .font(.caption2.weight(.bold))
                                 // Item N: one line, always.
