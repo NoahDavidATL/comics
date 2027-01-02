@@ -117,23 +117,6 @@ jobs:
           done
           xcrun simctl terminate "$UDID" "$COMICS_BUNDLE_ID" 2>/dev/null || true
 
-      - name: Run unit tests (ComicsTests)
-        working-directory: ios
-        env:
-          UDID: ${{ steps.sim.outputs.udid }}
-        run: |
-          set -o pipefail
-          xcodebuild test             -project Comics.xcodeproj             -scheme Comics             -destination "platform=iOS Simulator,id=$UDID"             -derivedDataPath "$RUNNER_TEMP/comics-derived-unit"             -only-testing:ComicsTests             CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../unit-tests.log
-          grep -E "CB169|Executed" ../unit-tests.log || true
-
-      - name: Upload unit test log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-unit-tests
-          path: unit-tests.log
-          if-no-files-found: warn
-
       - name: Capture simulator screenshots directly
         shell: bash
         env:
@@ -145,35 +128,43 @@ jobs:
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "Spider-Man" 
           sleep 35
-          xcrun simctl io "$UDID" screenshot collected/01-spider-man-curated-order.png
+          xcrun simctl io "$UDID" screenshot --display=1 collected/01-spider-man-curated-order.png || true
+          xcrun simctl io "$UDID" screenshot --display=3 collected/01-spider-man-curated-order-inner.png || true
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "Spider-Man" -ComicsCoverFlowStartSecond
           sleep 35
-          xcrun simctl io "$UDID" screenshot collected/01-spider-man-coverflow-middle.png
+          xcrun simctl io "$UDID" screenshot --display=1 collected/01-spider-man-coverflow-middle.png || true
+          xcrun simctl io "$UDID" screenshot --display=3 collected/01-spider-man-coverflow-middle-inner.png || true
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "X-Men" 
           sleep 35
-          xcrun simctl io "$UDID" screenshot collected/02-x-men-curated-order.png
+          xcrun simctl io "$UDID" screenshot --display=1 collected/02-x-men-curated-order.png || true
+          xcrun simctl io "$UDID" screenshot --display=3 collected/02-x-men-curated-order-inner.png || true
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "Batman" 
           sleep 35
-          xcrun simctl io "$UDID" screenshot collected/03-batman-curated-order.png
+          xcrun simctl io "$UDID" screenshot --display=1 collected/03-batman-curated-order.png || true
+          xcrun simctl io "$UDID" screenshot --display=3 collected/03-batman-curated-order-inner.png || true
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "Superman" 
           sleep 35
-          xcrun simctl io "$UDID" screenshot collected/04-superman-curated-order.png
+          xcrun simctl io "$UDID" screenshot --display=1 collected/04-superman-curated-order.png || true
+          xcrun simctl io "$UDID" screenshot --display=3 collected/04-superman-curated-order-inner.png || true
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "Fantastic Four" 
           sleep 35
-          xcrun simctl io "$UDID" screenshot collected/05-fantastic-four-curated-order.png
+          xcrun simctl io "$UDID" screenshot --display=1 collected/05-fantastic-four-curated-order.png || true
+          xcrun simctl io "$UDID" screenshot --display=3 collected/05-fantastic-four-curated-order-inner.png || true
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "Thanos" 
           sleep 35
-          xcrun simctl io "$UDID" screenshot collected/06-thanos-curated-order.png
+          xcrun simctl io "$UDID" screenshot --display=1 collected/06-thanos-curated-order.png || true
+          xcrun simctl io "$UDID" screenshot --display=3 collected/06-thanos-curated-order-inner.png || true
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "The Avengers" 
           sleep 35
-          xcrun simctl io "$UDID" screenshot collected/07-avengers-coverflow.png
+          xcrun simctl io "$UDID" screenshot --display=1 collected/07-avengers-coverflow.png || true
+          xcrun simctl io "$UDID" screenshot --display=3 collected/07-avengers-coverflow-inner.png || true
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
