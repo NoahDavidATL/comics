@@ -673,7 +673,7 @@ struct NativeSearchView: View {
                 }
                 Spacer(minLength: 0)
                 if let path = row.issuePath, OfflineComicStore.shared.has(path) {
-                    Image(systemName: "arrow.down.circle.fill")
+                    KHFAIcon(def: KHActionIcon.downloaded.glyph, height: 12)
                         .foregroundStyle(.secondary)
                 }
             }
