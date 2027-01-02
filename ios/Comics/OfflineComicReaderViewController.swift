@@ -1117,6 +1117,8 @@ final class OfflineComicReaderViewController: UIViewController {
         let zoomed = pdfView.scaleFactor > fit * 1.02
         if zoomed != userZoomed {
             userZoomed = zoomed
+            // Keep the pinch scale while the PDF view grows to the full width.
+            pdfView.autoScales = !zoomed
             view.setNeedsLayout()
         }
         if !zoomed && didFitOnce && pdfView.scaleFactor < fit * 0.98 {
