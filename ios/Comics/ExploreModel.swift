@@ -1647,6 +1647,7 @@ func khCuratedHeroForGroup(_ name: String, heroes: [String]) -> String? {
     }
     let k = key(name)
     guard !k.isEmpty else { return nil }
-    return heroes.sorted().first { key($0) == k }
+    let kt = k.hasPrefix("the") ? String(k.dropFirst(3)) : k
+    return heroes.sorted().first { let hk = key($0); return hk == k || (!kt.isEmpty && (hk.hasPrefix("the") ? String(hk.dropFirst(3)) : hk) == kt) }
 }
 
