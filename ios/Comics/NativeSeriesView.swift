@@ -431,7 +431,7 @@ struct NativeSeriesView: View {
             Button {
                 store.toggleSaved(dir: dir)
             } label: {
-                KHFAIcon(def: isSaved ? KHFA.check : KHFA.plus, height: 15)
+                KHFAIcon(def: isSaved ? KHActionIcon.saved.glyph : KHActionIcon.add.glyph, height: 15)
                     .modifier(KHSeriesActionRing(size: seriesReadHeight))
             }
             .buttonStyle(.plain)
@@ -464,12 +464,12 @@ struct NativeSeriesView: View {
                     // spinner instead.
                     Group {
                         if OfflineComicStore.shared.has(curPath) {
-                            KHFAIcon(def: KHFA.check, height: 16)
+                            KHFAIcon(def: KHActionIcon.downloaded.glyph, height: 16)
                         } else if dlStartedFor == curPath {
                             ProgressView()
                                 .tint(.white)
                         } else {
-                            KHFAIcon(def: KHFA.arrowDown, height: 16)
+                            KHFAIcon(def: KHActionIcon.download.glyph, height: 16)
                         }
                     }
                     .modifier(KHSeriesActionRing(
@@ -810,7 +810,7 @@ struct KHSeriesDetailsSheet: View {
             }
             Spacer()
             if OfflineComicStore.shared.has(book.path) {
-                KHFAIcon(def: KHFA.arrowDown, height: 13)
+                KHFAIcon(def: KHActionIcon.download.glyph, height: 13)
                     .foregroundStyle(.white.opacity(0.55))
             }
             if state?.done == true {
@@ -1090,7 +1090,7 @@ struct NativeIssueView: View {
                             smart: false, pages: nil))
                 } label: {
                     HStack(spacing: 6) {
-                        KHFAIcon(def: KHFA.arrowDown, height: 13)
+                        KHFAIcon(def: KHActionIcon.download.glyph, height: 13)
                         Text("Download").font(.subheadline.weight(.semibold))
                     }
                 }

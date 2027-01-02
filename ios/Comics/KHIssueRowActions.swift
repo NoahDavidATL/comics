@@ -101,9 +101,9 @@ struct KHIssueRowBlock: View {
             if next != dl { dl = next }
         }
         .confirmationDialog(book.t, isPresented: $showDoneMenu, titleVisibility: .visible) {
-            Button("Read") { onOpen(book.path) }
-            Button("Delete Download", role: .destructive) { confirmDelete = true }
-            Button("Cancel", role: .cancel) {}
+            Button { onOpen(book.path) } label: { KHMenuLabel("Read", .read) }
+            Button(role: .destructive) { confirmDelete = true } label: { KHMenuLabel("Delete Download", .remove) }
+            Button(role: .cancel) {} label: { KHMenuLabel("Cancel", .cancel) }
         }
         .alert("Delete \(book.t) from this device?", isPresented: $confirmDelete) {
             Button("Delete Download", role: .destructive) {
@@ -179,7 +179,7 @@ struct KHIssueRowBlock: View {
                 store.toggleSavedBook(path: book.path)
             } label: {
                 KHRowRing {
-                    KHFAIcon(def: onList ? KHFA.check : KHFA.plus, height: 13)
+                    KHFAIcon(def: onList ? KHActionIcon.saved.glyph : KHActionIcon.add.glyph, height: 13)
                 }
             }
             .buttonStyle(.plain)
@@ -204,7 +204,7 @@ struct KHIssueRowBlock: View {
                 KHRowRing(done: dl.kind == .downloaded) {
                     switch dl.kind {
                     case .downloaded:
-                        KHFAIcon(def: KHFA.check, height: 14)
+                        KHFAIcon(def: KHActionIcon.downloaded.glyph, height: 14)
                     case .downloading, .waiting:
                         ZStack {
                             Circle().stroke(Color.white.opacity(0.18), lineWidth: 2.5)
@@ -215,7 +215,7 @@ struct KHIssueRowBlock: View {
                         }
                         .padding(3)
                     case .idle, .failed:
-                        KHFAIcon(def: KHFA.arrowDown, height: 14)
+                        KHFAIcon(def: KHActionIcon.download.glyph, height: 14)
                     }
                 }
             }
@@ -224,7 +224,7 @@ struct KHIssueRowBlock: View {
 
             Button { toggleInfo() } label: {
                 KHRowRing(active: expanded) {
-                    KHFAIcon(def: KHFA.info, height: 14)
+                    KHFAIcon(def: KHActionIcon.details.glyph, height: 14)
                 }
             }
             .buttonStyle(.plain)

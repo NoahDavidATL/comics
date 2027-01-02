@@ -1727,7 +1727,7 @@ struct HeroCardView: View {
                             store.toggleSaved(dir: pitch.dir)
                         } label: {
                             KHFAIcon(def: store.savedDirs.contains(pitch.dir)
-                                     ? KHFA.check : KHFA.plus, height: 15)
+                                     ? KHActionIcon.saved.glyph : KHActionIcon.add.glyph, height: 15)
                                 .frame(width: 40, height: 40)
                                 .background(Color.white.opacity(0.18), in: Circle())
                         }
@@ -1760,13 +1760,13 @@ struct HeroCardView: View {
                         // the % text is a named remainder).
                         Group {
                             if ctaDownloaded {
-                                KHFAIcon(def: KHFA.check, height: 16)
+                                KHFAIcon(def: KHActionIcon.downloaded.glyph, height: 16)
                             } else if downloadStarted {
                                 ProgressView()
                                     .tint(.white)
                                     .controlSize(.small)
                             } else {
-                                KHFAIcon(def: KHFA.arrowDown, height: 16)
+                                KHFAIcon(def: KHActionIcon.download.glyph, height: 16)
                             }
                         }
                         .frame(width: 40, height: 40)
@@ -1782,7 +1782,7 @@ struct HeroCardView: View {
                         }
                         if expanded { Task { await fillMore() } }
                     } label: {
-                        KHFAIcon(def: KHFA.info, height: 16)
+                        KHFAIcon(def: KHActionIcon.details.glyph, height: 16)
                             .frame(width: 40, height: 40)
                             .background(Color.white.opacity(hookExpanded ? 0.32 : 0.18), in: Circle())
                     }
@@ -2792,7 +2792,7 @@ struct EditionHeroView: View {
                         Button {
                             store.toggleSaved(dir: pitch.dir)
                         } label: {
-                            KHFAIcon(def: isSaved ? KHFA.check : KHFA.plus, height: 15)
+                            KHFAIcon(def: isSaved ? KHActionIcon.saved.glyph : KHActionIcon.add.glyph, height: 15)
                                 .frame(width: 40, height: 40)
                                 .background(Color.white.opacity(0.18), in: Circle())
                         }
@@ -2817,13 +2817,13 @@ struct EditionHeroView: View {
                         } label: {
                             Group {
                                 if OfflineComicStore.shared.has(pitch.path) {
-                                    KHFAIcon(def: KHFA.check, height: 16)
+                                    KHFAIcon(def: KHActionIcon.downloaded.glyph, height: 16)
                                 } else if downloadStarted {
                                     ProgressView()
                                         .tint(.white)
                                         .controlSize(.small)
                                 } else {
-                                    KHFAIcon(def: KHFA.arrowDown, height: 16)
+                                    KHFAIcon(def: KHActionIcon.download.glyph, height: 16)
                                 }
                             }
                             .frame(width: 40, height: 40)
@@ -2838,7 +2838,7 @@ struct EditionHeroView: View {
                                 hookExpanded.toggle()
                             }
                         } label: {
-                            KHFAIcon(def: KHFA.info, height: 16)
+                            KHFAIcon(def: KHActionIcon.details.glyph, height: 16)
                                 .frame(width: 40, height: 40)
                                 .background(Color.white.opacity(hookExpanded ? 0.32 : 0.18), in: Circle())
                         }

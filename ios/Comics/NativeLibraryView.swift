@@ -2696,7 +2696,7 @@ struct KHSmartDownloadsSheet: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                             HStack(spacing: 12) {
-                                KHFAIcon(def: KHFA.arrowDown, height: 16)
+                                KHFAIcon(def: KHActionIcon.download.glyph, height: 16)
                                     .foregroundStyle(.white.opacity(0.85))
                                 Text("Smart Downloads")
                                     .font(.subheadline.weight(.semibold))
