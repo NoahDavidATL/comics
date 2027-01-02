@@ -3508,14 +3508,27 @@ private struct ExploreOrdersView: View {
         } label: {
             KHExploreTile(
                 title: g.n,
-                detail: engine.ordCount(g, own),
+                detail: curatedTile(g)?.label ?? engine.ordCount(g, own),
                 imageURL: nil,
-                fanURLs: own.prefix(3).map { p in
+                fanURLs: curatedTile(g).map { tile in
+                    tile.paths.prefix(3).map { p in store.coverCardURL(path: p) ?? "" }
+                } ?? own.prefix(3).map { p in
                     store.coverCardURL(path: khFullPath(p)) ?? ""
                 },
                 dimmed: false)
         }
         .buttonStyle(.plain)
+    }
+
+    /// The web's ordTile: curated tiles count the curated order,
+    /// including side stories.
+    private func curatedTile(_ g: KHOrderGroup) -> (label: String, paths: [String])? {
+        guard store.iss != nil, let hero = store.curatedHeroForGroup(g.n) else { return nil }
+        let paths = KHCuratedTileCache.shared.paths(hero: hero, store: store)
+        let rd = paths.filter { store.readsDone.contains($0) }.count
+        let label = paths.isEmpty ? "0 Issues"
+            : rd > 0 ? "\(rd)/\(paths.count) Read" : khIssueCountLabel(paths.count)
+        return (label, paths)
     }
 
     private var splitGroups: (main: [KHOrderGroup], arcs: [KHOrderGroup], more: [KHOrderGroup]) {
@@ -3613,6 +3626,10 @@ struct NativeOrderView: View {
     @ObservedObject private var router = AppRouter.shared
     @State private var openSegs: Set<Int>? = nil
     @State private var showAllSegs: Set<Int> = []
+    @State private var orderFlowSeed = Int.random(in: 0..<10000)
+    @State private var orderSegmentTarget: Int? = nil
+    @State private var orderFallbackKid: Int? = nil
+
 
     private var engine: KHSearchEngine { KHSearchEngine(store: store) }
     private var gi: Int {
@@ -3689,7 +3706,8 @@ struct NativeOrderView: View {
 
     private var legacyOrderBody: some View {
         let segs = segments
-        return List {
+        return ScrollViewReader { proxy in
+        List {
             headerSection
             if !kids.isEmpty {
                 kidsSection
@@ -3753,6 +3771,19 @@ struct NativeOrderView: View {
         .background(khBG)
         .navigationTitle(group.n)
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: orderSegmentTarget) { _, target in
+            guard let target else { return }
+            DispatchQueue.main.async {
+                withAnimation { proxy.scrollTo("order-segment-\(target)", anchor: .top) }
+                orderSegmentTarget = nil
+            }
+        }
+        .navigationDestination(item: $orderFallbackKid) { ki in
+            if store.orders.indices.contains(ki) {
+                NativeOrderView(group: store.orders[ki])
+            }
+        }
+        }
     }
 
     private var headerSection: some View {
@@ -3825,45 +3856,33 @@ struct NativeOrderView: View {
         }
     }
 
-    /// The sub-order chapters (the cf-wrap "Events & Eras"
-    /// Cover Flow, as a card strip): tap opens the segment in
-    /// place on web; natively it pushes the kid's order page.
+    /// The sub-order chapters as the web's Events & Eras Cover Flow.
+    /// Tapping a cover opens that event below, as on the web.
     private var kidsSection: some View {
-        Section {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(Array(kids.enumerated()), id: \.offset) { _, kid in
-                        NavigationLink {
-                            if kid.index < store.orders.count {
-                                NativeOrderView(group: store.orders[kid.index])
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                KHRemoteImage(urlString: kid.ownedPaths.first.flatMap {
-                                    store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
-                                })
-                                    .frame(width: 104, height: 156)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                Text(kid.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(2)
-                                    .frame(width: 104, alignment: .leading)
-                                Text(khCfYearRange(kid.ownedPaths, iss: store.iss ?? [:],
-                                                   yrs: store.yrs))
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.6))
-                                Text(khXoProg(kid.ownedPaths.filter {
-                                    store.readsBooks[$0]?.done == true
-                                }.count, kid.ownedPaths.count).text)
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.6))
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
+        let currentKids = kids
+        let items = currentKids.map { kid in
+            KHCharCoverFlowItem(
+                id: String(kid.index), title: kid.title,
+                years: khCfYearRange(kid.ownedPaths, iss: store.iss ?? [:], yrs: store.yrs),
+                total: kid.ownedPaths.count,
+                coverURL: kid.ownedPaths.first.flatMap {
+                    store.coverCardURL(path: $0) ?? store.coverURL(path: $0)
+                })
+        }
+        let pinned = ProcessInfo.processInfo.arguments.contains("-ComicsCoverFlowStartFirst")
+        return Section {
+            KHRunsCoverFlow(items: items,
+                            startIndex: pinned || items.isEmpty ? 0 : orderFlowSeed % items.count) { item in
+                guard let ki = Int(item.id) else { return }
+                let segs = segments
+                if let i = segs.firstIndex(where: { $0.type == "event" && $0.kidIndex == ki }) {
+                    var next = openSegs ?? Set(segs.indices.filter { isOpen($0, segs: segs) })
+                    next.insert(i)
+                    openSegs = next
+                    orderSegmentTarget = i
+                } else if store.orders.indices.contains(ki) {
+                    orderFallbackKid = ki
                 }
-                .padding(.vertical, 4)
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         } header: {
@@ -3962,6 +3981,7 @@ struct NativeOrderView: View {
             }
             .buttonStyle(.plain)
             .textCase(nil)
+            .id("order-segment-\(i)")
         }
     }
 

@@ -43,6 +43,25 @@ final class CuratedReadingOrderScreenshotTests: XCTestCase {
         }
     }
 
+    func testC_AvengersCoverFlow() throws {
+        app.terminate()
+        app.launchArguments = ["-ComicsCoverFlowStartFirst", "-ComicsScreenshotCuratedOrder", "The Avengers"]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+        XCTAssertTrue(text("label CONTAINS 'in reading order'").waitForExistence(timeout: 120),
+                      "Avengers reading order did not load")
+        let next = app.buttons["cf-next"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 20), "Avengers Cover Flow missing")
+        let center = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "cf-center")).firstMatch
+        XCTAssertTrue(center.exists, "Avengers centered cover missing")
+        settle(3)
+        capture("07-avengers-coverflow")
+        let before = center.label
+        center.swipeLeft()
+        settle(1.5)
+        XCTAssertNotEqual(center.label, before, "Swiping did not move the Avengers Cover Flow")
+    }
+
     /// The reading-order group page must be the web's curated
     /// order, never the old automatic "Events & Eras" page.
     private func checkCuratedOrder(_ hero: String, start: String, chapter: String, shot: String) throws {
@@ -65,6 +84,20 @@ final class CuratedReadingOrderScreenshotTests: XCTestCase {
                       "\(hero): centered Cover Flow cover missing")
         settle(3)
         capture(shot)
+        if hero == "Spider-Man" {
+            let center = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "cf-center")).firstMatch
+            let before = center.label
+            center.swipeLeft()
+            settle(1.5)
+            let afterLeft = center.label
+            XCTAssertNotEqual(afterLeft, before, "Swiping left did not move the Cover Flow")
+            capture("01-spider-man-coverflow-swiped")
+            if app.buttons["cf-prev"].firstMatch.isEnabled {
+                center.swipeRight()
+                settle(1.5)
+                XCTAssertEqual(center.label, before, "Swiping right did not return to the previous run")
+            }
+        }
         // Chapters are expanded by default, as on the web: Step 1 is visible.
         var step = text("label BEGINSWITH 'Step 1'")
         for _ in 0..<8 where !step.exists {
