@@ -1,0 +1,91 @@
+name: iOS Crash Feedback
+
+# Read-only: fetch recent TestFlight crash feedback and upload logs as an artifact.
+# The API key is written to a temp file and never printed.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crashes:
+    runs-on: macos-15
+    steps:
+      - name: Fetch crash feedback
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY_B64: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY_B64 }}
+          COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/private_keys" crash-feedback
+          echo "$APP_STORE_CONNECT_PRIVATE_KEY_B64" | base64 --decode > "$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          python3 - <<'PY'
+          import base64, json, os, subprocess, time, urllib.error, urllib.request
+
+          key_id = os.environ["APP_STORE_CONNECT_KEY_ID"]
+          issuer = os.environ["APP_STORE_CONNECT_ISSUER_ID"]
+          bundle_id = os.environ["COMICS_BUNDLE_ID"]
+          key_path = os.path.join(os.environ["RUNNER_TEMP"], "private_keys", f"AuthKey_{key_id}.p8")
+          out = "crash-feedback"
+
+          def b64url(data: bytes) -> str:
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+          def der_to_raw(der: bytes) -> bytes:
+              i = 2
+              if der[1] & 0x80:
+                  i = 2 + (der[1] & 0x7F)
+              def read_int(i):
+                  ln = der[i + 1]
+                  val = der[i + 2:i + 2 + ln].lstrip(b"\x00").rjust(32, b"\x00")
+                  return val, i + 2 + ln
+              r, i = read_int(i)
+              s, i = read_int(i)
+              return r + s
+
+          header = b64url(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}, separators=(",", ":")).encode())
+          now = int(time.time())
+          payload = b64url(json.dumps({"iss": issuer, "iat": now, "exp": now + 1100, "aud": "appstoreconnect-v1"}, separators=(",", ":")).encode())
+          signing_input = f"{header}.{payload}".encode()
+          sig_path = os.path.join(os.environ["RUNNER_TEMP"], "asc-jwt.sig")
+          in_path = os.path.join(os.environ["RUNNER_TEMP"], "asc-jwt.in")
+          open(in_path, "wb").write(signing_input)
+          subprocess.check_call(["openssl", "dgst", "-sha256", "-sign", key_path, "-out", sig_path, in_path])
+          token = signing_input.decode() + "." + b64url(der_to_raw(open(sig_path, "rb").read()))
+          os.remove(in_path)
+          os.remove(sig_path)
+
+          def call(path):
+              req = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, headers={"Authorization": "Bearer " + token})
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as resp:
+                      return resp.status, json.loads(resp.read().decode())
+              except urllib.error.HTTPError as e:
+                  body = e.read().decode(errors="replace")
+                  try:
+                      return e.code, json.loads(body)
+                  except Exception:
+                      return e.code, {"raw": body[:500]}
+
+          status, apps = call("/v1/apps?filter[bundleId]=" + bundle_id + "&limit=5")
+          if status != 200 or not apps.get("data"):
+              open(os.path.join(out, "error.txt"), "w").write(f"apps {status}\n{json.dumps(apps)[:800]}\n")
+              raise SystemExit(0)
+          app_id = apps["data"][0]["id"]
+          status, crashes = call(f"/v1/apps/{app_id}/betaFeedbackCrashSubmissions?limit=20&sort=-createdDate")
+          open(os.path.join(out, "submissions.json"), "w").write(json.dumps({"status": status, "body": crashes}, indent=2)[:200000])
+          if status != 200:
+              raise SystemExit(0)
+          for item in crashes.get("data", [])[:8]:
+              cid = item["id"]
+              st, log = call(f"/v1/betaFeedbackCrashSubmissions/{cid}/crashLog")
+              open(os.path.join(out, f"crash-{cid}.json"), "w").write(json.dumps({"status": st, "body": log})[:400000])
+          PY
+      - name: Upload crash feedback
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-crash-feedback
+          path: crash-feedback
