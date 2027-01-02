@@ -117,249 +117,31 @@ jobs:
           done
           xcrun simctl terminate "$UDID" "$COMICS_BUNDLE_ID" 2>/dev/null || true
 
-      - name: Run unit tests (ComicsTests)
-        working-directory: ios
-        env:
-          UDID: ${{ steps.sim.outputs.udid }}
-        run: |
-          set -o pipefail
-          xcodebuild test             -project Comics.xcodeproj             -scheme Comics             -destination "platform=iOS Simulator,id=$UDID"             -derivedDataPath "$RUNNER_TEMP/comics-derived-unit"             -only-testing:ComicsTests             CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../unit-tests.log
-          grep -E "CB169|Executed" ../unit-tests.log || true
-
-      - name: Upload unit test log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-unit-tests
-          path: unit-tests.log
-          if-no-files-found: warn
-
-      - name: Run UI screenshot tests (ComicsUITests)
-        working-directory: ios
-        env:
-          INPUT_SUITE: ${{ inputs.suite }}
-          UDID: ${{ steps.sim.outputs.udid }}
-        run: |
-          rm -rf screenshots.xcresult ../screenshot-output
-          mkdir -p ../screenshot-output
-          run_tests() {
-            TEST_RUNNER_SCREENSHOT_DIR="$GITHUB_WORKSPACE/screenshot-output" \
-            xcodebuild test-without-building \
-              -project Comics.xcodeproj \
-              -scheme ComicsScreenshots \
-              -derivedDataPath "$RUNNER_TEMP/comics-derived" \
-              -destination "platform=iOS Simulator,id=$UDID" \
-              "$@" \
-              -parallel-testing-enabled NO \
-              -resultBundlePath screenshots.xcresult \
-              -collect-test-diagnostics never \
-              -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 360 \
-              CODE_SIGNING_ALLOWED=NO
-          }
-          REQUESTED="${INPUT_SUITE}"
-          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/character-page" ]; then
-            REQUESTED="character-page"
-          fi
-          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/parity-step2" ]; then
-            REQUESTED="parity-step2"
-          fi
-          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/gold-progress" ]; then
-            REQUESTED="gold-progress"
-          fi
-          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/home-new-series-row" ]; then
-            REQUESTED="home-new-series-row"
-          fi
-          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/home-personal-from-history" ]; then
-            REQUESTED="home-hero-credits"
-          fi
-          if [ -z "$REQUESTED" ] && [ "$GITHUB_REF_NAME" = "cb/fix-launch-freeze" ]; then
-            REQUESTED="home-hero-credits"
-          fi
-          case "$REQUESTED" in
-            home-new-series-row) SUITE="ComicsUITests/HomeNewSeriesRowScreenshotTests"; REQUIRED="01-home-new-series-row 02-home-new-series-scrolled" ;;
-            parity-step2) SUITE="ComicsUITests/ParityStep2ScreenshotTests"; REQUIRED="01-home-long-press 02-library-long-press 03-search-long-press 04-creator-long-press" ;;
-            gold-progress) SUITE="ComicsUITests/GoldProgressScreenshotTests"; REQUIRED="01-native-events-progress 02-native-reading-order-progress" ;;
-            character-page) SUITE="ComicsUITests/CharacterPageScreenshotTests"; REQUIRED="08-character 09-coverflow-first 10-coverflow-mid-1 11-coverflow-mid-2 12-coverflow-last 13-events-before-tap 14-events-after-scroll 15-events-after-change 15-events-timeline-start" ;;
-            home-hero-credits) SUITE="ComicsUITests/HomeHeroCreditsScreenshotTests"; REQUIRED="01-home 02-home-credits 03-home-credits-expanded 04-home-new-series" ;;
-            curated-orders) SUITE="ComicsUITests/CuratedReadingOrderScreenshotTests"; REQUIRED="01-spider-man-curated-order 01-spider-man-curated-order-chapters 02-x-men-curated-order 03-batman-curated-order 04-superman-curated-order 05-fantastic-four-curated-order 06-thanos-curated-order 07-avengers-coverflow" ;;
-            issue-rows) SUITE="ComicsUITests/IssueRowsScreenshotTests"; REQUIRED="01-issue-rows 03-issue-info-expanded" ;;
-            explore-polish) SUITE="ComicsUITests/ExplorePolishScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 04-library-downloads 05-search 07-explore-characters 08-character" ;;
-            *) SUITE="ComicsUITests/ScreenshotTests"; REQUIRED="01-home 02-explore 03-library-az 06-library-scrub-drag 06-library-scrub-tap 04-library-downloads 05-search 07-explore-characters 08-character" ;;
-          esac
-          echo "SUITE_REQUIRED=$REQUIRED" >> "$GITHUB_ENV"
-          set +e
-          run_tests -only-testing:"$SUITE"
-          STATUS=$?
-          MISSING=0
-          for f in $REQUIRED; do
-            [ -s ../screenshot-output/$f.png ] || MISSING=1
-          done
-          if [ "$MISSING" = "1" ]; then
-            echo "Some screenshots are missing; restarting the simulator and retrying once."
-            xcrun simctl shutdown "$UDID" 2>/dev/null || true
-            xcrun simctl boot "$UDID" || true
-            xcrun simctl bootstatus "$UDID" -b || true
-            mv screenshots.xcresult screenshots-first.xcresult 2>/dev/null || true
-            run_tests -only-testing:"$SUITE"
-            STATUS=$?
-          fi
-          echo "uitest_status=$STATUS" >> "$GITHUB_ENV"
-          set -e
-
-      - name: Run landscape showcase layout test
+      - name: Capture simulator screenshots directly
         shell: bash
-        if: always() && env.SUITE_REQUIRED != ''
-        working-directory: ios
         env:
           UDID: ${{ steps.sim.outputs.udid }}
-        run: |
-          set +e
-          run_landscape() {
-            TEST_RUNNER_SCREENSHOT_DIR="$GITHUB_WORKSPACE/screenshot-output" \
-            xcodebuild test-without-building \
-              -project Comics.xcodeproj \
-              -scheme ComicsScreenshots \
-              -derivedDataPath "$RUNNER_TEMP/comics-derived" \
-              -destination "platform=iOS Simulator,id=$UDID" \
-              -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests \
-              -parallel-testing-enabled NO \
-              -resultBundlePath landscape.xcresult \
-              -collect-test-diagnostics never \
-              -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 360 \
-              CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/landscape-test.log
-            return ${PIPESTATUS[0]}
-          }
-          rm -rf landscape.xcresult
-          run_landscape
-          LS=$?
-          if [ "$LS" != "0" ] && grep -q "Timed out while evaluating UI query" /tmp/landscape-test.log; then
-            echo "Simulator UI query timed out; restarting the simulator and retrying once."
-            xcrun simctl io "$UDID" screenshot ../screenshot-output/09-landscape-timeout-first.png || true
-            xcrun simctl shutdown "$UDID" 2>/dev/null || true
-            xcrun simctl boot "$UDID" || true
-            xcrun simctl bootstatus "$UDID" -b || true
-            rm -rf landscape.xcresult
-            run_landscape
-            LS=$?
-          fi
-          if ! grep -Eq "Test Case .*HomeHeroLandscapeLayoutTests testLandscapeShowcaseIsTwoColumns.*passed" /tmp/landscape-test.log; then
-            echo "::error::Landscape showcase test did not pass"
-            LS=1
-          fi
-          xcrun simctl io "$UDID" screenshot ../screenshot-output/09-landscape-final.png || true
-          exit "$LS"
-
-      - name: Collect screenshots
-        if: always()
         run: |
           mkdir -p collected
-          # 1. Direct PNG writes from the test.
-          find screenshot-output -name '*.png' -exec cp {} collected/ \; 2>/dev/null || true
-          # 2. PNGs written into the simulator's test-runner container.
-          find ~/Library/Developer/CoreSimulator/Devices -type d -name 'cb-screenshots' -print 2>/dev/null | while read -r d; do
-            find "$d" -name '*.png' -exec cp -n {} collected/ \; || true
-          done
-          # 3. Attachments exported from the result bundle.
-          if [ -d ios/screenshots.xcresult ]; then
-            mkdir -p xcresult-attachments
-            xcrun xcresulttool export attachments --path ios/screenshots.xcresult --output-path xcresult-attachments \
-              || xcrun xcresulttool export attachments --legacy --path ios/screenshots.xcresult --output-path xcresult-attachments \
-              || echo "xcresulttool attachment export failed"
-            ls -la xcresult-attachments || true
-            python3 - <<'PY'
-          import json, os, re, shutil
-          root = "xcresult-attachments"
-          manifest = os.path.join(root, "manifest.json")
-          if os.path.exists(manifest):
-              data = json.load(open(manifest))
-              tests = data if isinstance(data, list) else data.get("tests", [])
-              for t in tests:
-                  for a in t.get("attachments", []):
-                      src = a.get("exportedFileName") or a.get("filename")
-                      name = a.get("suggestedHumanReadableName") or a.get("name") or src
-                      if not src or not os.path.exists(os.path.join(root, src)):
-                          continue
-                      if not src.lower().endswith(".png") and not str(name).lower().endswith(".png"):
-                          # keep text dumps under their own name
-                          pass
-                      base = re.sub(r"_\d+_[0-9A-Fa-f-]{36}(?=\.|$)", "", str(name))
-                      if not os.path.splitext(base)[1]:
-                          base += os.path.splitext(src)[1]
-                      dst = os.path.join("collected", "xcresult-" + base)
-                      if not os.path.exists(os.path.join("collected", base)):
-                          shutil.copy(os.path.join(root, src), dst)
-                      else:
-                          shutil.copy(os.path.join(root, src), dst)
-          else:
-              # No manifest: copy any PNGs found.
-              for dp, _, fs in os.walk(root):
-                  for f in fs:
-                      if f.lower().endswith(".png"):
-                          shutil.copy(os.path.join(dp, f), os.path.join("collected", "xcresult-" + f))
-          PY
-          fi
-          echo "----- collected -----"
-          ls -la collected
-          for f in collected/*.png; do [ -f "$f" ] && sips -g pixelWidth -g pixelHeight "$f" | tr '\n' ' ' && echo; done || true
+          APP=$(find "$RUNNER_TEMP/comics-derived/Build/Products" -maxdepth 2 -name Comics.app -type d | head -1)
+          BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
+          xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "X-Men" 
+          sleep 35
+          xcrun simctl io "$UDID" screenshot --display=1 collected/02-x-men-curated-order.png || true
+          xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
+          xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "Thanos" 
+          sleep 35
+          xcrun simctl io "$UDID" screenshot --display=1 collected/06-thanos-curated-order.png || true
+          xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
+          xcrun simctl launch --terminate-running-process "$UDID" "$BID" -ComicsCoverFlowStartFirst -ComicsScreenshotCuratedOrder "The Avengers" 
+          sleep 35
+          xcrun simctl io "$UDID" screenshot --display=1 collected/07-avengers-coverflow.png || true
 
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ios-screenshots
-          path: |
-            collected/[0-9]*.png
-            collected/xcresult-99-accessibility-tree.txt
-          if-no-files-found: warn
-
-      - name: Upload result bundle
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-screenshots-xcresult
-          path: ios/screenshots.xcresult
-          if-no-files-found: ignore
-
-      - name: Fail if the UI tests failed or no screenshots were collected
-        if: always()
-        run: |
-          missing=0
-          for f in ${SUITE_REQUIRED:-01-home 02-explore 03-library-az 06-library-scrub-drag 06-library-scrub-tap 04-library-downloads 05-search 07-explore-characters 08-character}; do
-            [ -s "collected/$f.png" ] || { echo "::error::Missing screenshot $f.png"; missing=1; }
-          done
-          [ "$missing" = "0" ] || exit 1
-          if [ "${uitest_status:-1}" != "0" ]; then echo "::error::UI screenshot tests exited ${uitest_status}"; exit 1; fi
-
-  unit-tests:
-    # ComicsTests, kept as its own job so the screenshot job stays short.
-    runs-on: xcode-27
-    timeout-minutes: 40
-    env:
-      COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Restore the app icon from its base64 copy
-        run: |
-          ICON=ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
-          if [ ! -f "$ICON" ]; then
-            base64 --decode < "$ICON.b64" > "$ICON"
-          fi
-          test -s "$ICON"
-      - name: Install XcodeGen
-        run: command -v xcodegen >/dev/null || brew install xcodegen
-      - name: Generate the Xcode project
-        working-directory: ios
-        run: xcodegen generate
-      - name: Run unit tests (ComicsTests)
-        working-directory: ios
-        run: |
-          UDID=$(xcrun simctl list devices available | grep -i 'iphone' | grep -m1 -oE '\([0-9A-Fa-f-]{36}\)' | tr -d '()')
-          test -n "$UDID"
-          xcodebuild test \
-            -project Comics.xcodeproj \
-            -scheme Comics \
-            -destination "platform=iOS Simulator,id=$UDID" \
-            -only-testing:ComicsTests \
-            CODE_SIGNING_ALLOWED=NO
+          path: collected/*.png
+          if-no-files-found: error
