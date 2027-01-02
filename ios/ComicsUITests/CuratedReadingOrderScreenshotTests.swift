@@ -99,12 +99,19 @@ final class CuratedReadingOrderScreenshotTests: XCTestCase {
             }
         }
         // Chapters are expanded by default, as on the web: Step 1 is visible.
-        var step = text("label BEGINSWITH 'Step 1'")
-        for _ in 0..<8 where !step.exists {
-            app.swipeUp()
+        let step = text("label BEGINSWITH 'Step 1'")
+        func stepVisible() -> Bool {
+            guard step.exists else { return false }
+            let f = step.frame
+            return f.minY > 40 && f.maxY < app.frame.height - 30 && step.isHittable
+        }
+        for _ in 0..<8 where !stepVisible() {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            from.press(forDuration: 0.05, thenDragTo: to)
             settle(1)
         }
-        XCTAssertTrue(step.exists, "\(hero): chapter steps not visible (chapters collapsed?)")
+        XCTAssertTrue(stepVisible(), "\(hero): chapter steps not visible (chapters collapsed?)")
         XCTAssertTrue(text("label == '\(chapter)'").exists || app.staticTexts[chapter].firstMatch.exists,
                       "\(hero): first chapter '\(chapter)' missing")
         capture(shot + "-chapters")

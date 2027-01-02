@@ -1525,12 +1525,10 @@ struct NativeCharView: View {
             return ([], [])
         }
         return khCoResolve(def, xo: store.r9XO, incSide: incSide,
-            owned: { iss[$0] != nil },
-            dirFiles: { dir in
-                iss.keys.filter { $0.hasPrefix(dir + "/") }.sorted()
-            },
+            owned: { store.curatedOwned($0) },
+            dirFiles: { dir in store.curatedDirFiles(dir) },
             ordPaths: { ordName in
-                guard let g = store.orders.first(where: { $0.n == ordName }) else { return [] }
+                guard let g = store.curatedOrder(ordName) else { return [] }
                 return eng.ordOwned(g).map { khFullPath($0) }
             },
             rxDirs: { pattern in

@@ -1034,6 +1034,34 @@ final class NativeSearchStore: ObservableObject {
         khCuratedHeroForGroup(name, heroes: Array(r9Curated.keys))
     }
 
+    /// Web owned(): the book's series directory is in the library.
+    func curatedOwned(_ path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        return byDir[khDirOf(khFullPath(path))] != nil
+    }
+
+    /// Web coDirFiles(): prefer the live directory index from
+    /// /api/discover/issues, then a single-book series, then issues.json.
+    func curatedDirFiles(_ dir: String) -> [String] {
+        if let files = iixRaw?[dir], !files.isEmpty {
+            return files.map { f in
+                if f.hasPrefix(khComicsRoot) { return String(f.dropFirst(khComicsRoot.count)) }
+                return f.contains("/") ? f : dir + "/" + f
+            }
+        }
+        let full = khFullPath(dir)
+        if let series = byDir[full], series.c == 1, let first = series.f, !first.isEmpty {
+            return [first.hasPrefix(khComicsRoot) ? String(first.dropFirst(khComicsRoot.count)) : first]
+        }
+        return issuePathsByDir[dir] ?? []
+    }
+
+    /// Web coFindOrd(): prefer a nested order with the same name.
+    func curatedOrder(_ name: String) -> KHOrderGroup? {
+        orders.first(where: { ($0.d ?? 0) > 0 && $0.n == name })
+            ?? orders.first(where: { $0.n == name })
+    }
+
     /// curatedOrderDef: R9.CO[hero], or the X-Men chapter list
     /// wrapped as a definition.
     func curatedDef(for hero: String) -> KHCuratedDef? {

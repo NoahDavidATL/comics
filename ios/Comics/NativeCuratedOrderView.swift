@@ -10,33 +10,11 @@ import SwiftUI
 // Order", intro, Start Here button, Include Side Stories, the runs
 // Cover Flow, and the numbered chapters with steps.
 
-final class KHCuratedDirectoryIndex {
-    private let keys: [String]
-    private var index: [String: [String]]? = nil
-    init(_ keys: [String]) { self.keys = keys }
-    func files(_ dir: String) -> [String] {
-        if index == nil {
-            var map: [String: [String]] = [:]
-            for k in keys {
-                var rest = k.startIndex
-                while let slash = k[rest...].firstIndex(of: "/") {
-                    map[String(k[..<slash]), default: []].append(k)
-                    rest = k.index(after: slash)
-                    if rest == k.endIndex { break }
-                }
-            }
-            for d in Array(map.keys) { map[d]?.sort() }
-            index = map
-        }
-        return index?[dir] ?? []
-    }
-}
-
 final class KHCuratedTileCache {
     static let shared = KHCuratedTileCache()
     private var entries: [String: (key: String, paths: [String])] = [:]
     func paths(hero: String, store: NativeSearchStore) -> [String] {
-        let key = "\(store.generation)|\(store.secondaryLoaded)|\(store.iss?.count ?? -1)|\(store.orders.count)"
+        let key = "\(store.generation)|\(store.secondaryLoaded)|\(store.iss?.count ?? -1)|\(store.orders.count)|\(store.iixRaw?.count ?? -1)"
         if let e = entries[hero], e.key == key { return e.paths }
         let paths = khResolveCurated(hero, incSide: true, store: store).items.map { $0.path }
         entries[hero] = (key, paths)
@@ -51,12 +29,11 @@ func khResolveCurated(_ hero: String, incSide: Bool, store: NativeSearchStore)
     guard let def = store.curatedDef(for: hero), let iss = store.iss else { return ([], []) }
     let eng = KHSearchEngine(store: store)
     let lites = store.series.filter { !$0.dup }.map { khExploreLite($0, store: store) }
-    let directories = KHCuratedDirectoryIndex(Array(iss.keys))
     return khCoResolve(def, xo: store.r9XO, incSide: incSide,
-        owned: { iss[$0] != nil },
-        dirFiles: { dir in directories.files(dir) },
+        owned: { store.curatedOwned($0) },
+        dirFiles: { dir in store.curatedDirFiles(dir) },
         ordPaths: { ordName in
-            guard let g = store.orders.first(where: { $0.n == ordName }) else { return [] }
+            guard let g = store.curatedOrder(ordName) else { return [] }
             return eng.ordOwned(g).map { khFullPath($0) }
         },
         rxDirs: { pattern in
@@ -84,7 +61,7 @@ func khCuratedSheetCta(_ def: KHCuratedDef?, items: [KHCoRow], store: NativeSear
     if !any, let start = def?.start, !start.isEmpty {
         let p = khFullPath(start)
         let rel = start.hasPrefix(khComicsRoot) ? String(start.dropFirst(khComicsRoot.count)) : start
-        if store.iss?[rel] != nil || store.iss?[start] != nil {
+        if store.curatedOwned(start) || store.curatedOwned(rel) {
             return (p, def?.startLabel ?? ("Start Here: " + khBookName(p)))
         }
     }
@@ -157,7 +134,7 @@ struct NativeCuratedOrderView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(hero)|\(store.generation)|\(store.secondaryLoaded)|\(store.readsDone.count)") {
+        .task(id: "\(hero)|\(store.generation)|\(store.secondaryLoaded)|\(store.readsDone.count)|\(store.iixRaw?.count ?? -1)") {
             guard store.iss != nil, store.curatedDef(for: hero) != nil else { return }
             base = khResolveCurated(hero, incSide: false, store: store)
             side = khResolveCurated(hero, incSide: true, store: store)
