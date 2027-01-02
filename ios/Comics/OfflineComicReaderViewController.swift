@@ -132,6 +132,23 @@ final class OfflineComicReaderViewController: UIViewController {
     private let modeButton = UIButton(type: .system)
     private let fillButton = UIButton(type: .system)
 
+    // MARK: Page Turn (Slide / Curl) and the right side toolbar
+    private var pageTurn: KHPageTurn = khStoredPageTurn()
+    private var curlController: KHReaderCurlController?
+    private let curlTap = UITapGestureRecognizer()
+    private let sideToolbar = UIView()
+    private let shareButton = UIButton(type: .system)
+    private let optionsButton = UIButton(type: .system)
+    private var sideTop: NSLayoutConstraint?
+    private var sideTrailing: NSLayoutConstraint?
+    private let optionsMenu = KHReaderOptionsMenuView()
+    /// Simulator screenshot hook: keep the options menu open.
+    var debugKeepsOptionsMenuOpen = false
+
+    private var curlActive: Bool {
+        khReaderCurlActive(turn: pageTurn, mode: mode, fill: fill)
+    }
+
     private var isMagazine: Bool {
         entry.path.hasPrefix("/Documents/Fun & Games/Magazines/")
     }
@@ -205,6 +222,8 @@ final class OfflineComicReaderViewController: UIViewController {
         ])
 
         setupChrome()
+        setupSideToolbar()
+        setupCurl()
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.cancelsTouchesInView = false
@@ -345,9 +364,7 @@ final class OfflineComicReaderViewController: UIViewController {
             backItem.hidesSharedBackground = true
         }
         item.leftBarButtonItem = backItem
-        let shareItem = UIBarButtonItem(image: KHActionIcon.share.uiImage(), style: .plain, target: self, action: #selector(shareCurrentPage))
-        shareItem.accessibilityLabel = "Share Current Page"
-        item.rightBarButtonItem = shareItem
+        // Share moved to the right side toolbar (below the clock/status strip).
         readerNavBar.items = [item]
         view.addSubview(readerNavBar)
 
@@ -386,6 +403,9 @@ final class OfflineComicReaderViewController: UIViewController {
         fillButton.setTitleColor(.white, for: .normal)
         fillButton.accessibilityLabel = "Fill Screen"
         fillButton.addTarget(self, action: #selector(fillTapped), for: .touchUpInside)
+        // Fill Screen and Two-Page Spread now live in the ⋮ page options menu.
+        fillButton.isHidden = true
+        fillButton.isAccessibilityElement = false
 
         bottomBar.addSubview(prevButton)
         bottomBar.addSubview(pageLabel)
@@ -427,6 +447,8 @@ final class OfflineComicReaderViewController: UIViewController {
         spreadButton.tintColor = .white
         spreadButton.accessibilityLabel = "Two-Page Spread"
         spreadButton.addTarget(self, action: #selector(spreadTapped), for: .touchUpInside)
+        spreadButton.isHidden = true
+        spreadButton.isAccessibilityElement = false
         bottomBar.addSubview(spreadButton)
         updateModeButtons()
 
@@ -646,6 +668,7 @@ final class OfflineComicReaderViewController: UIViewController {
 
     private func configureReaderMode() {
         updatePageAreaConstraints()
+        defer { updateCurlVisibility(resync: true) }
         if mode != "guided" && !fill {
             hideGuidedPage()
         }
@@ -668,13 +691,14 @@ final class OfflineComicReaderViewController: UIViewController {
             pdfView.autoScales = true
         }
         if let pdfDocument { pdfView.document = pdfDocument }
-        spreadButton.isHidden = !(view.bounds.width > view.bounds.height)
+        spreadButton.isHidden = true
         spreadButton.alpha = duoWanted ? 1.0 : 0.55
         spreadButton.accessibilityValue = duoWanted ? "On" : "Off"
     }
 
     private func handleStreamedPageReady(_ idx: Int) {
         guard let source = streamingSource else { return }
+        if curlActive { curlController?.refreshImages(document: pdfDocument) }
         if let thumb = source.cachedThumbnail(at: idx) {
             stripThumbs[idx] = thumb
             if let cell = stripCells[idx], let img = cell.viewWithTag(1) as? UIImageView {
@@ -727,6 +751,7 @@ final class OfflineComicReaderViewController: UIViewController {
             guidedPage = nil
             frameCurrentStep()
         }
+        if curlActive { curlController?.refreshImages(document: fullDoc) }
         updatePageIndicator()
         fillMissingStripThumbnails(from: fullDoc)
     }
@@ -760,7 +785,9 @@ final class OfflineComicReaderViewController: UIViewController {
             self.configureReaderMode()
             if let page = self.pdfDocument?.page(at: idx) { self.pdfView.go(to: page) }
             if self.mode == "guided" { self.frameCurrentStep() }
+            self.updateCurlVisibility(resync: true)
             self.updatePageIndicator()
+            self.optionsMenu.dismiss(animated: false)
         }
     }
 
@@ -784,6 +811,7 @@ final class OfflineComicReaderViewController: UIViewController {
     }
 
     private func updatePageIndicator() {
+        syncCurlToPDF()
         guard let doc = pdfDocument, let current = pdfView.currentPage else { return }
         let idx = doc.index(for: current)
         if let source = streamingSource, !source.isFileComplete {
@@ -935,12 +963,15 @@ final class OfflineComicReaderViewController: UIViewController {
             self.topBar.alpha = visible ? 1 : 0
             self.readerNavBar.alpha = visible ? 1 : 0
             self.bottomBar.alpha = visible ? 1 : 0
+            self.sideToolbar.alpha = visible ? 1 : 0
             self.setNeedsStatusBarAppearanceUpdate()
         }
         topBar.isUserInteractionEnabled = visible
         readerNavBar.isUserInteractionEnabled = visible
         bottomBar.isUserInteractionEnabled = visible
-        if !visible { resetScrubPreview() }
+        sideToolbar.isUserInteractionEnabled = visible
+        if !visible { resetScrubPreview(); optionsMenu.dismiss(animated: false) }
+        updateSideToolbarPlacement()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
     }
 
@@ -956,7 +987,9 @@ final class OfflineComicReaderViewController: UIViewController {
         dimView.frame = view.bounds
         guidedContainer.frame = view.bounds
         applyReaderRailInsets()
+        updateSideToolbarPlacement()
         updatePageAreaConstraints()
+        layoutCurl()
         allowZoomOutToFit()
         guard pdfDocument != nil else { return }
         // The first layout is when the real size is known. A reader
@@ -1033,6 +1066,10 @@ final class OfflineComicReaderViewController: UIViewController {
             stepBackward()
             return
         }
+        if curlActive, let curl = curlController, !curl.view.isHidden {
+            curl.turn(forward: false)
+            return
+        }
         if duoActiveNow(), stepSpread(-1) { return }
         guard pdfView.canGoToPreviousPage else { return }
         pdfView.goToPreviousPage(nil)
@@ -1049,6 +1086,10 @@ final class OfflineComicReaderViewController: UIViewController {
         hideEndCard(dismiss: false)
         if mode == "guided" {
             stepForward()
+            return
+        }
+        if curlActive, let curl = curlController, !curl.view.isHidden {
+            curl.turn(forward: true)
             return
         }
         if duoActiveNow(), stepSpread(1) { return }
@@ -1390,12 +1431,8 @@ final class OfflineComicReaderViewController: UIViewController {
         let image = page.thumbnail(of: targetSize, for: .mediaBox)
         let sheet = UIActivityViewController(activityItems: [image], applicationActivities: nil)
         if let pop = sheet.popoverPresentationController {
-            if let shareItem = readerNavBar.items?.first?.rightBarButtonItem {
-                pop.barButtonItem = shareItem
-            } else {
-                pop.sourceView = view
-                pop.sourceRect = CGRect(x: view.bounds.midX, y: 80, width: 1, height: 1)
-            }
+            pop.sourceView = shareButton
+            pop.sourceRect = shareButton.bounds
         }
         present(sheet, animated: true)
     }
@@ -1876,5 +1913,455 @@ final class KHPanelDimView: UIView {
         pieces[1].frame = CGRect(x: 0, y: h.maxY, width: b.width, height: max(0, b.height - h.maxY))
         pieces[2].frame = CGRect(x: 0, y: h.minY, width: max(0, h.minX), height: h.height)
         pieces[3].frame = CGRect(x: h.maxX, y: h.minY, width: max(0, b.width - h.maxX), height: h.height)
+    }
+}
+
+// MARK: - Right side toolbar (Share, ⋮ page options) and Page Turn
+
+extension OfflineComicReaderViewController {
+    private static let sideButtonSize: CGFloat = 44
+
+    fileprivate func setupCurl() {
+        let curl = KHReaderCurlController()
+        curl.document = pdfDocument
+        curl.onPageSettled = { [weak self] page in
+            guard let self, let doc = self.pdfDocument, page >= 0, page < doc.pageCount,
+                  let target = doc.page(at: page) else { return }
+            self.releaseResumeHold()
+            self.hideEndCard(dismiss: false)
+            self.pdfView.go(to: target)
+            self.updatePageIndicator()
+        }
+        curl.onZoomChange = { [weak curl] in curl?.updateCurlEnabled() }
+        addChild(curl)
+        curl.view.translatesAutoresizingMaskIntoConstraints = true
+        curl.view.isHidden = true
+        view.insertSubview(curl.view, aboveSubview: pdfView)
+        curl.didMove(toParent: self)
+        curlController = curl
+
+        curlTap.addTarget(self, action: #selector(handleCurlTap(_:)))
+        curlTap.cancelsTouchesInView = false
+        curlTap.delegate = self
+        curl.view.addGestureRecognizer(curlTap)
+        updateCurlVisibility(resync: true)
+    }
+
+    fileprivate func layoutCurl() {
+        guard let curl = curlController else { return }
+        let frame = pdfView.frame
+        if curl.view.frame != frame, frame.width > 0 {
+            curl.view.frame = frame
+            if !curl.view.isHidden { curl.invalidateLayout() }
+        }
+    }
+
+    /// Show the curl when Page Turn is Curl and neither Guided View nor
+    /// Fill Screen is on; otherwise fall back to the normal PDF view.
+    fileprivate func updateCurlVisibility(resync: Bool) {
+        guard let curl = curlController else { return }
+        let active = curlActive && pdfDocument != nil
+        curl.document = pdfDocument
+        let wasHidden = curl.view.isHidden
+        curl.view.isHidden = !active
+        pdfView.alpha = active ? 0 : 1
+        pdfView.isUserInteractionEnabled = !active
+        guard active else { return }
+        curl.view.frame = pdfView.frame
+        let duo = duoActiveNow()
+        let duoChanged = curl.duo != duo
+        curl.setDuo(duo)
+        if resync || wasHidden || duoChanged { syncCurlToPDF(force: true) }
+        disableCurlTaps()
+    }
+
+    private func currentPDFIndex() -> Int {
+        guard let doc = pdfDocument else { return 0 }
+        if let want = pendingResumeIndex { return want }
+        return pdfView.currentPage.map { doc.index(for: $0) } ?? 0
+    }
+
+    fileprivate func syncCurlToPDF(force: Bool = false) {
+        guard let curl = curlController, curlActive, !curl.view.isHidden, pdfDocument != nil else { return }
+        curl.document = pdfDocument
+        let idx = currentPDFIndex()
+        let shown = khCurlLeaves(page: curl.currentPage, pageCount: max(curl.pageCount, 1), duo: curl.duo)
+        if force || khCurlCurrentPage(shown) != khCurlCurrentPage(khCurlLeaves(page: idx, pageCount: max(curl.pageCount, 1), duo: curl.duo)) {
+            curl.show(page: idx)
+            disableCurlTaps()
+        }
+    }
+
+    /// The page-curl controller's own tap turns pages; the reader keeps its
+    /// tap zones instead (edges turn, middle toggles the bars).
+    private func disableCurlTaps() {
+        guard let pvc = curlController?.pageViewController else { return }
+        for g in pvc.gestureRecognizers where g is UITapGestureRecognizer {
+            g.isEnabled = false
+        }
+    }
+
+    @objc fileprivate func handleCurlTap(_ gesture: UITapGestureRecognizer) {
+        if !optionsMenu.isHidden { optionsMenu.dismiss(animated: true); return }
+        handleTap(gesture)
+    }
+
+    // MARK: Side toolbar
+
+    fileprivate func setupSideToolbar() {
+        sideToolbar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(sideToolbar)
+
+        configureCircleButton(shareButton, image: UIImage(systemName: "square.and.arrow.up",
+                                                          withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)))
+        shareButton.accessibilityLabel = "Share Current Page"
+        shareButton.accessibilityIdentifier = "reader.share"
+        shareButton.addTarget(self, action: #selector(shareCurrentPage), for: .touchUpInside)
+
+        configureCircleButton(optionsButton, image: khEllipsisVerticalImage(height: 20))
+        optionsButton.accessibilityLabel = "Page Options"
+        optionsButton.accessibilityIdentifier = "reader.pageOptions"
+        optionsButton.addTarget(self, action: #selector(optionsTapped), for: .touchUpInside)
+
+        sideToolbar.addSubview(shareButton)
+        sideToolbar.addSubview(optionsButton)
+
+        let top = sideToolbar.topAnchor.constraint(equalTo: view.topAnchor, constant: 80)
+        let trailing = sideToolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10)
+        sideTop = top
+        sideTrailing = trailing
+        NSLayoutConstraint.activate([
+            top, trailing,
+            sideToolbar.widthAnchor.constraint(equalToConstant: Self.sideButtonSize),
+            shareButton.topAnchor.constraint(equalTo: sideToolbar.topAnchor),
+            shareButton.centerXAnchor.constraint(equalTo: sideToolbar.centerXAnchor),
+            shareButton.widthAnchor.constraint(equalToConstant: Self.sideButtonSize),
+            shareButton.heightAnchor.constraint(equalToConstant: Self.sideButtonSize),
+            optionsButton.topAnchor.constraint(equalTo: shareButton.bottomAnchor, constant: 12),
+            optionsButton.centerXAnchor.constraint(equalTo: sideToolbar.centerXAnchor),
+            optionsButton.widthAnchor.constraint(equalToConstant: Self.sideButtonSize),
+            optionsButton.heightAnchor.constraint(equalToConstant: Self.sideButtonSize),
+            optionsButton.bottomAnchor.constraint(equalTo: sideToolbar.bottomAnchor),
+        ])
+
+        optionsMenu.isHidden = true
+        optionsMenu.onDismiss = { [weak self] in self?.optionsButton.accessibilityValue = "Closed" }
+        view.addSubview(optionsMenu)
+    }
+
+    private func configureCircleButton(_ button: UIButton, image: UIImage?) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setImage(image?.withRenderingMode(.alwaysTemplate), for: .normal)
+        button.tintColor = .white
+        button.backgroundColor = UIColor(white: 0.22, alpha: 0.72)
+        button.layer.cornerRadius = Self.sideButtonSize / 2
+        button.layer.borderWidth = 1
+        button.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        button.clipsToBounds = true
+    }
+
+    /// Closed Duo: portrait with the system status rail on the right edge only.
+    fileprivate func readerIsClosedDuo() -> Bool {
+        let portrait = view.bounds.height > view.bounds.width
+        guard portrait else { return false }
+        let name = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? ""
+        if name.localizedCaseInsensitiveContains("duo") { return true }
+        let insets = view.safeAreaInsets
+        return insets.right >= 24 && insets.left < 20
+    }
+
+    fileprivate func updateSideToolbarPlacement() {
+        guard let sideTop, let sideTrailing, sideToolbar.superview != nil else { return }
+        let rail = readerRailInsets()
+        let size = Self.sideButtonSize
+        let trailing: CGFloat
+        var top: CGFloat
+        if rail.right >= 60 {
+            // Sit inside the right rail, centered, below the clock/status strip.
+            trailing = max(4, (rail.right - size) / 2)
+            top = readerIsClosedDuo() ? 168 : 206
+            if !chromeVisible {
+                // Bars hidden: the status strip hides too, so start higher.
+                top = readerIsClosedDuo() ? 150 : 120
+            }
+        } else {
+            trailing = max(10, rail.right + 10)
+            top = topBar.frame.maxY + 10
+        }
+        if abs(sideTop.constant - top) > 0.5 { sideTop.constant = top }
+        if abs(sideTrailing.constant + trailing) > 0.5 { sideTrailing.constant = -trailing }
+        view.bringSubviewToFront(sideToolbar)
+        view.bringSubviewToFront(optionsMenu)
+        if debugKeepsOptionsMenuOpen, optionsMenu.isHidden, view.bounds.width > 0 {
+            showOptionsMenu()
+        }
+    }
+
+    // MARK: Options menu
+
+    /// The page options, in order. Add future page settings here.
+    fileprivate func pageOptionRows() -> [KHReaderOptionRow] {
+        var rows: [KHReaderOptionRow] = [
+            .header("Page Turn"),
+            .choice(id: "slide", title: "Slide", selected: pageTurn == .slide) { [weak self] in
+                self?.setPageTurn(.slide)
+            },
+            .choice(id: "curl", title: "Curl", selected: pageTurn == .curl) { [weak self] in
+                self?.setPageTurn(.curl)
+            },
+            .separator,
+            .toggle(id: "fill", title: "Fill Screen", isOn: fill) { [weak self] in
+                self?.fillTapped()
+            },
+        ]
+        // Two-Page Spread only matters on wide landscape layouts; it is
+        // hidden on the closed Duo (Noah, Jan 1 2027).
+        if !readerIsClosedDuo() {
+            rows.append(.toggle(id: "spread", title: "Two-Page Spread", isOn: duoWanted) { [weak self] in
+                self?.spreadTapped()
+            })
+        }
+        return rows
+    }
+
+    /// Screenshot hook: animate a forward curl and slow Core Animation so a
+    /// screenshot can catch the page mid-curl.
+    func debugCurlTurnSlowly() {
+        guard let curl = curlController, !curl.view.isHidden else { return }
+        curl.turn(forward: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            curl.view.layer.speed = 0.02
+        }
+    }
+
+    fileprivate func setPageTurn(_ turn: KHPageTurn) {
+        pageTurn = turn
+        khSavePageTurn(turn)
+        updateCurlVisibility(resync: true)
+    }
+
+    @objc fileprivate func optionsTapped() {
+        if optionsMenu.isHidden {
+            showOptionsMenu()
+        } else {
+            optionsMenu.dismiss(animated: true)
+        }
+    }
+
+    fileprivate func showOptionsMenu() {
+        view.layoutIfNeeded()
+        optionsMenu.present(rows: pageOptionRows(), in: view.bounds,
+                            anchor: optionsButton.convert(optionsButton.bounds, to: view),
+                            railRight: readerRailInsets().right)
+        optionsButton.accessibilityValue = "Open"
+        view.bringSubviewToFront(sideToolbar)
+        view.bringSubviewToFront(optionsMenu)
+    }
+}
+
+/// Vertical three-dot icon (fa-ellipsis-vertical), the same glyph the
+/// app's other ⋮ menus use.
+func khEllipsisVerticalImage(height: CGFloat) -> UIImage {
+    let def = KHFA.ellipsisVertical
+    let width = height * CGFloat(def.viewW / def.viewH)
+    let format = UIGraphicsImageRendererFormat.default()
+    format.opaque = false
+    return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
+        let path = UIBezierPath()
+        let sx = width / CGFloat(def.viewW)
+        let sy = height / CGFloat(def.viewH)
+        for cmd in KHPathParser.parse(def.path) {
+            switch cmd {
+            case .move(let x, let y):
+                path.move(to: CGPoint(x: CGFloat(x) * sx, y: CGFloat(y) * sy))
+            case .line(let x, let y):
+                path.addLine(to: CGPoint(x: CGFloat(x) * sx, y: CGFloat(y) * sy))
+            case .cubic(let a, let b, let c, let d, let x, let y):
+                path.addCurve(to: CGPoint(x: CGFloat(x) * sx, y: CGFloat(y) * sy),
+                              controlPoint1: CGPoint(x: CGFloat(a) * sx, y: CGFloat(b) * sy),
+                              controlPoint2: CGPoint(x: CGFloat(c) * sx, y: CGFloat(d) * sy))
+            case .quad(let a, let b, let x, let y):
+                path.addQuadCurve(to: CGPoint(x: CGFloat(x) * sx, y: CGFloat(y) * sy),
+                                  controlPoint: CGPoint(x: CGFloat(a) * sx, y: CGFloat(b) * sy))
+            case .arc(let cx, let cy, let rx, _, let start, let delta):
+                path.addArc(withCenter: CGPoint(x: CGFloat(cx) * sx, y: CGFloat(cy) * sy),
+                            radius: CGFloat(rx * sx), startAngle: CGFloat(start) * .pi / 180,
+                            endAngle: CGFloat(start + delta) * .pi / 180, clockwise: delta > 0)
+            case .close:
+                path.close()
+            }
+        }
+        UIColor.white.setFill()
+        path.fill()
+    }.withRenderingMode(.alwaysTemplate)
+}
+
+// MARK: - Options pop-up (long-press menu style)
+
+enum KHReaderOptionRow {
+    case header(String)
+    case choice(id: String, title: String, selected: Bool, action: () -> Void)
+    case toggle(id: String, title: String, isOn: Bool, action: () -> Void)
+    case separator
+}
+
+/// Small pop-up styled like the app's long-press context menu: dark
+/// translucent rounded panel, rows with a leading check column, and
+/// switches for on/off settings.
+final class KHReaderOptionsMenuView: UIView {
+    var onDismiss: (() -> Void)?
+    private let panel = UIView()
+    private var rows: [KHReaderOptionRow] = []
+    private let panelWidth: CGFloat = 290
+    private let rowHeight: CGFloat = 46
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        panel.backgroundColor = UIColor(red: 40/255, green: 40/255, blue: 43/255, alpha: 0.94)
+        panel.layer.cornerRadius = 26
+        panel.layer.cornerCurve = .continuous
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOpacity = 0.45
+        panel.layer.shadowRadius = 18
+        panel.layer.shadowOffset = CGSize(width: 0, height: 6)
+        panel.accessibilityIdentifier = "reader.pageOptionsMenu"
+        addSubview(panel)
+        let outside = UITapGestureRecognizer(target: self, action: #selector(outsideTapped(_:)))
+        outside.cancelsTouchesInView = false
+        addGestureRecognizer(outside)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // Let taps outside the panel reach the button that toggles it,
+        // while still closing the menu.
+        let hit = super.hitTest(point, with: event)
+        if hit === self {
+            dismiss(animated: true)
+            return nil
+        }
+        return hit
+    }
+
+    @objc private func outsideTapped(_ gesture: UITapGestureRecognizer) {
+        let p = gesture.location(in: self)
+        if !panel.frame.contains(p) { dismiss(animated: true) }
+    }
+
+    func present(rows: [KHReaderOptionRow], in bounds: CGRect, anchor: CGRect, railRight: CGFloat) {
+        self.rows = rows
+        frame = bounds
+        panel.subviews.forEach { $0.removeFromSuperview() }
+        var y: CGFloat = 8
+        for (index, row) in rows.enumerated() {
+            switch row {
+            case .separator:
+                let line = UIView(frame: CGRect(x: 0, y: y + 5, width: panelWidth, height: 1))
+                line.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+                panel.addSubview(line)
+                y += 11
+            case .header(let title):
+                let label = UILabel(frame: CGRect(x: 20, y: y, width: panelWidth - 40, height: 30))
+                label.text = title.uppercased()
+                label.font = .systemFont(ofSize: 13, weight: .semibold)
+                label.textColor = UIColor.white.withAlphaComponent(0.55)
+                panel.addSubview(label)
+                y += 30
+            case .choice(_, let title, let selected, _):
+                let button = rowButton(index: index, y: y, height: rowHeight)
+                if selected {
+                    let check = UIImageView(image: UIImage(systemName: "checkmark",
+                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)))
+                    check.tintColor = .white
+                    check.frame = CGRect(x: 20, y: (rowHeight - 20) / 2, width: 20, height: 20)
+                    check.contentMode = .scaleAspectFit
+                    button.addSubview(check)
+                }
+                let label = UILabel(frame: CGRect(x: 56, y: 0, width: panelWidth - 72, height: rowHeight))
+                label.text = title
+                label.font = .systemFont(ofSize: 19)
+                label.textColor = .white
+                button.addSubview(label)
+                button.accessibilityLabel = title
+                button.accessibilityValue = selected ? "Selected" : ""
+                button.accessibilityIdentifier = "reader.option." + title
+                y += rowHeight
+            case .toggle(_, let title, let isOn, _):
+                let button = rowButton(index: index, y: y, height: rowHeight)
+                let label = UILabel(frame: CGRect(x: 20, y: 0, width: panelWidth - 100, height: rowHeight))
+                label.text = title
+                label.font = .systemFont(ofSize: 19)
+                label.textColor = .white
+                button.addSubview(label)
+                let toggle = UISwitch()
+                toggle.isOn = isOn
+                toggle.onTintColor = UIColor(red: 52/255, green: 199/255, blue: 89/255, alpha: 1)
+                toggle.isUserInteractionEnabled = false
+                let size = toggle.bounds.size
+                toggle.frame = CGRect(x: panelWidth - 18 - size.width, y: (rowHeight - size.height) / 2,
+                                      width: size.width, height: size.height)
+                button.addSubview(toggle)
+                button.accessibilityLabel = title
+                button.accessibilityValue = isOn ? "On" : "Off"
+                button.accessibilityIdentifier = "reader.option." + title
+                y += rowHeight
+            }
+        }
+        let height = y + 8
+        let width = min(panelWidth, bounds.width - railRight - 24)
+        var x = anchor.minX - 10 - width
+        x = max(12, x)
+        var top = anchor.minY - 4
+        if top + height > bounds.height - 12 { top = max(12, bounds.height - 12 - height) }
+        panel.frame = CGRect(x: x, y: top, width: width, height: height)
+        if width < panelWidth {
+            // Narrow screens: scale the rows to the panel.
+            let k = width / panelWidth
+            panel.subviews.forEach { $0.transform = CGAffineTransform(scaleX: k, y: 1) }
+        }
+        isHidden = false
+        alpha = 0
+        panel.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        UIView.animate(withDuration: 0.18) {
+            self.alpha = 1
+            self.panel.transform = .identity
+        }
+    }
+
+    private func rowButton(index: Int, y: CGFloat, height: CGFloat) -> UIButton {
+        let button = UIButton(type: .custom)
+        button.frame = CGRect(x: 0, y: y, width: panelWidth, height: height)
+        button.tag = index
+        button.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
+        panel.addSubview(button)
+        return button
+    }
+
+    @objc private func rowTapped(_ sender: UIButton) {
+        guard sender.tag < rows.count else { return }
+        switch rows[sender.tag] {
+        case .choice(_, _, _, let action), .toggle(_, _, _, let action):
+            dismiss(animated: true)
+            action()
+        default:
+            break
+        }
+    }
+
+    func dismiss(animated: Bool) {
+        guard !isHidden else { return }
+        let finish = {
+            self.isHidden = true
+            self.alpha = 1
+        }
+        if animated {
+            UIView.animate(withDuration: 0.15, animations: { self.alpha = 0 }) { _ in finish() }
+        } else {
+            finish()
+        }
+        onDismiss?()
     }
 }
