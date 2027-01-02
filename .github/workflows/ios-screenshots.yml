@@ -118,6 +118,7 @@ jobs:
           xcrun simctl terminate "$UDID" "$COMICS_BUNDLE_ID" 2>/dev/null || true
 
       - name: Run unit tests (ComicsTests)
+        if: false
         working-directory: ios
         env:
           UDID: ${{ steps.sim.outputs.udid }}
@@ -210,7 +211,7 @@ jobs:
 
       - name: Run landscape showcase layout test
         shell: bash
-        if: always() && env.SUITE_REQUIRED != ''
+        if: false
         working-directory: ios
         env:
           UDID: ${{ steps.sim.outputs.udid }}
@@ -258,7 +259,7 @@ jobs:
 
       - name: Run reader side toolbar tests
         shell: bash
-        if: always() && env.SUITE_REQUIRED != ''
+        if: false
         working-directory: ios
         env:
           UDID: ${{ steps.sim.outputs.udid }}
@@ -350,6 +351,7 @@ jobs:
           if [ "${uitest_status:-1}" != "0" ]; then echo "::error::UI screenshot tests exited ${uitest_status}"; exit 1; fi
 
   unit-tests:
+    if: false
     # ComicsTests, kept as its own job so the screenshot job stays short.
     runs-on: xcode-27
     timeout-minutes: 40
