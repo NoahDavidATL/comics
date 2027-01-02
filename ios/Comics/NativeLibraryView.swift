@@ -2137,7 +2137,7 @@ private struct KHNdSheetView: View {
                 .buttonStyle(.plain)
             }
             Button(action: cancel) {
-                Text("Cancel")
+                KHActionLabel("Cancel", .cancel)
                     .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(khNdBlue)
                     .frame(maxWidth: .infinity, minHeight: 58)
