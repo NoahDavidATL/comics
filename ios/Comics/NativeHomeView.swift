@@ -156,6 +156,7 @@ struct NativeHomeView: View {
             }
         }
         .environment(\.khHomeViewportSize, homeViewport)
+        .khHomeProbe()
         .onAppear { rebuildIfNeeded(); consumeContinueShortcut() }
         .onChange(of: store.generation) { _, _ in rebuildIfNeeded() }
         .onChange(of: router.continueShortcutToken) { _, _ in consumeContinueShortcut() }
@@ -300,7 +301,7 @@ struct NativeHomeView: View {
                     // Build 105, Item 21: the hero card is
                     // full-bleed — no horizontal inset, so
                     // the art spans the screen's full width.
-                    HeroCardView(pitch: hero, snapshot: snap)
+                    HeroCardView(pitch: hero, snapshot: snap).khHeroProbePrimary()
                 }
 
                 if !snap.continueItems.isEmpty {
@@ -396,7 +397,7 @@ struct NativeHomeView: View {
                 if let hero = ed.hero {
                     // Build 105, Item 21: full-bleed, as
                     // the local hero (see above).
-                    EditionHeroView(pitch: hero, art: ed.heroArt, logo: ed.heroLogo, focalY: ed.heroFocalY ?? hero.focalY ?? 0.5)
+                    EditionHeroView(pitch: hero, art: ed.heroArt, logo: ed.heroLogo, focalY: ed.heroFocalY ?? hero.focalY ?? 0.5).khHeroProbePrimary()
                 }
 
                 if let snap {
@@ -1357,9 +1358,9 @@ struct HeroCardView: View {
             if wideHero {
                 VStack(spacing: 0) {
                     HStack(alignment: .center, spacing: 0) {
-                        heroArtBlock
+                        heroArtBlock.khHeroProbe("art")
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                        heroTextBlock
+                        heroTextBlock.khHeroProbe("text")
                             .frame(maxWidth: .infinity, alignment: .center)
                     }
                     .frame(minHeight: 360)
@@ -1369,8 +1370,8 @@ struct HeroCardView: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    heroArtBlock
-                    heroTextBlock
+                    heroArtBlock.khHeroProbe("art")
+                    heroTextBlock.khHeroProbe("text")
                     if expanded {
                         heroMore
                     }
@@ -1531,10 +1532,6 @@ struct HeroCardView: View {
             }
             .clipped()
             .contentShape(Rectangle())
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Showcase artwork")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { openHero() }
             .accessibilityIdentifier("hero-art-block")
             .onTapGesture { openHero() }
     }
@@ -2470,16 +2467,16 @@ struct EditionHeroView: View {
         Group {
             if wideHero {
                 HStack(alignment: .center, spacing: 0) {
-                    heroArtBlock
+                    heroArtBlock.khHeroProbe("art")
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                    heroTextBlock
+                    heroTextBlock.khHeroProbe("text")
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .frame(minHeight: 360)
             } else {
                 VStack(spacing: 0) {
-                    heroArtBlock
-                    heroTextBlock
+                    heroArtBlock.khHeroProbe("art")
+                    heroTextBlock.khHeroProbe("text")
                 }
             }
         }
@@ -2601,10 +2598,6 @@ struct EditionHeroView: View {
             }
             .clipped()
             .contentShape(Rectangle())
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Showcase artwork")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { openHero() }
             .accessibilityIdentifier("hero-art-block")
             .onTapGesture { openHero() }
     }

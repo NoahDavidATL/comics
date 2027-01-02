@@ -48,7 +48,7 @@ struct ComicsApp: App {
 
     var body: some Scene {
         WindowGroup {
-            KHProgressScreenshotRoot()
+            KHComicsRootSwitch()
                 .background(Color(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 15.0 / 255.0))
                 .preferredColorScheme(.dark)
                 .task {
@@ -211,5 +211,15 @@ final class LockedFlag: @unchecked Sendable {
         if value { return false }
         value = true
         return true
+    }
+}
+
+private struct KHComicsRootSwitch: View {
+    var body: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        KHLandscapeTestRoot(content: KHProgressScreenshotRoot())
+        #else
+        KHProgressScreenshotRoot()
+        #endif
     }
 }
