@@ -3465,8 +3465,6 @@ private extension ToolbarContent {
 
 private struct KHDropAboutCloseButton: View {
     let action: () -> Void
-    @ObservedObject private var router = AppRouter.shared
-    @State private var clearance: CGFloat = 0
 
     var body: some View {
         Button(action: action) {
@@ -3477,26 +3475,6 @@ private struct KHDropAboutCloseButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Close")
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { update(proxy.frame(in: .global)) }
-                    .onChange(of: proxy.frame(in: .global)) { _, frame in update(frame) }
-            }
-        }
-        .padding(.trailing, clearance)
-    }
-
-    // Keep the close button inside the sheet's safe area and clear of the
-    // closed Duo rail, which may extend farther than the system safe area.
-    private func update(_ frame: CGRect) {
-        guard frame.width > 0, let window = KHSearchNavigation.currentWindow() else { return }
-        var limit = window.bounds.maxX - window.safeAreaInsets.right
-        if let reading = router.systemBarReading, reading.form == .sidebar, reading.side == .trailing {
-            limit = min(limit, window.bounds.maxX - reading.occupiedStrip)
-        }
-        let next = max(0, frame.maxX + clearance - limit)
-        if abs(next - clearance) > 0.5 { clearance = next }
     }
 }
 
