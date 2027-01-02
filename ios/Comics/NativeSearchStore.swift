@@ -104,6 +104,13 @@ final class NativeSearchStore: ObservableObject {
     /// with no discover/pitches dependency; personal rows
     /// still merge in from the personal datasets.
     @Published private(set) var homeEdition: KHHomeEdition? = nil
+    /// True after a network attempt finished without a current edition.
+    /// Home then shows its other rows, with a placeholder in the showcase.
+    @Published private(set) var homeEditionUnavailable = false
+    private var homeEditionNetworkTask: Task<Void, Never>? = nil
+    private var homeEditionRetryTask: Task<Void, Never>? = nil
+    private var homeEditionClock: Timer? = nil
+    private var homeEditionLastAttempt = Date.distantPast
     /// True while loadAll replays the disk cache (fetch calls
     /// are served from KHDataCache, no network).
     private var servingCache = false
@@ -259,7 +266,10 @@ final class NativeSearchStore: ObservableObject {
                 guard let self else { return }
                 let reconnected = online && !self.isOnline
                 self.isOnline = online
-                if reconnected && self.started { await self.syncPendingProgress() }
+                if reconnected && self.started {
+                    await self.checkHomeEditionSlot()
+                    await self.syncPendingProgress()
+                }
             }
         }
         pathMonitor.start(queue: DispatchQueue(label: "kh.pathmonitor"))
@@ -282,12 +292,23 @@ final class NativeSearchStore: ObservableObject {
     func start() {
         if started { return }
         started = true
+        // The current edition is small and on disk: put it on screen
+        // before cookies or the rest of the startup pipeline.
+        restoreCachedHomeEdition()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.homeEditionClock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                guard UIApplication.shared.applicationState == .active else { return }
+                Task { await self?.checkHomeEditionSlot() }
+            }
+        }
         loadRecentsFromDefaults()
         Task { await loadAll() }
         Task { await syncPendingProgress() }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             Task { await self?.syncPendingProgress() }
+            Task { await self?.checkHomeEditionSlot() }
         }
     }
 
@@ -417,7 +438,17 @@ final class NativeSearchStore: ObservableObject {
     }
 
     private func loadAll() async {
+        await MainActor.run { self.restoreCachedHomeEdition() }
         await refreshCookies()
+        // If there is no current cached edition, fetch the real one now,
+        // concurrently with replaying the other cached datasets.
+        let needsEdition = await MainActor.run { () -> Bool in
+            guard let ed = self.homeEdition else { return true }
+            return khHomeEditionIsStale(ed, now: Date())
+        }
+        if needsEdition {
+            _ = await MainActor.run { self.homeEditionNetworkFetch() }
+        }
         // Item 40(a): stale-while-revalidate. If a previous
         // launch persisted the datasets, replay them from disk
         // first — Home renders from the cache as soon as the
@@ -463,7 +494,7 @@ final class NativeSearchStore: ObservableObject {
                 self.bump(immediate: true)
             }
         }
-        await loadHomeEdition()
+        await loadHomeEdition(fromCache: fromCache)
         // Item 40(c): the asset-version scrape runs CONCURRENTLY
         // with the core fetch instead of serially before it, and
         // during the cache replay it resolves from the cached
@@ -628,28 +659,83 @@ final class NativeSearchStore: ObservableObject {
         }
     }
 
+    /// Restore only the current edition. An older edition is never
+    /// displayed, not even briefly while the new one downloads.
+    private func restoreCachedHomeEdition() {
+        if let current = homeEdition, !khHomeEditionIsStale(current, now: Date()) { return }
+        var restored: KHHomeEdition? = nil
+        if let data = KHDataCache.read("api-home-edition"),
+           let obj = parseJSON(data) as? [String: Any] {
+            restored = khUsableHomeEdition(obj)
+        }
+        if homeEdition != restored { homeEdition = restored }
+    }
+
     /// /api/home-edition: the precomputed Morning/Evening
-    /// Edition (Item A). Small (tens of KB), cache-replayed
-    /// like every other startup dataset via fetchData's
-    /// KHDataCache key ("api-home-edition"). A failed fetch
-    /// keeps whatever edition is already in memory.
-    private func loadHomeEdition() async {
-        guard let data = await fetchData(khSiteOrigin + "/api/home-edition"),
-              let obj = parseJSON(data) as? [String: Any],
-              let ed = khParseHomeEdition(obj) else { return }
-        // A stored edition from an earlier slot, or one older than about
-        // 14 hours, is not the current Morning/Evening Edition. Drop it so
-        // Home builds from the library instead of labeling the stale one.
-        if khHomeEditionIsStale(ed, obj: obj, now: Date()) {
-            await MainActor.run {
-                if self.homeEdition != nil {
-                    self.homeEdition = nil
-                    self.bump(immediate: true)
-                }
-            }
+    /// Edition (Item A). Small (tens of KB), persisted in
+    /// KHDataCache ("api-home-edition").
+    private func loadHomeEdition(fromCache: Bool) async {
+        if fromCache {
+            await MainActor.run { self.restoreCachedHomeEdition() }
             return
         }
-        await MainActor.run {
+        // An early fetch may already have obtained (or failed to obtain)
+        // this launch's edition. Reuse it instead of fetching twice.
+        let early = await MainActor.run { () -> Bool in
+            if self.homeEditionEarlyFetch {
+                self.homeEditionEarlyFetch = false
+                return true
+            }
+            return false
+        }
+        let task = await MainActor.run { () -> Task<Void, Never>? in
+            if let running = self.homeEditionNetworkTask { return running }
+            if early { return nil }
+            return self.startHomeEditionNetworkFetch()
+        }
+        await task?.value
+    }
+
+    private var homeEditionEarlyFetch = false
+
+    @MainActor
+    private func homeEditionNetworkFetch() -> Task<Void, Never> {
+        homeEditionEarlyFetch = true
+        return startHomeEditionNetworkFetch()
+    }
+
+    @MainActor
+    private func startHomeEditionNetworkFetch() -> Task<Void, Never> {
+        if let running = homeEditionNetworkTask { return running }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performHomeEditionNetworkFetch()
+            self.homeEditionNetworkTask = nil
+        }
+        homeEditionNetworkTask = task
+        return task
+    }
+
+    @MainActor
+    private func performHomeEditionNetworkFetch(bypassCache: Bool = false) async {
+        homeEditionLastAttempt = Date()
+        var result: (Data, [String: Any])? = nil
+        if var req = makeRequest(khSiteOrigin + "/api/home-edition") {
+            if bypassCache || homeEdition == nil {
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+            }
+            if let (data, resp) = try? await session.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let obj = parseJSON(data) as? [String: Any] {
+                result = (data, obj)
+            }
+        }
+
+        if let (data, obj) = result, let ed = khUsableHomeEdition(obj) {
+            KHDataCache.write("api-home-edition", data)
+            homeEditionRetryTask?.cancel()
+            homeEditionRetryTask = nil
+            if homeEditionUnavailable { homeEditionUnavailable = false }
             if self.homeEdition?.edition != ed.edition || self.homeEdition == nil {
                 self.homeEdition = ed
                 self.bump(immediate: true)
@@ -670,7 +756,63 @@ final class NativeSearchStore: ObservableObject {
                     self.bump(immediate: true)
                 }
             }
+            return
         }
+
+        // A failed fetch, or a server still holding the previous edition
+        // just after 04:00/17:00 ET: keep a current edition if we have one.
+        if let current = homeEdition, !khHomeEditionIsStale(current, now: Date()) { return }
+        if homeEdition != nil { homeEdition = nil }
+        homeEditionUnavailable = true
+        bump(immediate: true)
+        scheduleHomeEditionRetries()
+    }
+
+    @MainActor
+    private func scheduleHomeEditionRetries() {
+        guard homeEditionRetryTask == nil else { return }
+        homeEditionRetryTask = Task { @MainActor [weak self] in
+            for delay in [30.0, 60.0, 120.0, 180.0, 300.0, 300.0] {
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                catch { return }
+                guard let self, !Task.isCancelled else { return }
+                if let ed = self.homeEdition, !khHomeEditionIsStale(ed, now: Date()) {
+                    self.homeEditionRetryTask = nil
+                    return
+                }
+                if UIApplication.shared.applicationState != .active { continue }
+                let task = self.startHomeEditionNetworkFetch()
+                await task.value
+            }
+            if !Task.isCancelled { self?.homeEditionRetryTask = nil }
+        }
+    }
+
+    func retryHomeEdition() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.startHomeEditionNetworkFetch().value
+        }
+    }
+
+    /// When the app returns or stays open across 04:00/17:00 ET,
+    /// replace an expired edition with a placeholder and load the new one.
+    @MainActor
+    private func checkHomeEditionSlot() async {
+        guard started else { return }
+        if let ed = homeEdition, !khHomeEditionIsStale(ed, now: Date()) { return }
+        if homeEditionNetworkTask != nil { return }
+        restoreCachedHomeEdition()
+        if homeEdition != nil {
+            homeEditionUnavailable = false
+            bump(immediate: true)
+            return
+        }
+        // While waiting for a late edition, the bounded retry timer owns
+        // the requests; don't add a fetch every minute as well.
+        if homeEditionUnavailable && homeEditionRetryTask != nil { return }
+        if homeEditionUnavailable && Date().timeIntervalSince(homeEditionLastAttempt) < 300 { return }
+        await startHomeEditionNetworkFetch().value
     }
 
     /// /api/marvel-drops: { today, latest: [{fri, issues: [...]}],
