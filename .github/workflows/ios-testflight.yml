@@ -69,6 +69,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Fail if the landscape showcase is stacked
+        shell: bash
         working-directory: ios
         run: |
           # UI gate before archive/upload. Prefer an iPhone Duo simulator.
@@ -83,7 +84,10 @@ jobs:
           echo "Landscape layout test on simulator $UDID"
           echo "$LIST" | grep "$UDID" || true
           test -n "$UDID"
-          xcodebuild test             -project Comics.xcodeproj             -scheme Comics             -destination "platform=iOS Simulator,id=$UDID"             -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests             CODE_SIGNING_ALLOWED=NO
+          xcodebuild test             -project Comics.xcodeproj             -scheme ComicsScreenshots             -destination "platform=iOS Simulator,id=$UDID"             -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests             CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/landscape-test.log
+          test_status=${PIPESTATUS[0]}
+          test "$test_status" = "0"
+          grep -Eq "Test Case .*HomeHeroLandscapeLayoutTests testLandscapeShowcaseIsTwoColumns.*passed" /tmp/landscape-test.log
 
       - name: Import the Apple Distribution certificate
         env:

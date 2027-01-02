@@ -1531,6 +1531,10 @@ struct HeroCardView: View {
             }
             .clipped()
             .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Showcase artwork")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { openHero() }
             .accessibilityIdentifier("hero-art-block")
             .onTapGesture { openHero() }
     }
@@ -2597,6 +2601,10 @@ struct EditionHeroView: View {
             }
             .clipped()
             .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Showcase artwork")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { openHero() }
             .accessibilityIdentifier("hero-art-block")
             .onTapGesture { openHero() }
     }

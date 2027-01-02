@@ -26,7 +26,7 @@ permissions:
 jobs:
   screenshots:
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       COMICS_BUNDLE_ID: ${{ vars.COMICS_BUNDLE_ID || 'com.kody.comics' }}
     steps:
@@ -188,7 +188,7 @@ jobs:
           esac
           echo "SUITE_REQUIRED=$REQUIRED" >> "$GITHUB_ENV"
           set +e
-          run_tests -only-testing:"$SUITE" -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests
+          run_tests -only-testing:"$SUITE"
           STATUS=$?
           MISSING=0
           for f in $REQUIRED; do
@@ -200,11 +200,55 @@ jobs:
             xcrun simctl boot "$UDID" || true
             xcrun simctl bootstatus "$UDID" -b || true
             mv screenshots.xcresult screenshots-first.xcresult 2>/dev/null || true
-            run_tests -only-testing:"$SUITE" -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests
+            run_tests -only-testing:"$SUITE"
             STATUS=$?
           fi
           echo "uitest_status=$STATUS" >> "$GITHUB_ENV"
           set -e
+
+      - name: Run landscape showcase layout test
+        shell: bash
+        if: always() && env.SUITE_REQUIRED != ''
+        working-directory: ios
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set +e
+          run_landscape() {
+            TEST_RUNNER_SCREENSHOT_DIR="$GITHUB_WORKSPACE/screenshot-output" \
+            xcodebuild test-without-building \
+              -project Comics.xcodeproj \
+              -scheme ComicsScreenshots \
+              -derivedDataPath "$RUNNER_TEMP/comics-derived" \
+              -destination "platform=iOS Simulator,id=$UDID" \
+              -only-testing:ComicsUITests/HomeHeroLandscapeLayoutTests \
+              -parallel-testing-enabled NO \
+              -resultBundlePath landscape.xcresult \
+              -collect-test-diagnostics never \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 360 \
+              CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/landscape-test.log
+            return ${PIPESTATUS[0]}
+          }
+          rm -rf landscape.xcresult
+          run_landscape
+          LS=$?
+          if [ "$LS" != "0" ] && grep -q "Timed out while evaluating UI query" /tmp/landscape-test.log; then
+            echo "Simulator UI query timed out; restarting the simulator and retrying once."
+            xcrun simctl io "$UDID" screenshot ../screenshot-output/09-landscape-timeout-first.png || true
+            xcrun simctl shutdown "$UDID" 2>/dev/null || true
+            xcrun simctl boot "$UDID" || true
+            xcrun simctl bootstatus "$UDID" -b || true
+            rm -rf landscape.xcresult
+            run_landscape
+            LS=$?
+          fi
+          if ! grep -Eq "Test Case .*HomeHeroLandscapeLayoutTests testLandscapeShowcaseIsTwoColumns.*passed" /tmp/landscape-test.log; then
+            echo "::error::Landscape showcase test did not pass"
+            LS=1
+          fi
+          xcrun simctl io "$UDID" screenshot ../screenshot-output/09-landscape-final.png || true
+          exit "$LS"
 
       - name: Collect screenshots
         if: always()
