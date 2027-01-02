@@ -1,0 +1,34 @@
+name: Guided pinch verification
+on:
+  push:
+    branches: [cb206-guided-pinch]
+permissions:
+  contents: read
+jobs:
+  unit-tests:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore the app icon
+        run: |
+          ICON=ios/Comics/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          if [ ! -f "$ICON" ]; then base64 --decode < "$ICON.b64" > "$ICON"; fi
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Run unit tests
+        working-directory: ios
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -i 'iphone' | grep -m1 -oE '\([A-Fa-f0-9-]+\)' | tr -d '()')
+          test -n "$UDID"
+          xcodebuild test -project Comics.xcodeproj -scheme Comics \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -only-testing:ComicsTests CODE_SIGNING_ALLOWED=NO
+      - name: Compile the reader app
+        working-directory: ios
+        run: |
+          xcodebuild build -quiet -project Comics.xcodeproj -scheme Comics \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
