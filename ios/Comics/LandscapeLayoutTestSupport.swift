@@ -190,9 +190,13 @@ extension View {
 
 #if DEBUG && targetEnvironment(simulator)
 final class KHEventLandscapeScreenshotRoot: UIViewController {
-    private let eventHost = UIHostingController(rootView:
+    private let eventHost: UIHostingController<AnyView> = UIHostingController(rootView: AnyView(
+    private let eventHost: UIHostingController<AnyView> = UIHostingController(rootView: AnyView(
+        NativeEventRootView(id: "queen-in-black", onClose: {})
         NativeEventRootView(id: "queen-in-black", onClose: {})
             .preferredColorScheme(.dark))
+            .preferredColorScheme(.dark))
+
 
     override func viewDidLoad() {
         super.viewDidLoad()
