@@ -36,6 +36,8 @@ final class KHLandscapeDetailController: UIViewController {
     private weak var adjustedItem: UINavigationItem?
     private var originalInset: CGFloat = 0
     private var appliedDelta: CGFloat = 0
+    private var baselineTop: CGFloat?
+    private var baselineSize: CGSize = .zero
     private var originalTitleView: UIView?
     private var originalStandard: UINavigationBarAppearance?
     private var originalScrollEdge: UINavigationBarAppearance?
@@ -162,11 +164,35 @@ final class KHLandscapeDetailController: UIViewController {
         if item.compactAppearance !== transparent { item.compactAppearance = transparent }
         if item.compactScrollEdgeAppearance !== transparent { item.compactScrollEdgeAppearance = transparent }
 
-        // Remove only the space taken by the top navigation bar. Keep the
-        // device's top safe area so content never sits under the status area.
+        // Measure the original top before changing any insets. Reusing that
+        // measurement prevents a feedback loop when UIKit clamps or delays
+        // the resulting safe-area change.
         let hostTop = host.view.convert(CGPoint.zero, to: nav.view).y
-        let contentTop = hostTop + host.view.safeAreaInsets.top
-        let unadjustedTop = contentTop - appliedDelta
+        let currentSize = nav.view.bounds.size
+        if baselineTop != nil && baselineSize != currentSize {
+            host.additionalSafeAreaInsets.top = originalInset
+            appliedDelta = 0
+            baselineTop = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.apply()
+            }
+            return
+        }
+        if baselineTop == nil {
+            let measured = hostTop + host.view.safeAreaInsets.top
+            let bar = nav.navigationBar
+            let barFrame = bar.convert(bar.bounds, to: nav.view)
+            // The horizontal navigation bar determines the original top even
+            // before the first SwiftUI layout pass has settled.
+            if !bar.isHidden && !barFrame.isEmpty && barFrame.width >= nav.view.bounds.width - 1
+                && barFrame.height < currentSize.height / 3 {
+                baselineTop = max(measured, barFrame.maxY)
+            } else {
+                baselineTop = measured
+            }
+            baselineSize = currentSize
+        }
+        let unadjustedTop = baselineTop ?? hostTop
         var desiredTop = max(nav.view.convert(CGPoint(x: 0, y: window.safeAreaInsets.top), from: window).y, hostTop)
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotEventLandscape") {
@@ -194,6 +220,8 @@ final class KHLandscapeDetailController: UIViewController {
         adjustedHost = nil
         adjustedItem = nil
         appliedDelta = 0
+        baselineTop = nil
+        baselineSize = .zero
         savedItemAppearance = false
         originalTitleView = nil
     }

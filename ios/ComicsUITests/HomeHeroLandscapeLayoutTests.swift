@@ -78,10 +78,6 @@ final class HomeHeroLandscapeLayoutTests: XCTestCase {
         app.launch()
         defer { app.terminate() }
 
-        let link = app.buttons["Venom"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 90), "Event page did not show the Venom link")
-        RunLoop.current.run(until: Date().addingTimeInterval(2))
-
         func save(_ name: String) {
             let screenshot = XCUIScreen.main.screenshot()
             let attachment = XCTAttachment(screenshot: screenshot)
@@ -94,14 +90,20 @@ final class HomeHeroLandscapeLayoutTests: XCTestCase {
                 try? screenshot.pngRepresentation.write(to: url.appendingPathComponent(name + ".png"))
             }
         }
+
+        let link = app.buttons["event-character-Venom"].firstMatch
+        let found = link.waitForExistence(timeout: 90)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        save("15-event-open-landscape")
+        XCTAssertTrue(found, "Event page did not show the Venom link")
         XCTAssertFalse(app.navigationBars.staticTexts["Queen in Black"].exists)
-        save("12-event-open-landscape")
+
         let tieIns = app.buttons["Include Tie-Ins"].firstMatch
         XCTAssertTrue(tieIns.exists)
         XCTAssertEqual(tieIns.value as? String, "On")
         tieIns.tap()
         XCTAssertEqual(tieIns.value as? String, "Off")
-        save("13-event-open-landscape-tie-ins-off")
+        save("16-event-open-landscape-tie-ins-off")
     }
 
     func testCoverViewerFitsEveryOrientationAndSafeArea() throws {

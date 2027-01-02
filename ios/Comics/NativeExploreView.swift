@@ -4266,6 +4266,7 @@ struct NativeEventView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityHint("Opens the " + name + " page")
+                            .accessibilityIdentifier("event-character-" + name)
                         } else {
                             Text(name)
                         }

@@ -126,12 +126,7 @@ struct KHLandscapeTestRoot<Content: View>: View {
     let content: Content
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotEventLandscape") {
-            ZStack {
-                content
-                    .hidden()
-                    .accessibilityHidden(true)
-                KHEventLandscapeScreenshotContainer()
-            }
+            KHEventLandscapeScreenshotContainer()
         } else if ProcessInfo.processInfo.arguments.contains("-ComicsCoverViewerLayoutTest") {
             KHCoverViewerTestViewport()
         } else if ProcessInfo.processInfo.arguments.contains("-ComicsLandscapeLayoutTest") {
@@ -189,44 +184,29 @@ extension View {
 #endif
 
 #if DEBUG && targetEnvironment(simulator)
-final class KHEventLandscapeScreenshotRoot: UIViewController {
-    private let eventHost: UIHostingController<AnyView> = UIHostingController(
-        rootView: AnyView(
-            NativeEventRootView(id: "queen-in-black", onClose: {})
-                .preferredColorScheme(.dark)
-        )
-    )
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .black
-        addChild(eventHost)
-        view.addSubview(eventHost.view)
-        eventHost.didMove(toParent: self)
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let size = CGSize(width: 1024, height: 720)
-        let scale = min(view.bounds.width / size.width, view.bounds.height / size.height)
-        eventHost.view.transform = .identity
-        eventHost.view.bounds = CGRect(origin: .zero, size: size)
-        eventHost.view.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        eventHost.view.transform = CGAffineTransform(scaleX: scale, y: scale)
-    }
-}
-
-private struct KHEventLandscapeScreenshotView: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> KHEventLandscapeScreenshotRoot {
-        KHEventLandscapeScreenshotRoot()
-    }
-    func updateUIViewController(_ controller: KHEventLandscapeScreenshotRoot, context: Context) {}
-}
-
 struct KHEventLandscapeScreenshotContainer: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+
     var body: some View {
-        KHEventLandscapeScreenshotView()
-            .ignoresSafeArea()
+        GeometryReader { outer in
+            let size = CGSize(width: 1024, height: 720)
+            let scale = min(outer.size.width / size.width, outer.size.height / size.height)
+            ZStack {
+                Color.black
+                if store.events.contains(where: { $0.id == "queen-in-black" }) {
+                    NativeEventRootView(id: "queen-in-black", onClose: {})
+                        .frame(width: size.width, height: size.height)
+                        .scaleEffect(scale)
+                        .frame(width: outer.size.width, height: outer.size.height)
+                } else {
+                    ProgressView("Loading event")
+                }
+            }
+            .frame(width: outer.size.width, height: outer.size.height)
+        }
+        .ignoresSafeArea()
+        .preferredColorScheme(.dark)
+        .onAppear { store.start() }
     }
 }
 #endif
