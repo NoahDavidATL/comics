@@ -3451,6 +3451,54 @@ private struct KHDropFollowBar: View {
     }
 }
 
+private extension ToolbarContent {
+    @ToolbarContentBuilder
+    func khDropHideToolbarGlass() -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+    }
+}
+
+private struct KHDropAboutCloseButton: View {
+    let action: () -> Void
+    @ObservedObject private var router = AppRouter.shared
+    @State private var clearance: CGFloat = 0
+
+    var body: some View {
+        Button(action: action) {
+            KHFAIcon(def: KHActionIcon.cancel.glyph, height: 17)
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { update(proxy.frame(in: .global)) }
+                    .onChange(of: proxy.frame(in: .global)) { _, frame in update(frame) }
+            }
+        }
+        .padding(.trailing, clearance)
+    }
+
+    // Keep the close button inside the sheet's safe area and clear of the
+    // closed Duo rail, which may extend farther than the system safe area.
+    private func update(_ frame: CGRect) {
+        guard frame.width > 0, let window = KHSearchNavigation.currentWindow() else { return }
+        var limit = window.bounds.maxX - window.safeAreaInsets.right
+        if let reading = router.systemBarReading, reading.form == .sidebar, reading.side == .trailing {
+            limit = min(limit, window.bounds.maxX - reading.occupiedStrip)
+        }
+        let next = max(0, frame.maxX + clearance - limit)
+        if abs(next - clearance) > 0.5 { clearance = next }
+    }
+}
+
 /// The web's drop about sheet for a release that is not in the library.
 private struct KHDropAboutSheet: View {
     let info: KHDropSheetInfo
@@ -3493,9 +3541,10 @@ private struct KHDropAboutSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Color(red: 11/255, green: 11/255, blue: 15/255))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    KHDropAboutCloseButton { dismiss() }
                 }
+                .khDropHideToolbarGlass()
             }
         }
         .presentationDetents([.medium, .large])
