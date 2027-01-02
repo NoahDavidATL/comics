@@ -136,7 +136,7 @@ struct NativeHomeView: View {
             // merge in from the snapshot as it builds.
             if let ed = store.homeEdition {
                 editionContent(ed, snapshot: snapshot)
-            } else if let snapshot, store.homeReady {
+            } else if let snapshot, store.homeReady, store.homeEditionUnavailable {
                 // Item 21/40 gate for the locally-assembled
                 // Home (no edition published yet): homeReady —
                 // the Home-critical datasets only, pitches
@@ -145,7 +145,7 @@ struct NativeHomeView: View {
             } else if store.loadFailed {
                 errorView
             } else {
-                loadingView
+                homeEditionPlaceholderView
             }
         }
         }
@@ -198,6 +198,21 @@ struct NativeHomeView: View {
                 .tint(.white.opacity(0.75))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var homeEditionPlaceholderView: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 26) {
+                Text(khEdition(at: Date()).label)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.trailing, 44)
+                    .padding(.top, 8)
+                homeBanners
+                KHHeroPlaceholder()
+            }
+        }
     }
 
     private var errorView: some View {
@@ -296,12 +311,9 @@ struct NativeHomeView: View {
 
                 homeBanners
 
-                if let hero = snap.hero {
-                    // Build 105, Item 21: the hero card is
-                    // full-bleed — no horizontal inset, so
-                    // the art spans the screen's full width.
-                    HeroCardView(pitch: hero, snapshot: snap)
-                }
+                // Never show a locally chosen showcase that the
+                // published edition would then replace.
+                KHHeroPlaceholder()
 
                 if !snap.continueItems.isEmpty {
                     continueRow(snap)
@@ -345,9 +357,7 @@ struct NativeHomeView: View {
                             seriesRow(drow, snapshot: snap)
                         }
                     case .hero2:
-                        if let hero2 = snap.hero2 {
-                            HeroCardView(pitch: hero2, snapshot: snap)
-                        }
+                        EmptyView()
                     }
                 }
 
@@ -1192,6 +1202,44 @@ struct ContinueCardView: View {
     }
 }
 
+/// Neutral showcase shown until the current published edition loads.
+private struct KHHeroPlaceholder: View {
+    @ObservedObject private var store = NativeSearchStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Rectangle()
+                .fill(Color.white.opacity(0.06))
+                .frame(height: 300)
+            VStack(alignment: .leading, spacing: 12) {
+                RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08))
+                    .frame(width: 180, height: 14)
+                RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08))
+                    .frame(maxWidth: .infinity).frame(height: 28)
+                RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08))
+                    .frame(maxWidth: .infinity).frame(height: 16)
+                if store.homeEditionUnavailable {
+                    Button("Try Again") { store.retryHomeEdition() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                }
+            }
+            .padding(16)
+        }
+        .frame(maxWidth: .infinity)
+        .background(Color(white: 0.07))
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0,
+                                          bottomLeadingRadius: 16,
+                                          bottomTrailingRadius: 16))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Loading Showcase")
+        .accessibilityIdentifier("hero-placeholder")
+    }
+}
+
 struct HeroCardView: View {
     let pitch: KHPitch
     let snapshot: KHHomeSnapshot
@@ -1603,7 +1651,7 @@ struct HeroCardView: View {
                         .shadow(color: .black.opacity(0.65), radius: 10, x: 0, y: 3)
                         .accessibilityIdentifier("hero-logo-text-column")
                 }
-                Text(pitch.name)
+                Text(khHeroTitle(pitch, seriesName: snapshot.byDir[pitch.dir]?.n))
                     // Build 99, Item 2 (Noah): "Make the
                     // font smaller. Text shouldn't go off
                     // screen." largeTitle (34) -> title (28),
@@ -2672,7 +2720,8 @@ struct EditionHeroView: View {
                         .shadow(color: .black.opacity(0.65), radius: 10, x: 0, y: 3)
                         .accessibilityIdentifier("hero-logo-text-column")
                 }
-                    Text(pitch.name)
+                    Text(khHeroTitle(pitch, seriesName: store.byDir[pitch.dir]?.n))
+                        .accessibilityIdentifier("hero-title")
                         // Build 99, Item 2: smaller title
                         // (title, not largeTitle), wrapping
                         // inside the hard column, scale floor

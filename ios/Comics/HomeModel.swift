@@ -3902,6 +3902,45 @@ enum KHNewSeriesLayout {
 }
 
 
+/// The showcase title. Most series pitches carry no name of their own
+/// (new-series picks and events usually do); derive it from the series,
+/// as the web's heroHtml does.
+func khHeroTitle(_ p: KHPitch, seriesName: String? = nil) -> String {
+    func clean(_ value: String?) -> String {
+        (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func folder(_ value: String) -> String {
+        value.split(separator: "/").last.map(String.init) ?? ""
+    }
+    func plain(_ value: String) -> String {
+        let stripped = value
+            .replacingOccurrences(of: #"\s*\((?:19|20)\d\d[^)]*\)\s*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\(Omnibus\)$"#, with: "", options: .regularExpression)
+        return clean(stripped)
+    }
+    let own = clean(p.name)
+    if !own.isEmpty { return own }
+    let series = plain(clean(seriesName))
+    if !series.isEmpty { return series }
+    let dir = plain(folder(p.dir))
+    if !dir.isEmpty { return dir }
+    if !p.path.isEmpty {
+        let parent = (p.path as NSString).deletingLastPathComponent
+        let derived = plain(folder(parent))
+        if !derived.isEmpty { return derived }
+    }
+    let head = clean(p.head)
+    if !head.isEmpty { return head }
+    return "Comics"
+}
+
+/// An edition that can be put on screen as the current showcase.
+func khUsableHomeEdition(_ obj: [String: Any], now: Date = Date()) -> KHHomeEdition? {
+    guard let ed = khParseHomeEdition(obj), ed.hero != nil,
+          !khHomeEditionIsStale(ed, obj: obj, now: now) else { return nil }
+    return ed
+}
+
 /// True when the stored Home Edition is not the current slot, or was
 /// generated more than about 14 hours ago.
 func khHomeEditionIsStale(_ ed: KHHomeEdition, obj: [String: Any]? = nil, now: Date = Date()) -> Bool {
