@@ -56,7 +56,7 @@ final class KHReaderToolbarTestHost: UIViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in self?.writeReport() }
         if ProcessInfo.processInfo.arguments.contains("-ComicsReaderTestMidCurl") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                self?.reader.debugStartMidCurl()
+                self?.reader.debugCurlTurnSlowly()
             }
         }
     }
