@@ -357,3 +357,8 @@ func khPathBBox(_ cmds: [KHPathCmd]) -> (minX: Double, minY: Double, maxX: Doubl
     }
     return (minX, minY, maxX, maxY)
 }
+
+/// One rating at a time; tapping the current rating clears it.
+func khNextRating(current: Int, tapped: Int) -> Int {
+    current == tapped ? 0 : tapped
+}

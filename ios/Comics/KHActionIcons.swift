@@ -108,3 +108,13 @@ struct KHActionLabel: View {
         }
     }
 }
+
+@MainActor
+enum KHRatingImage {
+    static func make(_ icon: KHActionIcon, selected: Bool) -> UIImage {
+        let image = icon.uiImage(size: 30, ring: true)
+        guard selected else { return image }
+        let green = UIColor(red: 52 / 255, green: 199 / 255, blue: 89 / 255, alpha: 1)
+        return image.withTintColor(green, renderingMode: .alwaysOriginal)
+    }
+}

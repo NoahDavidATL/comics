@@ -1910,23 +1910,37 @@ struct HeroCardView: View {
 // MARK: - Card long-press menus (home.js openCardMenu)
 
 /// The rating row of a card menu (RATE_BTNS): Dislike / Like /
-/// Love; the current value carries the checkmark, and tapping
-/// it again clears (the web's toggle).
+/// Love in one horizontal row, using the shared action icons.
 struct KHRateMenuItems: View {
     let ratingKey: String
     @ObservedObject private var store = NativeSearchStore.shared
 
+    private func option(_ value: Int, _ name: String, _ icon: KHActionIcon) -> some View {
+        let selected = (store.ratingsRaw[ratingKey]?.value ?? 0) == value
+        let image = KHRatingImage.make(icon, selected: selected)
+        return Button {
+            let current = store.ratingsRaw[ratingKey]?.value ?? 0
+            let next = khNextRating(current: current, tapped: value)
+            Task { await store.setRating(key: ratingKey, value: next) }
+        } label: {
+            Label {
+                Text(name)
+            } icon: {
+                Image(uiImage: image)
+            }
+        }
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("rating-\(value)")
+        .menuActionDismissBehavior(.disabled)
+    }
+
     var body: some View {
         Menu {
-            ForEach([(2, "Love"), (1, "Like"), (-1, "Dislike")], id: \.0) { v, label in
-                Button {
-                    let cur = store.ratingsRaw[ratingKey]?.value ?? 0
-                    Task { await store.setRating(key: ratingKey, value: cur == v ? 0 : v) }
-                } label: {
-                    let selected = (store.ratingsRaw[ratingKey]?.value ?? 0) == v
-                    KHMenuLabel(selected ? label + " ✓" : label,
-                                  v == 2 ? .love : v == 1 ? .like : .dislike)
-                }
+            ControlGroup {
+                option(-1, "Dislike", .dislike)
+                option(1, "Like", .like)
+                option(2, "Love", .love)
             }
         } label: {
             KHMenuLabel("Rate", .rate)
