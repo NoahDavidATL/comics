@@ -1132,37 +1132,39 @@ private struct LibrarySeriesRowView: View {
     @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
-        Button {
-            if !router.presentNativeSeries(lite.d) {
-                router.openFromNativeLibrary(["kind": "series", "dir": lite.d]) { _ in }
-            }
-        } label: {
-            HStack(spacing: 12) {
-                KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
-                    .frame(width: 44, height: 66)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(lite.n)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                    Text(lite.p + " · " + khCountText(lite))
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.6))
+        KHSingleSeriesListItem(count: lite.c, first: lite.f, magazine: lite.m, compact: true) {
+            Button {
+                if !router.presentNativeSeries(lite.d) {
+                    router.openFromNativeLibrary(["kind": "series", "dir": lite.d]) { _ in }
                 }
-                Spacer()
-                if khDirDone(lite, reads: store.readsBooks) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+            } label: {
+                HStack(spacing: 12) {
+                    KHRemoteImage(urlString: store.cardCoverURL(k: lite.k, v: lite.v))
+                        .frame(width: 44, height: 66)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(lite.n)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        Text(lite.p + " · " + khCountText(lite))
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    Spacer()
+                    if khDirDone(lite, reads: store.readsBooks) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.35))
                 }
-                Image(systemName: "chevron.forward")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.35))
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .khSeriesCardMenu(dir: lite.d, openFrom: "library")
         }
-        .buttonStyle(.plain)
-        .khSeriesCardMenu(dir: lite.d, openFrom: "library")
     }
 }
 
@@ -1331,6 +1333,19 @@ private struct KHIndexedSeriesList: UIViewRepresentable {
         func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
             let cell = tableView.dequeueReusableCell(withIdentifier: "series", for: indexPath)
             let lite = sections[indexPath.section].rows[indexPath.row]
+            if let path = khSingleIssuePath(count: lite.c, first: lite.f, magazine: lite.m) {
+                cell.contentConfiguration = UIHostingConfiguration {
+                    KHIssueListRow(path: path, subtitle: lite.p, compact: true)
+                        .id(lite.d)
+                }
+                .margins(.top, 0).margins(.bottom, 0)
+                .margins(.leading, 20).margins(.trailing, 20)
+                cell.backgroundColor = .clear
+                cell.accessoryType = .none
+                cell.selectionStyle = .none
+                return cell
+            }
+            cell.selectionStyle = .default
             var config = UIListContentConfiguration.subtitleCell()
             config.text = lite.n
             config.secondaryText = lite.p + " · " + khCountText(lite)
@@ -1365,7 +1380,9 @@ private struct KHIndexedSeriesList: UIViewRepresentable {
 
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
             tableView.deselectRow(at: indexPath, animated: true)
-            onSelect(sections[indexPath.section].rows[indexPath.row].d)
+            let lite = sections[indexPath.section].rows[indexPath.row]
+            if khSingleIssuePath(count: lite.c, first: lite.f, magazine: lite.m) != nil { return }
+            onSelect(lite.d)
         }
     }
 }
@@ -1566,31 +1583,46 @@ private struct LibraryMyListView: View, KHLibraryModeHost {
                             .font(.title3.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)],
-                                  alignment: .leading, spacing: 16) {
-                            ForEach(savedBooks, id: \.self) { path in
-                                Button {
-                                    if !router.presentNativeIssue(path) {
-                                        router.openFromNativeLibrary(["kind": "issue", "path": path]) { _ in }
-                                    }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        KHRemoteImage(urlString: store.coverCardURL(path: path)
-                                                      ?? store.coverURL(path: path))
-                                            .frame(maxWidth: .infinity)
-                                            .aspectRatio(2 / 3, contentMode: .fit)
-                                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        Text(khBookName(path))
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(2)
-                                    }
+                        if mode == .list {
+                            LazyVStack(spacing: 0) {
+                                ForEach(savedBooks, id: \.self) { path in
+                                    KHIssueListRow(path: path)
                                 }
-                                .buttonStyle(.plain)
-                                // The web's My List books are a.card[data-path]:
-                                // the book card menu.
-                                .khBookCardMenu(path: path, openFrom: "library")
                             }
+                        } else {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)],
+                                      alignment: .leading, spacing: 16) {
+                                ForEach(savedBooks, id: \.self) { path in
+                                    Button {
+                                        if !router.presentNativeIssue(path) {
+                                            router.openFromNativeLibrary(["kind": "issue", "path": path]) { _ in }
+                                        }
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            KHRemoteImage(urlString: store.coverCardURL(path: path)
+                                                          ?? store.coverURL(path: path))
+                                                .frame(maxWidth: .infinity)
+                                                .aspectRatio(2 / 3, contentMode: .fit)
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            Text(khBookName(path))
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    // The web's My List books are a.card[data-path]:
+                                    // the book card menu.
+                                    .khBookCardMenu(path: path, openFrom: "library")
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                    if !savedBooks.isEmpty && store.savedDirs.isEmpty {
+                        HStack {
+                            Spacer()
+                            KHLibraryModeToggle(modeRaw: $modeRaw)
                         }
                         .padding(.horizontal, 16)
                     }
@@ -1822,7 +1854,16 @@ private struct LibraryFollowingView: View {
     /// status ("Available now" with a Read Now action when the
     /// issue is in the library, else the due / available
     /// dates), and swipe-to-unfollow on the section.
+    @ViewBuilder
     private func followRow(_ f: KHPrefFollow) -> some View {
+        if let availPath = store.followAvail[f.id] {
+            KHIssueListRow(path: availPath, subtitle: "Issue · Available now", compact: true)
+        } else {
+            unavailableFollowRow(f)
+        }
+    }
+
+    private func unavailableFollowRow(_ f: KHPrefFollow) -> some View {
         let availPath = store.followAvail[f.id]
         return HStack(spacing: 12) {
             KHRemoteImage(urlString: f.img.isEmpty ? nil : f.img)
@@ -2532,7 +2573,18 @@ private struct LibraryDownloadsView: View {
 
     /// A one-book group (ndIsSingle): shown as the book itself, with
     /// its status button.
+    @ViewBuilder
     private func singleRow(_ item: DLItem, in group: DLGroup) -> some View {
+        if item.state == "done" && !editing {
+            KHIssueListRow(path: item.path, title: khNdItemTitle(item),
+                           subtitle: khByteText(item.size), compact: true,
+                           onRead: { _ in openReader(item) })
+        } else {
+            singleDownloadRow(item, in: group)
+        }
+    }
+
+    private func singleDownloadRow(_ item: DLItem, in group: DLGroup) -> some View {
         HStack(spacing: 0) {
             Button {
                 if item.state == "done" { openReader(item) }
@@ -2895,7 +2947,18 @@ private struct DownloadSeriesDetailView: View {
         }
     }
 
+    @ViewBuilder
     private func detailRow(_ item: DLItem) -> some View {
+        if item.state == "done" && !editing {
+            KHIssueListRow(path: item.path, title: khNdItemTitle(item),
+                           subtitle: khByteText(item.size), compact: true,
+                           onRead: { _ in openReader(item) })
+        } else {
+            detailDownloadRow(item)
+        }
+    }
+
+    private func detailDownloadRow(_ item: DLItem) -> some View {
         let st = store.readsBooks[item.path]
         let label = khNdIssueLabel(issueNum: item.issueNum, title: item.title, path: item.path)
         return HStack(spacing: 0) {

@@ -115,7 +115,9 @@ struct NativeCuratedOrderView: View {
                         ForEach(Array(res.chs.enumerated()), id: \.element.id) { ci, ch in
                             KHCuratedChapterView(ch: ch, index: ci,
                                                  collapsed: $collapsed,
-                                                 shownInChapter: $shownInChapter) { p in openBook(p) }
+                                                 shownInChapter: $shownInChapter,
+                                                 readOrderName: hero,
+                                                 readOrderPaths: (side?.items ?? res.items).map { $0.path }) { p in openBook(p) }
                         }
                         if let src = store.curatedDef(for: hero)?.src {
                             Text(src).font(.caption).foregroundStyle(.white.opacity(0.5))
@@ -210,6 +212,8 @@ struct KHCuratedChapterView: View {
     let index: Int
     @Binding var collapsed: Set<String>
     @Binding var shownInChapter: [String: Int]
+    var readOrderName: String = ""
+    var readOrderPaths: [String] = []
     let openBook: (String) -> Void
     @ObservedObject private var store = NativeSearchStore.shared
 
@@ -292,27 +296,15 @@ struct KHCuratedChapterView: View {
     }
 
     private func rowView(_ row: KHCoRow) -> some View {
-        Button { openBook(row.path) } label: {
-            HStack(spacing: 10) {
-                KHRemoteImage(urlString: store.coverCardURL(path: row.path) ?? store.coverURL(path: row.path))
-                    .frame(width: 30, height: 45)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Step \(row.n)" + (row.tie != 0 ? " \u{00B7} Side Story" : ""))
-                        .font(.caption2.bold()).foregroundStyle(.white.opacity(0.55))
-                    Text(store.r9CoTitles[row.path.hasPrefix(khComicsRoot) ? String(row.path.dropFirst(khComicsRoot.count)) : row.path] ?? khBookName(row.path))
-                        .font(.subheadline).foregroundStyle(.white).lineLimit(2)
-                    if !row.lab.isEmpty {
-                        Text(row.lab).font(.caption2).foregroundStyle(.white.opacity(0.6))
-                    }
-                }
-                Spacer()
-                if store.readsDone.contains(row.path) {
-                    KHFAIcon(def: KHFA.check, height: 12).foregroundStyle(.green)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        let rel = row.path.hasPrefix(khComicsRoot) ? String(row.path.dropFirst(khComicsRoot.count)) : row.path
+        let subtitle = "Step \(row.n)" + (row.tie != 0 ? " \u{00B7} Side Story" : "")
+            + (row.lab.isEmpty ? "" : " \u{00B7} " + row.lab)
+        return KHIssueListRow(path: row.path,
+                              title: store.r9CoTitles[rel] ?? khBookName(row.path),
+                              subtitle: subtitle, compact: true,
+                              readOrderName: readOrderName.isEmpty ? nil : readOrderName,
+                              readOrderPaths: readOrderPaths,
+                              onRead: readOrderName.isEmpty ? { p in openBook(p) } : nil)
     }
+
 }

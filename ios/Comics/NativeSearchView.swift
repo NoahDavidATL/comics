@@ -645,7 +645,12 @@ struct NativeSearchView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
+    @ViewBuilder
     private func rowView(_ row: KHSearchRow) -> some View {
+        if let path = searchSingleIssue(row) {
+            KHIssueListRow(path: path, title: row.title,
+                           subtitle: row.subtitle.isEmpty ? nil : row.subtitle)
+        } else {
         Button {
             openRow(row)
         } label: {
@@ -685,6 +690,17 @@ struct NativeSearchView: View {
         .modifier(KHSearchRowMenu(row: row))
         .accessibilityIdentifier((row.spec["kind"] as? String) == "series" || (row.spec["kind"] as? String) == "issue"
                                  ? "kh-menu-card" : "kh-search-row")
+        }
+    }
+
+    private func searchSingleIssue(_ row: KHSearchRow) -> String? {
+        if let path = row.issuePath, !path.isEmpty { return path }
+        if (row.spec["kind"] as? String) == "series",
+           let d = row.spec["dir"] as? String,
+           let ser = store.byDir[khFullPath(d)] {
+            return khSingleIssuePath(count: ser.c, first: ser.f, magazine: ser.m)
+        }
+        return nil
     }
 
     private func isRead(_ row: KHSearchRow) -> Bool {

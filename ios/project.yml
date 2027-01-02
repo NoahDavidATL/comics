@@ -85,6 +85,7 @@ targets:
     sources:
       - path: ComicsTests
       - path: Comics/ChromeGeometry.swift
+      - path: Comics/KHBackToTop.swift
       - path: Comics/HomeModel.swift
       - path: Comics/HomeData.swift
       - path: Comics/SeriesModel.swift
