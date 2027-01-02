@@ -396,70 +396,180 @@ struct KHIssueCoverViewer: View {
     let book: KHBookRow
     let onClose: () -> Void
     @ObservedObject private var store = NativeSearchStore.shared
+    @ObservedObject private var router = AppRouter.shared
     @State private var full: UIImage? = nil
     @State private var loading = true
     @State private var saving = false
     @State private var saveError = false
     @State private var shareItems: [Any]? = nil
+    var layoutTestInsets: EdgeInsets? = nil
 
-    var body: some View {
-        ZStack {
-            Color(red: 5 / 255, green: 5 / 255, blue: 7 / 255).ignoresSafeArea()
-            VStack(spacing: 8) {
-                HStack {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .overlay { Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1.5) }
-                    }
-                    .accessibilityLabel("Close")
-                    Spacer()
-                    VStack(spacing: 2) {
-                        Text(book.t).font(.headline).foregroundStyle(.white).lineLimit(1)
-                        if let c = store.issMeta(forPath: book.path)?.cover, !c.isEmpty {
-                            Text("Cover by \(c)").font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    Color.clear.frame(width: 44, height: 44)
+    private func viewerInsets(_ proxy: GeometryProxy) -> UIEdgeInsets {
+        if let t = layoutTestInsets {
+            return UIEdgeInsets(top: t.top, left: t.leading, bottom: t.bottom, right: t.trailing)
+        }
+        // Add only the overlap between this view and the unsafe regions.
+        // If SwiftUI already placed the view inside the safe area, nothing
+        // more is added.
+        var insets = UIEdgeInsets.zero
+        if let window = KHSearchNavigation.currentWindow() {
+            // Compare the viewer's actual position with the window's safe
+            // rectangle, including presentations that extend under the status bar.
+            let frame = proxy.frame(in: .global)
+            let safe = window.bounds.inset(by: window.safeAreaInsets)
+            insets.top = max(insets.top, safe.minY - frame.minY)
+            insets.left = max(insets.left, safe.minX - frame.minX)
+            insets.bottom = max(insets.bottom, frame.maxY - safe.maxY)
+            insets.right = max(insets.right, frame.maxX - safe.maxX)
+            if let reading = router.systemBarReading, reading.form == .sidebar {
+                if reading.side == .trailing {
+                    insets.right = max(insets.right, frame.maxX - (window.bounds.maxX - reading.occupiedStrip))
+                } else if reading.side == .leading {
+                    insets.left = max(insets.left, window.bounds.minX + reading.occupiedStrip - frame.minX)
                 }
-                .padding(.horizontal, 14)
-                ZStack {
-                    if let full {
-                        Image(uiImage: full).resizable().scaledToFit()
-                    } else {
-                        KHRemoteImage(urlString: store.coverCardURL(path: book.path)
-                            ?? store.cardCoverURL(k: book.k, v: book.v))
-                            .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                    }
-                    if loading { ProgressView().tint(.white) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 16)
-                Button { save() } label: {
-                    HStack(spacing: 8) {
-                        if saving {
-                            ProgressView().tint(.black)
-                        } else {
-                            Image(systemName: "arrow.down")
-                        }
-                        Text("Save Image")
-                    }
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 28)
-                    .frame(minHeight: 46)
-                    .background(Color.white, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(saving)
-                .accessibilityLabel(saving ? "Saving full-resolution image" : "Save Image")
-                .padding(.bottom, 18)
             }
         }
+        return insets
+    }
+
+    private var coverCredit: String? {
+        if let c = store.issMeta(forPath: book.path)?.cover, !c.isEmpty { return c }
+        #if DEBUG && targetEnvironment(simulator)
+        if layoutTestInsets != nil { return "Scott McKowen" }
+        #endif
+        return nil
+    }
+
+    private func fittedSize(_ image: CGSize, in available: CGSize) -> CGSize {
+        guard image.width > 0, image.height > 0,
+              available.width > 0, available.height > 0 else { return .zero }
+        let scale = min(available.width / image.width, available.height / image.height)
+        return CGSize(width: image.width * scale, height: image.height * scale)
+    }
+
+    var body: some View {
+        GeometryReader { outer in
+            let insets = viewerInsets(outer)
+            let compact = outer.size.height < 500
+            let gap: CGFloat = compact ? 10 : 16
+            ZStack {
+                Color(red: 5 / 255, green: 5 / 255, blue: 7 / 255)
+                VStack(spacing: gap) {
+                    HStack(spacing: 8) {
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .overlay { Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1.5) }
+                        }
+                        .accessibilityLabel("Close")
+                        .khCoverViewerProbe("close")
+                        VStack(spacing: 2) {
+                            Text(book.t)
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .lineLimit(compact ? 1 : 2)
+                                .minimumScaleFactor(0.65)
+                            if let c = coverCredit {
+                                Text("Cover by \(c)")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.65)
+                            }
+                        }
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .khCoverViewerProbe("title")
+                        Color.clear.frame(width: 44, height: 44)
+                    }
+                    .padding(.horizontal, 14)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(2)
+
+                    GeometryReader { stage in
+                        let available = CGSize(width: max(0, stage.size.width - 32),
+                                               height: max(0, stage.size.height))
+                        let fitted = fittedSize(full?.size ?? CGSize(width: 2, height: 3), in: available)
+                        ZStack {
+                            if let full {
+                                Image(uiImage: full)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: fitted.width, height: fitted.height)
+                                    .clipped()
+                                    .khCoverViewerProbe("cover")
+                            } else {
+                                KHRemoteImage(urlString: store.coverCardURL(path: book.path)
+                                    ?? store.cardCoverURL(k: book.k, v: book.v),
+                                    contentMode: .fit)
+                                    .frame(width: fitted.width, height: fitted.height)
+                                    .clipped()
+                                    .khCoverViewerProbe("cover")
+                            }
+                            if loading { ProgressView().tint(.white) }
+                        }
+                        .frame(width: stage.size.width, height: stage.size.height)
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .clipped()
+                    .layoutPriority(0)
+
+                    Button { save() } label: {
+                        HStack(spacing: 8) {
+                            if saving {
+                                ProgressView().tint(.black)
+                            } else {
+                                Image(systemName: "arrow.down")
+                            }
+                            Text("Save Image").lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 28)
+                        .frame(minHeight: 46)
+                        .background(Color.white, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(saving)
+                    .accessibilityLabel(saving ? "Saving full-resolution image" : "Save Image")
+                    .khCoverViewerProbe("save")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(2)
+                }
+                .padding(.top, max(0, insets.top) + (compact ? 6 : 10))
+                .padding(.bottom, max(0, insets.bottom) + (compact ? 8 : 12))
+                .padding(.leading, max(0, insets.left))
+                .padding(.trailing, max(0, insets.right))
+                .frame(width: outer.size.width, height: outer.size.height)
+            }
+            .frame(width: outer.size.width, height: outer.size.height)
+        }
+        .ignoresSafeArea(layoutTestInsets == nil ? .container : [], edges: .all)
         .task {
+            #if DEBUG && targetEnvironment(simulator)
+            if layoutTestInsets != nil {
+                let args = ProcessInfo.processInfo.arguments
+                if let i = args.firstIndex(of: "-ComicsCoverViewerImage"), i + 1 < args.count,
+                   let image = UIImage(contentsOfFile: args[i + 1]) {
+                    full = image
+                } else {
+                    full = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 612)).image { ctx in
+                        UIColor(red: 0.35, green: 0.08, blue: 0.08, alpha: 1).setFill()
+                        ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 612))
+                        let attrs: [NSAttributedString.Key: Any] = [
+                            .font: UIFont.boldSystemFont(ofSize: 34),
+                            .foregroundColor: UIColor.white
+                        ]
+                        ("Marvel 1602\n#1" as NSString).draw(
+                            in: CGRect(x: 30, y: 40, width: 340, height: 120), withAttributes: attrs)
+                    }
+                }
+                loading = false
+                return
+            }
+            #endif
             if let u = khGalleryHiresURL(path: book.path, size: "full"),
                let req = store.imageRequest(u),
                let (data, resp) = try? await URLSession.shared.data(for: req),

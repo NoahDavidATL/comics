@@ -248,6 +248,10 @@ jobs:
             echo "::error::Landscape showcase test did not pass"
             LS=1
           fi
+          if ! grep -Eq "Test Case .*HomeHeroLandscapeLayoutTests testCoverViewerFitsEveryOrientationAndSafeArea.*passed" /tmp/landscape-test.log; then
+            echo "::error::Cover viewer layout test did not pass"
+            LS=1
+          fi
           xcrun simctl io "$UDID" screenshot ../screenshot-output/09-landscape-final.png || true
           exit "$LS"
 
