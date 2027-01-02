@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 #if DEBUG && targetEnvironment(simulator)
 private struct KHHeroPrimaryKey: EnvironmentKey {
@@ -124,7 +125,14 @@ private struct KHCoverViewerTestViewport: View {
 struct KHLandscapeTestRoot<Content: View>: View {
     let content: Content
     var body: some View {
-        if ProcessInfo.processInfo.arguments.contains("-ComicsCoverViewerLayoutTest") {
+        if ProcessInfo.processInfo.arguments.contains("-ComicsScreenshotEventLandscape") {
+            ZStack {
+                content
+                    .hidden()
+                    .accessibilityHidden(true)
+                KHEventLandscapeScreenshotContainer()
+            }
+        } else if ProcessInfo.processInfo.arguments.contains("-ComicsCoverViewerLayoutTest") {
             KHCoverViewerTestViewport()
         } else if ProcessInfo.processInfo.arguments.contains("-ComicsLandscapeLayoutTest") {
             KHLandscapeTestViewport()
@@ -177,5 +185,45 @@ extension View {
     func khHomeProbe() -> some View { self }
     func khHeroProbePrimary() -> some View { self }
     func khCoverViewerProbe(_ name: String) -> some View { self }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+final class KHEventLandscapeScreenshotRoot: UIViewController {
+    private let eventHost = UIHostingController(rootView:
+        NativeEventRootView(id: "queen-in-black", onClose: {})
+            .preferredColorScheme(.dark))
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        addChild(eventHost)
+        view.addSubview(eventHost.view)
+        eventHost.didMove(toParent: self)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let size = CGSize(width: 1024, height: 720)
+        let scale = min(view.bounds.width / size.width, view.bounds.height / size.height)
+        eventHost.view.transform = .identity
+        eventHost.view.bounds = CGRect(origin: .zero, size: size)
+        eventHost.view.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        eventHost.view.transform = CGAffineTransform(scaleX: scale, y: scale)
+    }
+}
+
+private struct KHEventLandscapeScreenshotView: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> KHEventLandscapeScreenshotRoot {
+        KHEventLandscapeScreenshotRoot()
+    }
+    func updateUIViewController(_ controller: KHEventLandscapeScreenshotRoot, context: Context) {}
+}
+
+struct KHEventLandscapeScreenshotContainer: View {
+    var body: some View {
+        KHEventLandscapeScreenshotView()
+            .ignoresSafeArea()
+    }
 }
 #endif

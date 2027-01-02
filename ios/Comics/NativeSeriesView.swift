@@ -186,6 +186,7 @@ struct NativeSeriesView: View {
         .background(Color(red: 11 / 255, green: 11 / 255, blue: 15 / 255))
         .navigationTitle(series?.n ?? pitch?.name ?? "Series")
         .navigationBarTitleDisplayMode(.inline)
+        .khLandscapeDetailHeader()
         .sheet(isPresented: $showDetails) {
             KHSeriesDetailsSheet(
                 title: series?.n ?? pitch?.name ?? "Series",
