@@ -2012,13 +2012,12 @@ extension OfflineComicReaderViewController {
         sideToolbar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(sideToolbar)
 
-        configureCircleButton(shareButton, image: UIImage(systemName: "square.and.arrow.up",
-                                                          withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)))
+        configureCircleButton(shareButton, image: KHActionIcon.share.uiImage(size: 20))
         shareButton.accessibilityLabel = "Share Current Page"
         shareButton.accessibilityIdentifier = "reader.share"
         shareButton.addTarget(self, action: #selector(shareCurrentPage), for: .touchUpInside)
 
-        configureCircleButton(optionsButton, image: khEllipsisVerticalImage(height: 20))
+        configureCircleButton(optionsButton, image: KHActionIcon.more.uiImage(size: 20))
         optionsButton.accessibilityLabel = "Page Options"
         optionsButton.accessibilityIdentifier = "reader.pageOptions"
         optionsButton.addTarget(self, action: #selector(optionsTapped), for: .touchUpInside)
@@ -2270,17 +2269,22 @@ final class KHReaderOptionsMenuView: UIView {
                 label.textColor = UIColor.white.withAlphaComponent(0.55)
                 panel.addSubview(label)
                 y += 30
-            case .choice(_, let title, let selected, _):
+            case .choice(let id, let title, let selected, _):
                 let button = rowButton(index: index, y: y, height: rowHeight)
+                let actionIcon: KHActionIcon = id == "curl" ? .read : .next
+                let icon = UIImageView(image: actionIcon.uiImage(size: 20))
+                icon.tintColor = .white
+                icon.frame = CGRect(x: 48, y: (rowHeight - 20) / 2, width: 20, height: 20)
+                icon.contentMode = .scaleAspectFit
+                button.addSubview(icon)
                 if selected {
-                    let check = UIImageView(image: UIImage(systemName: "checkmark",
-                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)))
+                    let check = UIImageView(image: KHActionIcon.markRead.uiImage(size: 18))
                     check.tintColor = .white
                     check.frame = CGRect(x: 20, y: (rowHeight - 20) / 2, width: 20, height: 20)
                     check.contentMode = .scaleAspectFit
                     button.addSubview(check)
                 }
-                let label = UILabel(frame: CGRect(x: 56, y: 0, width: panelWidth - 72, height: rowHeight))
+                let label = UILabel(frame: CGRect(x: 80, y: 0, width: panelWidth - 96, height: rowHeight))
                 label.text = title
                 label.font = .systemFont(ofSize: 19)
                 label.textColor = .white
@@ -2289,9 +2293,17 @@ final class KHReaderOptionsMenuView: UIView {
                 button.accessibilityValue = selected ? "Selected" : ""
                 button.accessibilityIdentifier = "reader.option." + title
                 y += rowHeight
-            case .toggle(_, let title, let isOn, _):
+            case .toggle(let id, let title, let isOn, _):
                 let button = rowButton(index: index, y: y, height: rowHeight)
-                let label = UILabel(frame: CGRect(x: 20, y: 0, width: panelWidth - 100, height: rowHeight))
+                let actionIcon: KHActionIcon = id == "spread" ? .spread : .fill
+                let icon = UIImageView(image: actionIcon.uiImage(size: 20))
+                icon.tintColor = .white
+                icon.frame = CGRect(x: 20, y: (rowHeight - 20) / 2, width: 20, height: 20)
+                icon.contentMode = .scaleAspectFit
+                button.addSubview(icon)
+                let label = UILabel(frame: CGRect(x: 48, y: 0, width: panelWidth - 120, height: rowHeight))
+                label.adjustsFontSizeToFitWidth = true
+                label.minimumScaleFactor = 0.75
                 label.text = title
                 label.font = .systemFont(ofSize: 19)
                 label.textColor = .white
